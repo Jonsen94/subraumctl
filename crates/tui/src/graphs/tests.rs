@@ -324,7 +324,8 @@ fn cached_plots_ignore_ticks_but_follow_view_and_snapshot_changes() {
             .as_ref()
             .map_or(0, |plot| plot.renders)
     };
-    let mut terminal = Terminal::new(TestBackend::new(120, 46)).unwrap();
+    // Short enough that the separate layout cannot show every chart at once.
+    let mut terminal = Terminal::new(TestBackend::new(120, 30)).unwrap();
     let draw = |terminal: &mut Terminal<TestBackend>, app: &App| {
         terminal
             .draw(|f| super::draw(f, f.area(), app, Domain::Power))
@@ -357,15 +358,23 @@ fn cached_plots_ignore_ticks_but_follow_view_and_snapshot_changes() {
     app.graphs.power.scroll = 1;
     draw(&mut terminal, &app);
     assert_eq!(renders(&app), 3);
-    app.theme = Theme::preset(ThemePreset::HighContrast);
+    // Scrolling stops at the last full page: beyond it nothing is redrawn.
+    app.graphs.power.scroll = 98;
     draw(&mut terminal, &app);
     assert_eq!(renders(&app), 4);
-    let mut terminal = Terminal::new(TestBackend::new(160, 60)).unwrap();
+    app.graphs.power.scroll = 99;
+    draw(&mut terminal, &app);
+    assert_eq!(renders(&app), 4);
+    assert!(app.graphs.power.max_scroll.get() < 98);
+    app.theme = Theme::preset(ThemePreset::HighContrast);
     draw(&mut terminal, &app);
     assert_eq!(renders(&app), 5);
-    app.graphs.power.humidity = true;
+    let mut terminal = Terminal::new(TestBackend::new(160, 60)).unwrap();
     draw(&mut terminal, &app);
     assert_eq!(renders(&app), 6);
+    app.graphs.power.humidity = true;
+    draw(&mut terminal, &app);
+    assert_eq!(renders(&app), 7);
     let text: String = terminal
         .backend()
         .buffer()

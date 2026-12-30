@@ -30,7 +30,11 @@ pub struct State {
     pub layout: GraphLayout,
     pub minutes: u64,
     pub humidity: bool,
+    /// First chart shown in the separate layout.
     pub scroll: usize,
+    /// How far the separate layout could scroll in the last frame that drew
+    /// it: the last page stays full.
+    pub max_scroll: std::cell::Cell<usize>,
     pub history: Option<History>,
     pub attempted: Option<Instant>,
     pub updated: Option<Instant>,
@@ -51,6 +55,7 @@ impl State {
             minutes,
             humidity: false,
             scroll: 0,
+            max_scroll: std::cell::Cell::new(usize::MAX),
             history: None,
             attempted: None,
             updated: None,
@@ -252,15 +257,16 @@ impl App {
                 state.humidity = !state.humidity;
                 state.scroll = 0;
             }
-            KeyCode::Up => state.scroll = state.scroll.saturating_sub(1),
-            KeyCode::Down => {
-                let count = state.history.as_ref().map_or(0, |h| {
-                    h.series
-                        .iter()
-                        .filter(|s| s.humidity == state.humidity)
-                        .count()
-                });
-                state.scroll = (state.scroll + 1).min(count.saturating_sub(1));
+            // Only the separate layout has more charts than fit; the last
+            // frame knows where its last full page starts.
+            KeyCode::Up | KeyCode::Down if state.layout == GraphLayout::Separate => {
+                let end = state.max_scroll.get();
+                let scroll = state.scroll.min(end);
+                state.scroll = if key.code == KeyCode::Up {
+                    scroll.saturating_sub(1)
+                } else {
+                    scroll.saturating_add(1).min(end)
+                };
             }
             _ => {}
         }

@@ -86,11 +86,23 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, domain: Domain) {
         );
         return;
     };
+    let total = history
+        .series
+        .iter()
+        .filter(|s| s.humidity == state.humidity)
+        .count();
+    let max_scroll = total.saturating_sub(charts_per_page(areas[1].height, total));
+    state.max_scroll.set(max_scroll);
     let key = PlotKey {
         area: areas[1],
         layout: state.layout,
         humidity: state.humidity,
-        scroll: state.scroll,
+        // The overlay shows every series at once and ignores the scroll.
+        scroll: if state.layout == GraphLayout::Separate {
+            state.scroll.min(max_scroll)
+        } else {
+            0
+        },
         foreground: app.theme.foreground,
         background: app.theme.background,
     };
@@ -144,10 +156,9 @@ fn draw_history(
     } else if state.layout == GraphLayout::Overlay {
         chart(buffer, area, app, history, &lines, &title);
     } else {
-        let start = state.scroll.min(lines.len().saturating_sub(1));
-        let count = (area.height as usize / 9)
-            .clamp(1, 4)
-            .min(lines.len() - start);
+        // Scrolling stops at the last full page, so the charts keep their size.
+        let count = charts_per_page(area.height, lines.len());
+        let start = state.scroll.min(lines.len() - count);
         let charts = Layout::vertical(vec![Constraint::Ratio(1, count as u32); count]).split(area);
         for (offset, line) in lines.iter().skip(start).take(count).enumerate() {
             chart(
@@ -165,6 +176,11 @@ fn draw_history(
             );
         }
     }
+}
+
+/// How many charts the separate layout stacks in a panel of this height.
+fn charts_per_page(height: u16, total: usize) -> usize {
+    (height as usize / 9).clamp(1, 4).min(total.max(1))
 }
 
 fn color(history: &History, name: &str) -> Color {
