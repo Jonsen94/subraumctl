@@ -55,7 +55,7 @@ command worked, the status is its answer. `--quiet` leaves only the status.
 ```console
 $ subraumctl --dry-run network status --network-ssid subraum
 dry-run: tcp connect mqtt.subraum.c3pb.de:1883
-dry-run: process run nmcli -t -f active,ssid dev wifi
+dry-run: local exec nmcli -t -f active,ssid dev wifi
 ```
 
 ## Options

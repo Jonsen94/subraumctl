@@ -90,11 +90,6 @@ impl DryRun {
         Self::new("tcp", "connect", address.into(), Value::Null)
     }
 
-    /// A local program that would be run with `arguments`.
-    pub fn process(program: &str, arguments: &str) -> Self {
-        Self::new("process", "run", program.into(), json!(arguments))
-    }
-
     /// A program run on this computer; `arguments` is its command line
     /// after the program name.
     pub fn local(program: &str, arguments: &str) -> Self {

@@ -1188,7 +1188,7 @@ async fn network_status(global: &GlobalArgs) -> Result<()> {
             DryRun::tcp_connect(&target.to_string()).print(global.json, global.quiet)?;
         }
         if !options.ssids.is_empty() {
-            DryRun::process("nmcli", "-t -f active,ssid dev wifi")
+            DryRun::local("nmcli", "-t -f active,ssid dev wifi")
                 .print(global.json, global.quiet)?;
         }
         return Ok(());
