@@ -14,6 +14,7 @@ pub mod climate;
 pub mod color;
 pub mod commands;
 pub mod decode;
+pub mod edi;
 pub mod heizung;
 pub mod history;
 pub mod influx;

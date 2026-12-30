@@ -1,166 +1,54 @@
-//! Private EDI reply routing, with mandatory, confirmed AMQP publications.
+//! Soundboard commands over the shared EDI transport.
 
-use eyre::{Result, ensure, eyre};
-use futures_lite::StreamExt;
-use lapin::{BasicProperties, Connection, ConnectionProperties, options::*, types::FieldTable};
-use serde_json::Value;
+use eyre::{Result, eyre};
 
 use super::{MAX_REPLY_BYTES, MAX_RESULTS, Options, Request, Response, validate_text};
+use crate::edi::{Call, Client, Service};
+
+const SERVICE: Service = Service {
+    label: "soundboard",
+    max_reply_bytes: MAX_REPLY_BYTES,
+    unrouted_hint: "check service",
+    recheck: "do not retry blindly",
+};
+
+/// A lazily connecting client that keeps its connection between requests.
+pub fn client(options: &Options) -> Client {
+    Client::new(SERVICE, options.amqp_url.clone(), options.timeout)
+}
+
+/// One request on its own connection, for one-shot callers.
+pub async fn execute(options: &Options, request: &Request, dry_run: bool) -> Result<Response> {
+    let client = client(options);
+    let result = execute_with(&client, request, dry_run).await;
+    client.close().await;
+    result
+}
 
 /// Execute once, without retries. Dry runs perform no I/O, even with invalid options.
 /// Search waits for one bounded EDI JSON `msg` string; Play waits only for a
 /// mandatory publisher confirmation. Errors never include backend text or URLs.
-pub async fn execute(options: &Options, request: &Request, dry_run: bool) -> Result<Response> {
+pub async fn execute_with(client: &Client, request: &Request, dry_run: bool) -> Result<Response> {
     if dry_run {
         return Ok(Response::DryRun {
             command: request.command(),
             args: request.args().to_owned(),
         });
     }
-    ensure!(
-        !options.timeout.is_zero(),
-        "soundboard timeout must be positive"
-    );
-    let deadline = tokio::time::Instant::now()
-        .checked_add(options.timeout)
-        .ok_or_else(|| eyre!("soundboard timeout is too large"))?;
-    let connection = tokio::time::timeout_at(
-        deadline,
-        Connection::connect(&options.amqp_url, ConnectionProperties::default()),
-    )
-    .await
-    .map_err(|_| eyre!("soundboard connection timed out; command was not published"))?
-    .map_err(|_| eyre!("soundboard AMQP connection failed; command was not published"))?;
-    let result = tokio::time::timeout_at(deadline, exchange(&connection, request))
-        .await
-        .map_err(|_| {
-            eyre!("soundboard request timed out; execution status is unknown; do not retry blindly")
+    let reply = client
+        .request(Call {
+            routing_key: request.command(),
+            payload: &|source| request.payload(source),
+            expect_reply: request.read_only(),
         })
-        .and_then(|result| result);
-    // Always close, including on timeout or malformed replies, to remove the
-    // exclusive queue. Cleanup failures cannot invalidate a confirmed publish.
-    let _ = tokio::time::timeout(
-        std::time::Duration::from_secs(2),
-        connection.close(200, "done"),
-    )
-    .await;
-    result
+        .await?;
+    match reply {
+        Some(reply) => decode_matches(&reply.message),
+        None => Ok(Response::PlayPublished),
+    }
 }
 
-async fn exchange(connection: &Connection, request: &Request) -> Result<Response> {
-    let channel = connection
-        .create_channel()
-        .await
-        .map_err(|_| eyre!("soundboard AMQP channel failed; command was not published"))?;
-    let queue = channel
-        .queue_declare(
-            "",
-            QueueDeclareOptions {
-                exclusive: true,
-                auto_delete: true,
-                ..Default::default()
-            },
-            FieldTable::default(),
-        )
-        .await
-        .map_err(|_| eyre!("soundboard reply queue failed; command was not published"))?;
-    // Server-generated names are unique across clients. Replace only our recv
-    // component, never a coincidental substring in the generated queue name.
-    let source = format!("subraumctl.recv.{}", queue.name());
-    let destination = format!("subraumctl.send.{}", queue.name());
-    channel
-        .queue_bind(
-            queue.name().as_str(),
-            "msg",
-            &destination,
-            QueueBindOptions::default(),
-            FieldTable::default(),
-        )
-        .await
-        .map_err(|_| eyre!("soundboard reply binding failed; command was not published"))?;
-    // Install the consumer before publishing Search so fast replies are safe.
-    // Play deliberately has no reply requirement.
-    let mut consumer = if request.read_only() {
-        Some(
-            channel
-                .basic_consume(
-                    queue.name().as_str(),
-                    "",
-                    BasicConsumeOptions {
-                        no_ack: true,
-                        ..Default::default()
-                    },
-                    FieldTable::default(),
-                )
-                .await
-                .map_err(|_| {
-                    eyre!("soundboard reply consumer failed; command was not published")
-                })?,
-        )
-    } else {
-        None
-    };
-    channel
-        .confirm_select(ConfirmSelectOptions::default())
-        .await
-        .map_err(|_| {
-            eyre!("soundboard publisher confirmation setup failed; command was not published")
-        })?;
-    let payload = serde_json::to_vec(&request.payload(&source))
-        .map_err(|_| eyre!("soundboard request encoding failed; command was not published"))?;
-    let confirmation = channel
-        .basic_publish(
-            "cmd",
-            request.command(),
-            BasicPublishOptions {
-                mandatory: true,
-                ..Default::default()
-            },
-            &payload,
-            BasicProperties::default().with_content_type("application/json".into()),
-        )
-        .await
-        .map_err(|_| eyre!("soundboard publish failed; execution status is unknown; do not retry blindly"))?
-        .await
-        .map_err(|_| eyre!("soundboard publish confirmation failed; execution status is unknown; do not retry blindly"))?;
-    ensure!(
-        confirmation.is_ack() && confirmation.take_message().is_none(),
-        "soundboard command was not routed or acknowledged; execution is not confirmed; do not retry blindly"
-    );
-    let Some(ref mut consumer) = consumer else {
-        return Ok(Response::PlayPublished);
-    };
-    let delivery = consumer
-        .next()
-        .await
-        .ok_or_else(|| {
-            eyre!("soundboard reply consumer closed after publication; no automatic retry")
-        })?
-        .map_err(|_| eyre!("soundboard reply failed after publication; no automatic retry"))?;
-    decode_reply(
-        &delivery.data,
-        delivery.exchange.as_str(),
-        delivery.routing_key.as_str(),
-        &destination,
-    )
-}
-
-fn decode_reply(bytes: &[u8], exchange: &str, route: &str, destination: &str) -> Result<Response> {
-    ensure!(
-        bytes.len() <= MAX_REPLY_BYTES,
-        "soundboard reply exceeds 64 KiB"
-    );
-    // The private queue's AMQP route correlates the reply. Python EDI may put
-    // the caller identity in JSON user; it need not equal the destination.
-    ensure!(
-        exchange == "msg" && route == destination,
-        "unexpected soundboard reply destination"
-    );
-    let value: Value =
-        serde_json::from_slice(bytes).map_err(|_| eyre!("invalid soundboard reply JSON"))?;
-    let message = value["msg"]
-        .as_str()
-        .ok_or_else(|| eyre!("soundboard reply has no message string"))?;
+fn decode_matches(message: &str) -> Result<Response> {
     let mut matches = Vec::new();
     let mut truncated = false;
     for (index, line) in message
@@ -202,6 +90,16 @@ mod tests {
     fn decode_message(message: &str) -> Result<Response> {
         let bytes = json!({"user": "subraumctl", "msg": message, "data": "PRIVATE"}).to_string();
         decode_reply(bytes.as_bytes(), "msg", DESTINATION, DESTINATION)
+    }
+
+    fn decode_reply(
+        bytes: &[u8],
+        exchange: &str,
+        route: &str,
+        destination: &str,
+    ) -> Result<Response> {
+        let known = [destination.to_string()];
+        decode_matches(&crate::edi::decode_reply(&SERVICE, bytes, exchange, route, &known)?.message)
     }
 
     #[test]

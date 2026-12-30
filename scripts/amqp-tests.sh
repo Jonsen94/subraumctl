@@ -24,4 +24,5 @@ done
 [ -n "${ready:-}" ] || { echo "RabbitMQ did not start" >&2; exit 1; }
 
 export SUBRAUMCTL_TEST_AMQP_URL="amqp://127.0.0.1:${port}/%2f"
-cargo test --all-features --test heizung_amqp --test pizzamat_amqp -- --ignored "$@"
+cargo test --all-features --test heizung_amqp --test pizzamat_amqp \
+  --test soundboard_amqp -- --ignored "$@"

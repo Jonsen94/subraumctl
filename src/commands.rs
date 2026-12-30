@@ -367,11 +367,12 @@ async fn heizung(global: &GlobalArgs, command: crate::cli::HeizungCommand) -> Re
             0,
         ),
     };
-    let options = Options::from_global(global);
+    // Watching reuses one connection; it is only opened by the first request.
+    let client = transport::client(&Options::from_global(global));
     let shutdown = tokio::signal::ctrl_c();
     tokio::pin!(shutdown);
     loop {
-        let operation = transport::execute(&options, &request, global.dry_run);
+        let operation = transport::execute_with(&client, &request, global.dry_run);
         tokio::pin!(operation);
         let result = if watch {
             tokio::select! {
@@ -380,6 +381,7 @@ async fn heizung(global: &GlobalArgs, command: crate::cli::HeizungCommand) -> Re
                     signal?;
                     // Finish the bounded exchange so its private queue is closed.
                     let _ = operation.await;
+                    client.close().await;
                     return Ok(());
                 }
             }
@@ -408,11 +410,16 @@ async fn heizung(global: &GlobalArgs, command: crate::cli::HeizungCommand) -> Re
             }
         }
         if !watch || global.dry_run {
+            client.close().await;
             return Ok(());
         }
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_secs(interval)) => {},
-            result = &mut shutdown => { result?; return Ok(()); }
+            result = &mut shutdown => {
+                client.close().await;
+                result?;
+                return Ok(());
+            }
         }
     }
 }

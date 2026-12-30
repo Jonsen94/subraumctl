@@ -52,8 +52,10 @@ pub fn spawn_worker(
     tx: UnboundedSender<Event>,
 ) {
     tokio::spawn(async move {
+        // One connection for the session, opened by the first request.
+        let client = transport::client(&options);
         while let Some(request) = rx.recv().await {
-            let result = transport::execute(&options, &request, dry_run)
+            let result = transport::execute_with(&client, &request, dry_run)
                 .await
                 .map_err(|error| error.to_string());
             if tx.send(Event { request, result }).is_err() {

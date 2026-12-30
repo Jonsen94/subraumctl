@@ -26,16 +26,18 @@ pub fn spawn_worker(
     tx: UnboundedSender<Event>,
 ) {
     tokio::spawn(async move {
+        // One connection for the session, opened by the first request.
+        let client = transport::client(&options);
         while let Some(request) = rx.recv().await {
             let result = async {
-                let reply = transport::execute(&options, &request, dry_run).await?;
+                let reply = transport::execute_with(&client, &options, &request, dry_run).await?;
                 let mut text = reply["message"]
                     .as_str()
                     .map(str::to_string)
                     .unwrap_or_else(|| reply.to_string());
                 if !request.operation.read_only() && !dry_run {
                     let list = Request::new(Operation::List, &request.user, &[])?;
-                    match transport::execute(&options, &list, false).await {
+                    match transport::execute_with(&client, &options, &list, false).await {
                         Ok(orders) => {
                             text.push_str("\n\nCurrent orders:\n");
                             text.push_str(orders["message"].as_str().unwrap_or_default());

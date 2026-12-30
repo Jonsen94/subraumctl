@@ -536,7 +536,7 @@ async fn heating_dry_run_and_connection_errors_hide_endpoint_credentials() {
                     assert_eq!(result["result"]["isError"], true);
                     assert_eq!(
                         result["result"]["content"][0]["text"],
-                        "heizung AMQP connection failed"
+                        "heizung AMQP connection failed; command was not published"
                     );
                 }
             }

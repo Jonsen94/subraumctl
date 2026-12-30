@@ -74,9 +74,11 @@ pub(super) trait Backend: Send + Sync + 'static {
 pub(super) struct DeviceBackend {
     mqtt: MqttOptions,
     smoothie_url: String,
-    heizung: crate::heizung::Options,
+    // EDI clients connect on first use and keep their connection.
+    heizung: crate::edi::Client,
     influx: crate::influx::Options,
     pizzamat: crate::pizzamat::Options,
+    pizzamat_edi: crate::edi::Client,
     music: crate::music::Options,
     #[cfg(feature = "strichliste")]
     strichliste: crate::strichliste::Options,
@@ -100,12 +102,16 @@ impl DeviceBackend {
         mqtt.password = global.password.clone();
         mqtt.keep_alive = Duration::from_secs(global.keep_alive.max(1));
         mqtt.connect_timeout = Duration::from_secs(global.connect_timeout.clamp(1, 30));
+        let pizzamat = crate::pizzamat::Options::from_global(global);
         Ok(Self {
             mqtt,
             smoothie_url: global.smoothiesaur_url.clone(),
-            heizung: crate::heizung::Options::from_global(global),
+            heizung: crate::heizung::transport::client(&crate::heizung::Options::from_global(
+                global,
+            )),
             influx: crate::influx::Options::from_global(global),
-            pizzamat: crate::pizzamat::Options::from_global(global),
+            pizzamat_edi: crate::pizzamat::transport::client(&pizzamat),
+            pizzamat,
             music: crate::music::Options::from_global(global),
             #[cfg(feature = "strichliste")]
             strichliste: crate::strichliste::Options::from_global(global),
@@ -215,9 +221,9 @@ impl Backend for DeviceBackend {
             _ = context.ct.cancelled() => return Err(eyre!("request cancelled")),
         };
         ensure!(!context.ct.is_cancelled(), "request cancelled");
-        // Finish the bounded exchange and close its exclusive queue even if
+        // Finish the bounded exchange and remove its reply queue even if
         // the caller cancels after submission. Never replay a setting.
-        crate::heizung::transport::execute(&self.heizung, &request, self.dry_run).await
+        crate::heizung::transport::execute_with(&self.heizung, &request, self.dry_run).await
     }
 
     fn pizzamat_user(&self) -> &str {
@@ -234,9 +240,15 @@ impl Backend for DeviceBackend {
             _ = context.ct.cancelled() => return Err(eyre!("request cancelled")),
         };
         ensure!(!context.ct.is_cancelled(), "request cancelled");
-        // Finish the bounded exchange and close its private reply queue even if
+        // Finish the bounded exchange and remove its private reply queue even if
         // the caller cancels after submission. Never replay order mutations.
-        crate::pizzamat::transport::execute(&self.pizzamat, &request, self.dry_run).await
+        crate::pizzamat::transport::execute_with(
+            &self.pizzamat_edi,
+            &self.pizzamat,
+            &request,
+            self.dry_run,
+        )
+        .await
     }
 
     async fn music(
