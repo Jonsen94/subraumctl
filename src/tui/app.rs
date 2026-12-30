@@ -2932,40 +2932,14 @@ fn outlet_from_payload(payload: &str) -> Option<(usize, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tui::testing;
 
     fn audio_test_app() -> App {
-        let (mqtt_tx, _mqtt_rx) = tokio::sync::mpsc::unbounded_channel();
-        let (http_tx, _http_rx) = tokio::sync::mpsc::unbounded_channel();
-        let options = TuiOptions {
-            mqtt: crate::mqtt::MqttOptions::new("tcp://localhost:1883"),
-            view: TuiView::Audio,
-            connect: false,
+        let mut app = testing::app(TuiOptions {
             safe_mode: false,
-            theme: Theme::preset(ThemePreset::Dark),
-            theme_preset: ThemePreset::Dark,
-            smoothie_url: String::new(),
-            pizzamat: crate::pizzamat::Options::default(),
-            heizung: crate::heizung::Options {
-                amqp_url: "invalid://PRIVATE".to_string(),
-                timeout: std::time::Duration::from_secs(1),
-            },
-            influx: crate::influx::Options::default(),
-            soundboard: crate::soundboard::Options::default(),
-            #[cfg(feature = "strichliste")]
-            strichliste: crate::strichliste::Options::default(),
-            graph_minutes: 60,
-            graph_layout: crate::cli::GraphLayout::Table,
-            music: crate::music::Options::default(),
-            verbose: 0,
             dry_run: true,
-        };
-        let (pizza_tx, _pizza_rx) = tokio::sync::mpsc::unbounded_channel();
-        let (heizung_tx, _heizung_rx) = tokio::sync::mpsc::unbounded_channel();
-        let (climate_tx, _climate_rx) = tokio::sync::mpsc::unbounded_channel();
-        let (power_tx, _power_rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut app = App::new(
-            options, mqtt_tx, http_tx, pizza_tx, heizung_tx, climate_tx, power_tx,
-        );
+            ..testing::options(TuiView::Audio)
+        });
         app.connection = ConnectionState::Connected {
             since: Instant::now(),
         };
@@ -3121,38 +3095,11 @@ mod tests {
     }
 
     fn test_app() -> App {
-        let (mqtt_tx, _) = tokio::sync::mpsc::unbounded_channel();
-        let (http_tx, _) = tokio::sync::mpsc::unbounded_channel();
-        let options = TuiOptions {
-            mqtt: crate::mqtt::MqttOptions::new(crate::mqtt::DEFAULT_BROKER),
-            view: TuiView::Overview,
-            connect: false,
+        testing::app(TuiOptions {
             safe_mode: false,
-            theme: Theme::preset(ThemePreset::Dark),
-            theme_preset: ThemePreset::Dark,
-            smoothie_url: String::new(),
-            pizzamat: crate::pizzamat::Options::default(),
-            heizung: crate::heizung::Options {
-                amqp_url: "invalid://PRIVATE".to_string(),
-                timeout: std::time::Duration::from_secs(1),
-            },
-            influx: crate::influx::Options::default(),
-            soundboard: crate::soundboard::Options::default(),
-            #[cfg(feature = "strichliste")]
-            strichliste: crate::strichliste::Options::default(),
-            graph_minutes: 60,
-            graph_layout: crate::cli::GraphLayout::Table,
-            music: crate::music::Options::default(),
-            verbose: 0,
             dry_run: true,
-        };
-        let (pizza_tx, _) = tokio::sync::mpsc::unbounded_channel();
-        let (heizung_tx, _) = tokio::sync::mpsc::unbounded_channel();
-        let (climate_tx, _) = tokio::sync::mpsc::unbounded_channel();
-        let (power_tx, _) = tokio::sync::mpsc::unbounded_channel();
-        App::new(
-            options, mqtt_tx, http_tx, pizza_tx, heizung_tx, climate_tx, power_tx,
-        )
+            ..testing::options(TuiView::Overview)
+        })
     }
 
     #[cfg(feature = "tui-mouse")]

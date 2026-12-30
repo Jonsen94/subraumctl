@@ -13,6 +13,8 @@ mod safe_mode;
 mod soundboard;
 #[cfg(feature = "strichliste")]
 mod strichliste;
+#[cfg(test)]
+mod testing;
 mod theme;
 mod traffic;
 mod ui;

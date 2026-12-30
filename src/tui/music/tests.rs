@@ -1,70 +1,26 @@
 use super::*;
 use crate::{
     cli::TuiView,
-    color::{Theme, ThemePreset},
-    mqtt::MqttOptions,
-    tui::TuiOptions,
+    tui::{
+        TuiOptions,
+        testing::{self, press, screen},
+    },
 };
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::KeyCode;
 use tokio::sync::mpsc;
 
 fn app(connect: bool) -> (App, UnboundedReceiver<Request>) {
     let (tx, rx) = mpsc::unbounded_channel();
-    let mut app = App::new(
-        TuiOptions {
-            mqtt: MqttOptions::new("tcp://unused:1883"),
-            view: TuiView::Music,
-            connect,
-            safe_mode: true,
-            theme: Theme::preset(ThemePreset::Dark),
-            theme_preset: ThemePreset::Dark,
-            smoothie_url: String::new(),
-            pizzamat: crate::pizzamat::Options::default(),
-            heizung: crate::heizung::Options {
-                amqp_url: "invalid://unused".into(),
-                timeout: Duration::from_secs(1),
-            },
-            music: crate::music::Options {
-                address: "127.0.0.1:1".into(),
-                ..crate::music::Options::default()
-            },
-            influx: crate::influx::Options::default(),
-            soundboard: crate::soundboard::Options::default(),
-            graph_minutes: 60,
-            #[cfg(feature = "strichliste")]
-            strichliste: crate::strichliste::Options::default(),
-            graph_layout: crate::cli::GraphLayout::Table,
-            verbose: 0,
-            dry_run: false,
+    let mut app = testing::app(TuiOptions {
+        connect,
+        music: crate::music::Options {
+            address: "127.0.0.1:1".into(),
+            ..crate::music::Options::default()
         },
-        mpsc::unbounded_channel().0,
-        mpsc::unbounded_channel().0,
-        mpsc::unbounded_channel().0,
-        mpsc::unbounded_channel().0,
-        mpsc::unbounded_channel().0,
-        mpsc::unbounded_channel().0,
-    );
+        ..testing::options(TuiView::Music)
+    });
     app.music_tx = Some(tx);
     (app, rx)
-}
-
-fn press(app: &mut App, code: KeyCode) {
-    app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
-}
-
-fn screen(app: &mut App, width: u16, height: u16) -> String {
-    let mut terminal =
-        ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
-    terminal
-        .draw(|frame| crate::tui::ui::draw(frame, app))
-        .unwrap();
-    terminal
-        .backend()
-        .buffer()
-        .content()
-        .iter()
-        .map(|cell| cell.symbol())
-        .collect()
 }
 
 #[test]

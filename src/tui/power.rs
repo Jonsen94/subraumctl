@@ -154,52 +154,23 @@ mod tests {
     use super::*;
     use crate::{
         cli::TuiView,
-        color::{Theme, ThemePreset},
-        mqtt::{MqttCommand, MqttOptions},
-        tui::{TuiOptions, app::FocusZone},
+        mqtt::MqttCommand,
+        tui::{
+            TuiOptions,
+            app::FocusZone,
+            testing::{self, Harness, press},
+        },
     };
-    use crossterm::event::KeyModifiers;
     use tokio::sync::mpsc;
 
     fn app(connect: bool) -> (App, UnboundedReceiver<Mode>, UnboundedReceiver<MqttCommand>) {
-        let (tx, rx) = mpsc::unbounded_channel();
-        let (mqtt_tx, mqtt_rx) = mpsc::unbounded_channel();
-        let app = App::new(
-            TuiOptions {
-                mqtt: MqttOptions::new("tcp://unused:1883"),
-                view: TuiView::Power,
-                connect,
-                safe_mode: true,
-                theme: Theme::preset(ThemePreset::Dark),
-                theme_preset: ThemePreset::Dark,
-                smoothie_url: String::new(),
-                pizzamat: crate::pizzamat::Options::default(),
-                heizung: crate::heizung::Options {
-                    amqp_url: "invalid://unused".into(),
-                    timeout: Duration::from_secs(1),
-                },
-                influx: Options::default(),
-                soundboard: crate::soundboard::Options::default(),
-                graph_minutes: 60,
-                #[cfg(feature = "strichliste")]
-                strichliste: crate::strichliste::Options::default(),
-                graph_layout: crate::cli::GraphLayout::Table,
-                music: crate::music::Options::default(),
-                verbose: 0,
-                dry_run: false,
-            },
-            mqtt_tx,
-            mpsc::unbounded_channel().0,
-            mpsc::unbounded_channel().0,
-            mpsc::unbounded_channel().0,
-            mpsc::unbounded_channel().0,
-            tx,
-        );
-        (app, rx, mqtt_rx)
-    }
-
-    fn press(app: &mut App, code: KeyCode) {
-        app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+        let Harness {
+            app, power, mqtt, ..
+        } = testing::harness(TuiOptions {
+            connect,
+            ..testing::options(TuiView::Power)
+        });
+        (app, power, mqtt)
     }
 
     fn snapshot(mode: Mode) -> Snapshot {

@@ -263,9 +263,11 @@ mod tests {
     use super::*;
     use crate::{
         cli::TuiView,
-        color::{Theme, ThemePreset},
-        mqtt::{MqttCommand, MqttOptions},
-        tui::TuiOptions,
+        mqtt::MqttCommand,
+        tui::{
+            TuiOptions,
+            testing::{self, Harness, press},
+        },
     };
     use crossterm::event::KeyModifiers;
     use tokio::sync::mpsc;
@@ -276,47 +278,15 @@ mod tests {
         UnboundedReceiver<MqttCommand>,
     ) {
         let (tx, rx) = mpsc::unbounded_channel();
-        let (mqtt_tx, mqtt_rx) = mpsc::unbounded_channel();
-        let mut app = App::new(
-            TuiOptions {
-                mqtt: MqttOptions::new("tcp://unused:1883"),
-                view: TuiView::Soundboard,
-                connect: false,
-                safe_mode: true,
-                theme: Theme::preset(ThemePreset::Dark),
-                theme_preset: ThemePreset::Dark,
-                smoothie_url: String::new(),
-                pizzamat: crate::pizzamat::Options::default(),
-                heizung: crate::heizung::Options {
-                    amqp_url: crate::heizung::DEFAULT_AMQP_URL.into(),
-                    timeout: std::time::Duration::from_secs(15),
-                },
-                music: crate::music::Options::default(),
-                soundboard: Options {
-                    amqp_url: "invalid://PRIVATE:SECRET@unused".into(),
-                    timeout: std::time::Duration::ZERO,
-                },
-                influx: crate::influx::Options::default(),
-                graph_minutes: 60,
-                #[cfg(feature = "strichliste")]
-                strichliste: crate::strichliste::Options::default(),
-                graph_layout: crate::cli::GraphLayout::Table,
-                verbose: 0,
-                dry_run: false,
+        let Harness { mut app, mqtt, .. } = testing::harness(TuiOptions {
+            soundboard: Options {
+                amqp_url: "invalid://PRIVATE:SECRET@unused".into(),
+                timeout: std::time::Duration::ZERO,
             },
-            mqtt_tx,
-            mpsc::unbounded_channel().0,
-            mpsc::unbounded_channel().0,
-            mpsc::unbounded_channel().0,
-            mpsc::unbounded_channel().0,
-            mpsc::unbounded_channel().0,
-        );
+            ..testing::options(TuiView::Soundboard)
+        });
         app.soundboard.tx = Some(tx);
-        (app, rx, mqtt_rx)
-    }
-
-    fn press(app: &mut App, code: KeyCode) {
-        app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+        (app, rx, mqtt)
     }
 
     fn results(app: &mut App) {
@@ -331,18 +301,7 @@ mod tests {
     }
 
     fn screen(app: &mut App) -> String {
-        let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
-        terminal
-            .draw(|frame| crate::tui::ui::draw(frame, app))
-            .unwrap();
-        terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(|cell| cell.symbol())
-            .collect()
+        testing::screen(app, 80, 24)
     }
 
     #[test]

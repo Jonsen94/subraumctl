@@ -1,9 +1,8 @@
 use super::*;
 use crate::{
-    cli::{GraphLayout, TuiView},
-    color::{Theme, ThemePreset},
-    mqtt::{MqttCommand, MqttOptions},
-    tui::TuiOptions,
+    cli::TuiView,
+    mqtt::MqttCommand,
+    tui::testing::{self, Harness, press},
 };
 use crossterm::event::KeyModifiers;
 use serde_json::{Value, json};
@@ -18,43 +17,9 @@ fn app() -> (
     UnboundedReceiver<MqttCommand>,
 ) {
     let (tx, rx) = mpsc::unbounded_channel();
-    let (mqtt_tx, mqtt_rx) = mpsc::unbounded_channel();
-    let mut app = App::new(
-        TuiOptions {
-            mqtt: MqttOptions::new("tcp://unused:1883"),
-            view: TuiView::Strichliste,
-            connect: false,
-            safe_mode: true,
-            theme: Theme::preset(ThemePreset::Dark),
-            theme_preset: ThemePreset::Dark,
-            smoothie_url: String::new(),
-            pizzamat: crate::pizzamat::Options::default(),
-            heizung: crate::heizung::Options {
-                amqp_url: String::new(),
-                timeout: Duration::from_secs(1),
-            },
-            music: crate::music::Options::default(),
-            soundboard: crate::soundboard::Options::default(),
-            strichliste: Options::default(),
-            influx: crate::influx::Options::default(),
-            graph_minutes: 60,
-            graph_layout: GraphLayout::Table,
-            verbose: 0,
-            dry_run: false,
-        },
-        mqtt_tx,
-        mpsc::unbounded_channel().0,
-        mpsc::unbounded_channel().0,
-        mpsc::unbounded_channel().0,
-        mpsc::unbounded_channel().0,
-        mpsc::unbounded_channel().0,
-    );
+    let Harness { mut app, mqtt, .. } = testing::harness(testing::options(TuiView::Strichliste));
     app.strichliste.tx = Some(tx);
-    (app, rx, mqtt_rx)
-}
-
-fn press(app: &mut App, code: KeyCode) {
-    app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+    (app, rx, mqtt)
 }
 
 fn type_text(app: &mut App, text: &str) {
@@ -73,17 +38,7 @@ fn book_form(app: &mut App, focus: usize, amount: &str, comment: &str) {
 }
 
 fn screen(app: &mut App) -> String {
-    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
-    terminal
-        .draw(|frame| crate::tui::ui::draw(frame, app))
-        .unwrap();
-    terminal
-        .backend()
-        .buffer()
-        .content()
-        .iter()
-        .map(|cell| cell.symbol())
-        .collect()
+    testing::screen(app, 80, 24)
 }
 
 fn options(url: String) -> Options {

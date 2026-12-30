@@ -1,9 +1,12 @@
 use super::*;
 use crate::{
     cli::TuiView,
-    color::{Theme, ThemePreset},
-    mqtt::{MqttCommand, MqttOptions},
-    tui::{TuiOptions, app::FocusZone},
+    mqtt::MqttCommand,
+    tui::{
+        TuiOptions,
+        app::FocusZone,
+        testing::{self, Harness, press, screen},
+    },
 };
 use serde_json::json;
 use std::time::Duration;
@@ -14,70 +17,22 @@ fn app() -> (
     UnboundedReceiver<Request>,
     UnboundedReceiver<MqttCommand>,
 ) {
-    let (mqtt, mqtt_rx) = mpsc::unbounded_channel();
-    let (http, _) = mpsc::unbounded_channel();
-    let (pizza, _) = mpsc::unbounded_channel();
-    let (heizung, rx) = mpsc::unbounded_channel();
-    (
-        App::new(
-            TuiOptions {
-                mqtt: MqttOptions::new("tcp://unused:1883"),
-                view: TuiView::Heizung,
-                connect: false,
-                safe_mode: true,
-                theme: Theme::preset(ThemePreset::Dark),
-                theme_preset: ThemePreset::Dark,
-                smoothie_url: String::new(),
-                pizzamat: crate::pizzamat::Options::default(),
-                influx: crate::influx::Options::default(),
-                soundboard: crate::soundboard::Options::default(),
-                graph_minutes: 60,
-                #[cfg(feature = "strichliste")]
-                strichliste: crate::strichliste::Options::default(),
-                graph_layout: crate::cli::GraphLayout::Table,
-                heizung: Options {
-                    amqp_url: "invalid://PRIVATE".into(),
-                    timeout: Duration::from_secs(1),
-                },
-                music: crate::music::Options::default(),
-                verbose: 0,
-                dry_run: false,
-            },
-            mqtt,
-            http,
-            pizza,
-            heizung,
-            mpsc::unbounded_channel().0,
-            mpsc::unbounded_channel().0,
-        ),
-        rx,
-        mqtt_rx,
-    )
-}
-
-fn press(app: &mut App, code: KeyCode) {
-    app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+    let Harness {
+        app, heizung, mqtt, ..
+    } = testing::harness(TuiOptions {
+        heizung: Options {
+            amqp_url: "invalid://PRIVATE".into(),
+            timeout: Duration::from_secs(1),
+        },
+        ..testing::options(TuiView::Heizung)
+    });
+    (app, heizung, mqtt)
 }
 
 fn snapshot(target: f64) -> Value {
     json!({"rooms": Room::ALL.iter().map(|room| json!({
         "room": room.name(), "target_celsius": target, "remaining_seconds": 3600
     })).collect::<Vec<_>>()})
-}
-
-fn screen(app: &mut App, width: u16, height: u16) -> String {
-    let mut terminal =
-        ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
-    terminal
-        .draw(|frame| crate::tui::ui::draw(frame, app))
-        .unwrap();
-    terminal
-        .backend()
-        .buffer()
-        .content
-        .iter()
-        .map(|cell| cell.symbol())
-        .collect()
 }
 
 #[test]

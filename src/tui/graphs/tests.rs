@@ -2,11 +2,12 @@ use super::*;
 use crate::{
     cli::{Cli, CliCommand, TuiView},
     color::{Theme, ThemePreset},
-    mqtt::MqttOptions,
-    tui::TuiOptions,
+    tui::{
+        TuiOptions,
+        testing::{self, press},
+    },
 };
 use clap::Parser;
-use crossterm::event::KeyModifiers;
 use ratatui::{Terminal, backend::TestBackend};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -115,43 +116,14 @@ fn queries_bound_history_and_align_buckets_to_window_start() {
 
 fn app(connect: bool) -> (App, UnboundedReceiver<Request>) {
     let (tx, rx) = mpsc::unbounded_channel();
-    let mut app = App::new(
-        TuiOptions {
-            mqtt: MqttOptions::new("tcp://unused:1883"),
-            view: TuiView::Power,
-            connect,
-            safe_mode: true,
-            theme: Theme::preset(ThemePreset::Dark),
-            theme_preset: ThemePreset::Dark,
-            smoothie_url: String::new(),
-            pizzamat: crate::pizzamat::Options::default(),
-            heizung: crate::heizung::Options {
-                amqp_url: "invalid://unused".into(),
-                timeout: Duration::from_secs(1),
-            },
-            influx: Options::default(),
-            soundboard: crate::soundboard::Options::default(),
-            graph_minutes: 1,
-            #[cfg(feature = "strichliste")]
-            strichliste: crate::strichliste::Options::default(),
-            graph_layout: GraphLayout::Overlay,
-            music: crate::music::Options::default(),
-            verbose: 0,
-            dry_run: false,
-        },
-        mpsc::unbounded_channel().0,
-        mpsc::unbounded_channel().0,
-        mpsc::unbounded_channel().0,
-        mpsc::unbounded_channel().0,
-        mpsc::unbounded_channel().0,
-        mpsc::unbounded_channel().0,
-    );
+    let mut app = testing::app(TuiOptions {
+        connect,
+        graph_minutes: 1,
+        graph_layout: GraphLayout::Overlay,
+        ..testing::options(TuiView::Power)
+    });
     app.graphs.tx = Some(tx);
     (app, rx)
-}
-
-fn press(app: &mut App, code: KeyCode) {
-    app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
 }
 
 #[test]
