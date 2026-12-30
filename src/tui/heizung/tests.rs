@@ -252,17 +252,15 @@ fn global_shortcuts_sidebar_and_status_rendering_remain_consistent() {
     assert!(text.contains("01:00:00"));
     assert!(text.contains("targets, not measured"));
     assert!(text.contains("Pizzamat"));
-    for (key, expected) in [('c', "connect"), ('d', "disconnect"), ('r', "reconnect")] {
-        press(&mut app, KeyCode::Char(key));
-        let command = mqtt.try_recv().unwrap();
-        assert!(matches!(
-            (expected, command),
-            ("connect", MqttCommand::Connect)
-                | ("disconnect", MqttCommand::Disconnect)
-                | ("reconnect", MqttCommand::Reconnect)
-        ));
-        assert!(rx.try_recv().is_err());
-    }
+    // `r` reads the heating status; it no longer reconnects MQTT.
+    press(&mut app, KeyCode::Char('r'));
+    assert!(mqtt.try_recv().is_err());
+    assert_eq!(rx.try_recv().unwrap(), Request::get(vec![]).unwrap());
+    app.heizung.busy = false;
+    press(&mut app, KeyCode::Char('C'));
+    assert!(screen(&mut app, 80, 24).contains("MQTT connection"));
+    press(&mut app, KeyCode::Enter);
+    assert!(matches!(mqtt.try_recv().unwrap(), MqttCommand::Connect));
     press(&mut app, KeyCode::Char('?'));
     assert!(matches!(app.popup, Some(Popup::Help { .. })));
     press(&mut app, KeyCode::Esc);

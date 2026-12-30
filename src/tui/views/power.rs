@@ -43,7 +43,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     } else if app.options.dry_run {
         "Dry-run: no HTTP requests".into()
     } else {
-        "m: mode   Enter: refresh   g: graphs".into()
+        "m: mode   r: refresh   g: graphs".into()
     };
     frame.render_widget(
         Paragraph::new(format!(
@@ -62,7 +62,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     );
     let Some(snapshot) = &state.snapshot else {
         frame.render_widget(
-            Paragraph::new("No power snapshot. Press Enter to read.").block(panel("Meter")),
+            Paragraph::new("No power snapshot. Press r to read.").block(panel("Meter")),
             areas[1],
         );
         return;

@@ -52,6 +52,26 @@ subraumctl subscribe 'smoothie/#' --count 0 --wait 30
 subraumctl monitor --kind smoothiesaur --duration 30
 ```
 
+# TUI keys
+
+`subraumctl tui` opens the keyboard-driven interface. These keys mean the same
+on every tab; **?** lists the keys of each tab. While a text field is active
+every character is typed into it and **Esc** leaves the field.
+
+| Key | Action |
+| --- | --- |
+| `?` | Help |
+| `Tab` / `Shift+Tab` | Cycle focus: sidebar, content, traffic, log |
+| `[` / `]` | Previous / next tab |
+| `Enter` | Activate the selected item |
+| `r` | Refresh the current tab (a hint is shown where there is nothing to refresh) |
+| `C` | MQTT connection menu: connect, disconnect, reconnect, with the current state and broker |
+| `S` | Toggle safe mode |
+| `Ctrl+L` / `Ctrl+G` | Toggle / focus the application log |
+| `Ctrl+T` | Focus the traffic pane |
+| `q` | Close the popup or pane, else back to Overview, else ask to quit |
+| `Q`, `Ctrl+C` | Quit immediately |
+
 # Issues
 
 Issues are disabled. If you find an issue, send patches.

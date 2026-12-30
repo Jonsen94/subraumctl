@@ -119,6 +119,18 @@ impl App {
         }
     }
 
+    /// `r`: repeat the last search.
+    pub(super) fn refresh_soundboard(&mut self) {
+        let Some(query) = self.soundboard.query.clone() else {
+            self.set_status("nothing to refresh — search first", StatusKind::Info);
+            return;
+        };
+        match Request::search(query) {
+            Ok(request) => self.send_soundboard(request),
+            Err(error) => self.set_status(error.to_string(), StatusKind::Error),
+        }
+    }
+
     pub(super) fn send_soundboard(&mut self, request: Request) {
         if self.soundboard.busy {
             self.set_status("Soundboard is busy", StatusKind::Info);

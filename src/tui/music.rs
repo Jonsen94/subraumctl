@@ -133,6 +133,11 @@ impl App {
         );
     }
 
+    /// `r`: read the MPD status now.
+    pub(super) fn refresh_music(&mut self) {
+        self.request_music(Request::Status, true);
+    }
+
     pub(super) fn send_music(&mut self, request: Request) {
         self.request_music(request, true);
     }

@@ -99,6 +99,15 @@ impl App {
         ));
     }
 
+    /// `r`: re-read the table or the graphs, whichever is shown.
+    pub(super) fn refresh_climate_view(&mut self) {
+        if self.graphs.climate.layout == crate::cli::GraphLayout::Table {
+            self.refresh_climate();
+        } else {
+            self.refresh_graph(super::graphs::Domain::Climate, true);
+        }
+    }
+
     pub(super) fn handle_climate_key(&mut self, key: KeyEvent) {
         if self.handle_graph_key(super::graphs::Domain::Climate, key) {
             return;

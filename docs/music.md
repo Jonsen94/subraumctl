@@ -22,12 +22,13 @@ The lower list contains the playback controls and the radio station catalogue.
   confirmation first; play, pause, next and previous are sent immediately.
 - **Space** toggles play/pause using the last status. **n** and **p** send
   next and previous without moving the selection.
-- **Refresh** reads status without sending a playback command.
+- **r** or **Refresh** reads status without sending a playback command.
 
 Status is read when the section is opened and every five seconds while it is
 active. `--no-connect` disables those automatic reads; explicit controls and
 **Refresh** still work. A failed read keeps the last status visible with the
-error message. The MQTT `c/d/r` shortcuts keep their normal meaning.
+error message. The MQTT connection is controlled from the **C** menu, as on
+every tab.
 
 ## CLI
 

@@ -324,7 +324,11 @@ fn every_section_renders_in_every_state_at_every_size() {
 
 #[test]
 fn every_popup_renders_at_every_size() {
-    let popups: [fn(&mut App); 6] = [
+    let popups: [fn(&mut App); 7] = [
+        |app| {
+            press(app, KeyCode::Char('C'));
+            assert!(matches!(app.popup, Some(Popup::Connection { .. })));
+        },
         |app| app.popup = Some(Popup::Help { scroll: 0 }),
         |app| app.popup = Some(Popup::Help { scroll: u16::MAX }),
         |app| {

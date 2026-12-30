@@ -67,7 +67,7 @@ impl Default for State {
             attempted: false,
             busy: false,
             error: false,
-            message: "Select Refresh status and press Enter.".into(),
+            message: "Press r to read the heating status.".into(),
         }
     }
 }
@@ -193,7 +193,7 @@ impl App {
         }
     }
 
-    fn refresh_heizung(&mut self) {
+    pub(super) fn refresh_heizung(&mut self) {
         self.send_heizung(Request::get(vec![]).expect("known rooms"));
     }
 

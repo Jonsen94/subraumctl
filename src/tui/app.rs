@@ -246,6 +246,39 @@ pub enum Popup {
     ThemeReset {
         selected: ConfirmChoice,
     },
+    /// MQTT connection control; `selected` indexes [`ConnectionAction::ALL`].
+    Connection {
+        selected: usize,
+    },
+}
+
+/// What the connection popup offers.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ConnectionAction {
+    Connect,
+    Disconnect,
+    Reconnect,
+}
+
+impl ConnectionAction {
+    pub const ALL: [Self; 3] = [Self::Connect, Self::Disconnect, Self::Reconnect];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Connect => "Connect",
+            Self::Disconnect => "Disconnect",
+            Self::Reconnect => "Reconnect",
+        }
+    }
+
+    /// The letter that runs this action directly inside the popup.
+    pub fn key(self) -> char {
+        match self {
+            Self::Connect => 'c',
+            Self::Disconnect => 'd',
+            Self::Reconnect => 'r',
+        }
+    }
 }
 
 #[derive(Default)]
@@ -546,7 +579,7 @@ impl App {
             }
         } else {
             app.set_status(
-                "disconnected — press c to connect, ? for help",
+                "disconnected — press C for the connection menu, ? for help",
                 StatusKind::Info,
             );
         }
@@ -995,41 +1028,18 @@ impl App {
             return;
         }
 
+        #[cfg(feature = "strichliste")]
         if self.zone == FocusZone::Content
-            && self.section == Section::Audio
-            && matches!(key.code, KeyCode::Char('a' | 'd' | 'A' | 'D'))
+            && self.section == Section::Strichliste
+            && self.strichliste.show_transactions
+            && matches!(key.code, KeyCode::Esc | KeyCode::Char('q'))
         {
-            self.handle_audio_key(key);
+            self.handle_strichliste_key(key);
             return;
         }
-        if self.zone == FocusZone::Content {
-            match (self.section, key.code) {
-                #[cfg(feature = "strichliste")]
-                (Section::Strichliste, KeyCode::Char('r')) => {
-                    self.handle_strichliste_key(key);
-                    return;
-                }
-                #[cfg(feature = "strichliste")]
-                (Section::Strichliste, KeyCode::Esc | KeyCode::Char('q'))
-                    if self.strichliste.show_transactions =>
-                {
-                    self.handle_strichliste_key(key);
-                    return;
-                }
-                (Section::WhiteLight, KeyCode::Char('w')) => {
-                    self.white_light.focus = 0;
-                    return;
-                }
-                (Section::WhiteLight, KeyCode::Char('c')) => {
-                    self.white_light.focus = 1;
-                    return;
-                }
-                _ => {}
-            }
-        }
 
-        // These actions are available from every focus zone, except where a
-        // view-specific shortcut above has already handled the key.
+        // These actions are available from every focus zone and mean the same
+        // on every tab; no section reuses their keys.
         match key.code {
             KeyCode::Char('?') => {
                 self.popup = Some(Popup::Help { scroll: 0 });
@@ -1039,16 +1049,14 @@ impl App {
                 self.toggle_safe_mode();
                 return;
             }
-            KeyCode::Char('c') => {
-                self.request_connect();
-                return;
-            }
-            KeyCode::Char('d') => {
-                self.request_disconnect();
+            KeyCode::Char('C') => {
+                self.popup = Some(Popup::Connection {
+                    selected: self.default_connection_action(),
+                });
                 return;
             }
             KeyCode::Char('r') => {
-                self.request_reconnect();
+                self.refresh_section();
                 return;
             }
             KeyCode::Char('[') => {
@@ -1248,6 +1256,28 @@ impl App {
                     next = Some(Popup::ColorPicker { picker });
                 }
             },
+            Popup::Connection { mut selected } => {
+                let count = ConnectionAction::ALL.len();
+                let shortcut = ConnectionAction::ALL
+                    .into_iter()
+                    .find(|action| key.code == KeyCode::Char(action.key()));
+                match key.code {
+                    KeyCode::Esc | KeyCode::Char('C') => {}
+                    KeyCode::Up => {
+                        selected = (selected + count - 1) % count;
+                        next = Some(Popup::Connection { selected });
+                    }
+                    KeyCode::Down | KeyCode::Tab => {
+                        selected = (selected + 1) % count;
+                        next = Some(Popup::Connection { selected });
+                    }
+                    KeyCode::Enter => self.run_connection_action(ConnectionAction::ALL[selected]),
+                    _ => match shortcut {
+                        Some(action) => self.run_connection_action(action),
+                        None => next = Some(Popup::Connection { selected }),
+                    },
+                }
+            }
             Popup::ThemeReset { mut selected } => {
                 if matches!(key.code, KeyCode::Tab | KeyCode::Left | KeyCode::Right) {
                     selected = selected.toggle();
@@ -1628,6 +1658,8 @@ impl App {
                 self.white_light.selection_changed();
             }
             KeyCode::Char('/') => self.start_search(),
+            KeyCode::Char('w') => self.white_light.focus = 0,
+            KeyCode::Char('c') => self.white_light.focus = 1,
             KeyCode::Char(' ') => self.toggle_white_light_focus(),
             KeyCode::Enter => match self.white_light.focus {
                 0 => {
@@ -2271,6 +2303,59 @@ impl App {
         } else {
             self.safe_mode = true;
             self.set_status("safe mode enabled", StatusKind::Info);
+        }
+    }
+
+    /// The action a user most likely wants in the current state.
+    fn default_connection_action(&self) -> usize {
+        match self.connection {
+            ConnectionState::Disconnected => 0,
+            ConnectionState::Connected { .. } => 1,
+            ConnectionState::Connecting { .. } | ConnectionState::Reconnecting { .. } => 2,
+        }
+    }
+
+    fn run_connection_action(&mut self, action: ConnectionAction) {
+        match action {
+            ConnectionAction::Connect => self.request_connect(),
+            ConnectionAction::Disconnect => self.request_disconnect(),
+            ConnectionAction::Reconnect => self.request_reconnect(),
+        }
+    }
+
+    /// `r`: re-read whatever the current tab shows. Tabs that only mirror
+    /// pushed MQTT state or hold no remote state say so instead.
+    fn refresh_section(&mut self) {
+        match self.section {
+            Section::WhiteLight => {
+                if self.options.dry_run {
+                    self.set_status("dry-run: white-light state not requested", StatusKind::Info);
+                } else if self.connection.is_connected() {
+                    self.request_white_light_state();
+                    self.set_status("white-light state requested", StatusKind::Info);
+                } else {
+                    self.set_status("Not connected — nothing refreshed", StatusKind::Error);
+                }
+            }
+            Section::Heizung => self.refresh_heizung(),
+            Section::Climate => self.refresh_climate_view(),
+            Section::Power => self.refresh_power_view(),
+            Section::Music => self.refresh_music(),
+            Section::Pizzamat => self.refresh_pizzamat(),
+            Section::Soundboard => self.refresh_soundboard(),
+            #[cfg(feature = "strichliste")]
+            Section::Strichliste => self.refresh_strichliste(),
+            Section::Overview
+            | Section::Lighting
+            | Section::Outlets
+            | Section::Alerts
+            | Section::System
+            | Section::Smoothie
+            | Section::Audio
+            | Section::Theme => self.set_status(
+                format!("nothing to refresh in {}", self.section.title()),
+                StatusKind::Info,
+            ),
         }
     }
 
@@ -3151,6 +3236,27 @@ mod tests {
             retain: false,
         });
         assert_eq!(app.white_light.levels[0], Some((12, 34)));
+    }
+
+    #[test]
+    fn connection_menu_owns_the_connection_keys_and_r_refreshes_or_hints() {
+        let testing::Harness {
+            mut app, mut mqtt, ..
+        } = testing::harness(testing::options(TuiView::Overview));
+        for key in ['c', 'd', 'r'] {
+            testing::press(&mut app, KeyCode::Char(key));
+        }
+        assert!(mqtt.try_recv().is_err());
+        let status = app.status.as_ref().unwrap().text.to_lowercase();
+        assert!(status.contains("nothing to refresh"), "{status}");
+
+        testing::press(&mut app, KeyCode::Char('C'));
+        let screen = testing::screen(&mut app, 80, 24);
+        assert!(screen.contains("MQTT connection") && screen.contains("tcp://unused:1883"));
+        // Disconnected: Connect is preselected.
+        testing::press(&mut app, KeyCode::Enter);
+        assert!(matches!(mqtt.try_recv().unwrap(), MqttCommand::Connect));
+        assert!(app.popup.is_none());
     }
 
     #[test]

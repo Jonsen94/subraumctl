@@ -97,7 +97,7 @@ It refreshes automatically every 10 seconds while the tab is visible and idle;
 `--no-connect` disables automatic reads. The rank needs the complete user list,
 so automatic refreshes read it only every 5 minutes and show the last known
 rank in between. **r** refreshes everything immediately, independently
-of MQTT, when the content panel is focused. Editing forms, pending confirmations,
+of MQTT, as on every tab. Editing forms, pending confirmations,
 and in-flight requests defer automatic refreshes.
 
 Balances default to two decimal places (for example `-2.42 EUR`), labelled

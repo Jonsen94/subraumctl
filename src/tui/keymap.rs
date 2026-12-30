@@ -55,8 +55,12 @@ const GLOBAL: &[KeyBinding] = &[
         action: "safe",
     },
     KeyBinding {
-        keys: "c d r",
-        action: "connect/disconnect/reconnect",
+        keys: "C",
+        action: "connection menu (connect/disconnect/reconnect)",
+    },
+    KeyBinding {
+        keys: "r",
+        action: "refresh the current tab",
     },
 ];
 
@@ -95,7 +99,7 @@ const FOOTER_GLOBAL: &[KeyBinding] = &[
         action: "safe",
     },
     KeyBinding {
-        keys: "c/d/r",
+        keys: "C",
         action: "conn",
     },
 ];
@@ -133,7 +137,7 @@ const CONTENT_CLIMATE: &[KeyBinding] = &[
         action: "sampling mode",
     },
     KeyBinding {
-        keys: "Enter",
+        keys: "r",
         action: "refresh",
     },
     KeyBinding {
@@ -160,7 +164,7 @@ const CONTENT_POWER: &[KeyBinding] = &[
         action: "sampling mode",
     },
     KeyBinding {
-        keys: "Enter",
+        keys: "r",
         action: "refresh",
     },
 ];
@@ -215,6 +219,10 @@ const CONTENT_WHITE_LIGHT: &[KeyBinding] = &[
     KeyBinding {
         keys: "w c",
         action: "warm/cold",
+    },
+    KeyBinding {
+        keys: "r",
+        action: "request cell state",
     },
     KeyBinding {
         keys: "Enter",
@@ -359,7 +367,11 @@ const CONTENT_HEIZUNG: &[KeyBinding] = &[
     },
     KeyBinding {
         keys: "Enter",
-        action: "edit/apply/refresh",
+        action: "edit/apply",
+    },
+    KeyBinding {
+        keys: "r",
+        action: "refresh",
     },
     KeyBinding {
         keys: "digits",
@@ -387,6 +399,10 @@ const CONTENT_MUSIC: &[KeyBinding] = &[
     KeyBinding {
         keys: "PgUp PgDn",
         action: "jump",
+    },
+    KeyBinding {
+        keys: "r",
+        action: "refresh",
     },
 ];
 
@@ -505,6 +521,10 @@ pub fn section_bindings(section: Section) -> &'static [KeyBinding] {
                 action: "search / play selected sample",
             },
             KeyBinding {
+                keys: "r",
+                action: "repeat the last search",
+            },
+            KeyBinding {
                 keys: "↑ ↓ PgUp PgDn",
                 action: "select search field / result",
             },
@@ -527,6 +547,10 @@ pub fn section_bindings(section: Section) -> &'static [KeyBinding] {
                 action: "run / edit",
             },
             KeyBinding {
+                keys: "r",
+                action: "show orders",
+            },
+            KeyBinding {
                 keys: "PgUp PgDn",
                 action: "scroll reply",
             },
@@ -547,7 +571,16 @@ pub fn help_text() -> String {
     for section in Section::ALL {
         push_bindings(&mut text, section.title(), section_bindings(section));
     }
-    text.push_str("Color picker\n");
+    text.push_str("Connection menu (C)\n");
+    for (keys, action) in [
+        ("↑ ↓", "choose connect/disconnect/reconnect"),
+        ("Enter", "run the selected action"),
+        ("c d r", "connect/disconnect/reconnect directly"),
+        ("Esc q", "close"),
+    ] {
+        text.push_str(&format!("  {keys:<18} {action}\n"));
+    }
+    text.push_str("\nColor picker\n");
     for (keys, action) in [
         ("m", "switch RGB/HSV/HSL"),
         ("Tab", "next component"),

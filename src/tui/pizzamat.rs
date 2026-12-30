@@ -112,6 +112,21 @@ impl App {
         }
     }
 
+    /// `r`: show the current orders.
+    pub(super) fn refresh_pizzamat(&mut self) {
+        if self.options.pizzamat.user.trim().is_empty() {
+            self.set_status(
+                "Set your Pizzamat identity first (select User and press Enter)",
+                StatusKind::Error,
+            );
+            return;
+        }
+        match Request::new(Operation::List, &self.options.pizzamat.user, &[]) {
+            Ok(request) => self.send_pizzamat(request),
+            Err(error) => self.set_status(error.to_string(), StatusKind::Error),
+        }
+    }
+
     /// Send a request; in safe mode the destructive ones (resetting everyone's
     /// orders, removing a delivery service) ask for confirmation first.
     /// Ordinary orders stay immediate.

@@ -98,6 +98,15 @@ impl App {
         ));
     }
 
+    /// `r`: re-read the table or the graphs, whichever is shown.
+    pub(super) fn refresh_power_view(&mut self) {
+        if self.graphs.power.layout == crate::cli::GraphLayout::Table {
+            self.refresh_power();
+        } else {
+            self.refresh_graph(super::graphs::Domain::Power, true);
+        }
+    }
+
     pub(super) fn handle_power_key(&mut self, key: KeyEvent) {
         if self.handle_graph_key(super::graphs::Domain::Power, key) {
             return;
@@ -217,8 +226,11 @@ mod tests {
         });
         assert_eq!(app.power.snapshot.as_ref().unwrap().mode, Mode::Latest);
         assert!(app.popup.is_none());
+        // The connection menu is the only place that talks to the supervisor.
         for (key, expected) in [('c', "connect"), ('d', "disconnect"), ('r', "reconnect")] {
+            press(&mut app, KeyCode::Char('C'));
             press(&mut app, KeyCode::Char(key));
+            assert!(app.popup.is_none());
             assert!(matches!(
                 (expected, mqtt_rx.try_recv().unwrap()),
                 ("connect", MqttCommand::Connect)
@@ -227,6 +239,12 @@ mod tests {
             ));
             assert!(rx.try_recv().is_err());
         }
+        // Outside the menu `r` refreshes the tab and `c`/`d` do nothing.
+        for key in ['c', 'd', 'r'] {
+            press(&mut app, KeyCode::Char(key));
+        }
+        assert!(mqtt_rx.try_recv().is_err());
+        assert_eq!(rx.try_recv().unwrap(), Mode::Latest);
         press(&mut app, KeyCode::Char('['));
         assert_eq!(app.section, Section::Climate);
         press(&mut app, KeyCode::Char(']'));

@@ -12,15 +12,15 @@ subraumctl --dry-run tui --view climate --no-connect
 ```
 
 Open **Climate** from the sidebar or Overview. **←/→** or **m** switches sampling
-mode, **Enter** refreshes, and **↑/↓** scrolls locations. Both temperature (°C) and
+mode, **r** refreshes, and **↑/↓** scrolls locations. Both temperature (°C) and
 humidity (%) are shown, rounded to two decimals. The view reads on entry and
 refreshes every 30 seconds while active, with at most one request in flight.
 Changing mode requests new data; an in-flight response for the old mode is
 discarded before requesting the new mode.
 
 `--no-connect` disables automatic reads; explicit refresh and mode changes still
-work. `--dry-run` prevents HTTP requests. MQTT's `c/d/r` shortcuts retain their
-usual meaning. Requests and decoded replies appear in the traffic pane.
+work. `--dry-run` prevents HTTP requests. The MQTT connection is controlled
+from the **C** menu, as on every tab. Requests and decoded replies appear in the traffic pane.
 
 Failed refreshes keep the last successful snapshot with a **STALE** error label.
 The table always labels the mode of the displayed snapshot, even while a mode
@@ -38,7 +38,7 @@ subraumctl tui --view climate --graph-layout separate --graph-minutes 1440
 - **t** switches graphs between temperature (°C) and humidity (%), each with its
   own scale. Room colors and legend names are shared between layouts/metrics.
 - **+ / -** lengthens/shortens the window using presets from 1 minute to 30 days.
-- **↑/↓** scrolls separate charts when they do not all fit; **Enter** refreshes.
+- **↑/↓** scrolls separate charts when they do not all fit; **r** refreshes.
 
 `--graph-minutes` accepts any whole number from 1 to 43200 (default: 60).
 `--graph-layout` accepts `table` (default), `overlay`, or `separate`. Set defaults

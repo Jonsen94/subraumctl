@@ -76,7 +76,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, domain: Domain) {
     });
     frame.render_widget(
         Paragraph::new(format!(
-            "{metric} | {layout} | requested: {}m\n{status}{end_age}\ng: table/overlay/separate  +/-: range\nEnter: refresh  ↑/↓: charts{}",
+            "{metric} | {layout} | requested: {}m\n{status}{end_age}\ng: table/overlay/separate  +/-: range\nr: refresh  ↑/↓: charts{}",
             state.minutes, if domain == Domain::Climate { "  t: °C/%" } else { "" }
         ))
         .style(Style::default().fg(if state.error.is_some() { app.theme.error } else { app.theme.foreground }))
@@ -85,7 +85,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, domain: Domain) {
     );
     let Some(history) = &state.history else {
         frame.render_widget(
-            Paragraph::new("No history loaded. Press Enter to read.").block(panel("History")),
+            Paragraph::new("No history loaded. Press r to read.").block(panel("History")),
             areas[1],
         );
         return;

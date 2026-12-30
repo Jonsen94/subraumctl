@@ -423,6 +423,11 @@ impl App {
         }
     }
 
+    /// `r`: read balance, rank and transactions now.
+    pub(super) fn refresh_strichliste(&mut self) {
+        self.send_strichliste(Command::Refresh);
+    }
+
     pub(super) fn handle_strichliste_key(&mut self, key: KeyEvent) {
         if key.code == KeyCode::Char('t') {
             self.strichliste.show_transactions = !self.strichliste.show_transactions;
@@ -452,7 +457,6 @@ impl App {
                 .select((count > 0).then_some(index));
             match key.code {
                 KeyCode::Esc | KeyCode::Char('q') => self.strichliste.show_transactions = false,
-                KeyCode::Char('r') => self.send_strichliste(Command::Refresh),
                 KeyCode::Char('n') => {
                     if let Some(offset) = self.strichliste.transaction_next {
                         self.send_strichliste(Command::Transactions(offset));
@@ -503,7 +507,6 @@ impl App {
             KeyCode::Down => self.strichliste.focus = (self.strichliste.focus + 1) % ACTIONS.len(),
             KeyCode::Home => self.strichliste.focus = 0,
             KeyCode::End => self.strichliste.focus = ACTIONS.len() - 1,
-            KeyCode::Char('r') => self.send_strichliste(Command::Refresh),
             KeyCode::Char('p') => {
                 self.strichliste.full_precision = !self.strichliste.full_precision
             }

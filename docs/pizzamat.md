@@ -101,7 +101,8 @@ dry-run: amqp publish cmd/pizza-reset {"args":"","cmd":"pizza-reset","user":"ali
 Select an action with Up/Down and press Enter. Enter advances through text
 fields; Escape cancels. All characters, including `q`/`Q`, are accepted in text
 fields; Ctrl+C still quits. PgUp/PgDn scroll the response; Home returns to its
-top. Ordinary actions run immediately, including when safe mode is on. The two
+top. **r** shows the current orders. Ordinary actions run immediately,
+including when safe mode is on. The two
 destructive ones, **Reset everyone's orders** and **Remove delivery service**,
 show the standard safe-mode confirmation first (Cancel is the default, `y`
 sends); with safe mode off they run immediately as well. For actions with

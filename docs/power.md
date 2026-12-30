@@ -15,7 +15,7 @@ subraumctl --dry-run tui --view power --no-connect
 ```
 
 Open **Power** from the sidebar or Overview. **←/→** or **m** switches between
-15-minute averages and latest readings; **Enter** refreshes. The view reads on
+15-minute averages and latest readings; **r** refreshes. The view reads on
 entry and polls every 30 seconds while active, with at most one power request
 in flight. A mode change during a request discards the old-mode response and
 then reads the requested mode.
@@ -26,8 +26,8 @@ snapshot with a **STALE** error label and its actual sampling mode. Missing
 readings are `? W`, not zero.
 
 `--no-connect` disables automatic reads; explicit refreshes and mode changes
-still work. `--dry-run` prevents HTTP requests. MQTT `c/d/r` shortcuts retain
-their normal meaning. Reads and decoded responses appear in the traffic pane.
+still work. `--dry-run` prevents HTTP requests. The MQTT connection is
+controlled from the **C** menu, as on every tab. Reads and decoded responses appear in the traffic pane.
 
 ### History graphs (TUI only)
 

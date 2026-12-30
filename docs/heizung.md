@@ -24,15 +24,16 @@ Controls follow the other device views:
 - **Enter** on **Apply** uses the current room selection, target and duration.
   The standard safe-mode dialog previews the command, defaults to Cancel and
   accepts `y` to send. **S** controls safe mode as elsewhere.
-- **Enter** on **Refresh status** reads all rooms without confirmation.
+- **r**, or **Enter** on **Refresh status**, reads all rooms without
+  confirmation.
 - **Ctrl+T** opens the usual traffic pane, including heating requests/replies.
 
 Status is read on the first visit unless `--no-connect` is set. It is also
 refreshed after an acknowledged write. Requests run in a background worker,
 with one heating operation in flight at a time. A failed readback is shown
 separately from the acknowledged setting; settings are never automatically
-replayed. The MQTT `c/d/r` shortcuts retain their existing behavior. Heating
-uses its own AMQP connection, like Pizzamat.
+replayed. The MQTT connection is controlled from the **C** menu, as on every
+tab. Heating uses its own AMQP connection, like Pizzamat.
 
 TUI, CLI and MCP share the same room/temperature/duration validation and send
 only the existing service's `get` and `set` commands.

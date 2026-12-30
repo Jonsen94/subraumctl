@@ -17,7 +17,8 @@ subraumctl --dry-run tui --view soundboard --no-connect
 - Type text into the search field and press **Enter**. Only Enter sends the
   search; there is no automatic search while typing and no polling.
 - **Esc** leaves text input, **/** opens it again. In the search field `q`,
-  `Q`, `c`, `d`, `r` etc. count as text; **Ctrl+C** still quits the app.
+  `Q`, `C`, `r` etc. count as text; **Ctrl+C** still quits the app.
+- **r** outside the search field repeats the last search.
 - **↑/↓**, **PgUp/PgDn**, **Home/End** select a match or the search field.
 - **Enter** on a match triggers exactly that sample name. Spaces are
   preserved. In safe mode, which is active by default, a confirmation appears

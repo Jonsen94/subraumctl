@@ -12,7 +12,9 @@ use tui_logger::TuiLoggerSmartWidget;
 
 use crate::color::Theme;
 
-use super::app::{App, FocusZone, Popup, Section, StatusKind, TextInputMode, TextInputState};
+use super::app::{
+    App, ConnectionAction, FocusZone, Popup, Section, StatusKind, TextInputMode, TextInputState,
+};
 use super::hits::{Hit, list_rows};
 use super::keymap::{self, KeyBinding};
 use super::safe_mode::ConfirmChoice;
@@ -292,7 +294,8 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
             (status.text.clone(), Style::default().fg(color))
         }
         None => (
-            "? help   Ctrl+L log   Ctrl+T traffic   S safe mode".to_string(),
+            "? help   C connection   r refresh   Ctrl+L log   Ctrl+T traffic   S safe mode"
+                .to_string(),
             Style::default().fg(app.theme.muted),
         ),
     };
@@ -300,21 +303,7 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
-    // Sections that reuse a connection shortcut for themselves do not
-    // advertise it as a global one.
-    let connection_keys = match (app.zone, app.section) {
-        (FocusZone::Content, Section::Audio) => "c/r",
-        #[cfg(feature = "strichliste")]
-        (FocusZone::Content, Section::Strichliste) => "c/d",
-        _ => "c/d/r",
-    };
-    let mut bindings = keymap::global_bindings().to_vec();
-    for binding in &mut bindings {
-        if binding.keys == "c/d/r" {
-            binding.keys = connection_keys;
-        }
-    }
-    let first = bindings_line(&bindings, &app.theme);
+    let first = bindings_line(keymap::global_bindings(), &app.theme);
     let context = if app.zone == FocusZone::Content {
         keymap::section_bindings(app.section)
     } else {
@@ -481,6 +470,37 @@ fn draw_popups(frame: &mut Frame, area: Rect, app: &App) {
         }
         Popup::ColorPicker { picker } => {
             views::theme::draw_picker(frame, centered_rect(75, 80, area), picker, &app.theme);
+        }
+        Popup::Connection { selected } => {
+            let mut lines = vec![
+                Line::from(vec![
+                    Span::raw("State:  "),
+                    Span::styled(
+                        app.connection.label(Instant::now()),
+                        Style::default().fg(app.connection_color()),
+                    ),
+                ]),
+                Line::from(format!("Broker: {}", app.options.mqtt.broker)),
+                Line::from(""),
+            ];
+            for (index, action) in ConnectionAction::ALL.into_iter().enumerate() {
+                let style = if index == *selected {
+                    selection_style(&app.theme)
+                } else {
+                    Style::default()
+                };
+                let marker = if index == *selected { "> " } else { "  " };
+                lines.push(Line::from(Span::styled(
+                    format!("{marker}{:<12} {}", action.label(), action.key()),
+                    style,
+                )));
+            }
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                "↑↓ choose   Enter run   Esc/q close",
+                Style::default().fg(app.theme.muted),
+            )));
+            render_popup(frame, area, "MQTT connection", lines, 60, 50, &app.theme);
         }
         Popup::ThemeReset { selected } => {
             let before = vec![
