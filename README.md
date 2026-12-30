@@ -70,4 +70,4 @@ Enter the extracted directory and run `./subraumctl --help`.
 
 # License
 
-WTFPL
+[WTFPL version 2](LICENSE)

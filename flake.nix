@@ -74,6 +74,7 @@
             meta = {
               description = "MQTT CLI/TUI for the subraum";
               mainProgram = "subraumctl";
+              license = pkgs.lib.licenses.wtfpl;
             };
           } // extraArgs);
 

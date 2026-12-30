@@ -3,7 +3,7 @@ name = "subraumctl"
 version = "0.1.0"
 edition = "2021"
 description = "MQTT CLI and TUI for the subraum"
-license = "MIT OR Apache-2.0"
+license = "WTFPL"
 
 [features]
 default = ["strichliste"]
