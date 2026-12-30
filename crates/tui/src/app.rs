@@ -1107,7 +1107,8 @@ impl App {
         }
         // One rule for every text field: while one is active it receives all
         // printable characters (including q/Q and the global shortcuts) and
-        // Esc leaves it.
+        // Esc leaves it. [`Self::may_interrupt`] keeps popups that open on
+        // their own away while one is in use.
         if self.popup_text_active() {
             self.handle_popup_key(key);
             return;
@@ -1279,6 +1280,28 @@ impl App {
     }
 
     /// A popup with an active text field (color picker value or palette filter).
+    /// The user is typing into a field of a tab (not of a popup).
+    fn typing(&self) -> bool {
+        #[cfg(feature = "strichliste")]
+        if self.strichliste.form.is_some() {
+            return true;
+        }
+        #[cfg(feature = "user")]
+        if self.presence.eta.is_some() {
+            return true;
+        }
+        self.soundboard.editing || self.text_input.is_some()
+    }
+
+    /// Whether a popup nobody asked for may open now. Never over another
+    /// popup, and never while keys go to a text field: the next letter typed
+    /// would answer it.
+    // Only the optional background workers open such popups.
+    #[allow(dead_code)]
+    pub(super) fn may_interrupt(&self) -> bool {
+        self.popup.is_none() && !self.typing()
+    }
+
     fn popup_text_active(&self) -> bool {
         matches!(&self.popup, Some(Popup::ColorPicker { picker }) if picker.text_active())
     }

@@ -180,7 +180,7 @@ impl App {
     fn auto_login(&mut self) {
         if self.network_check_denies_inside() {
             self.set_status(
-                "Auto-login skipped: not in the subraum network (l on Presence logs in anyway)",
+                "Auto-login skipped: the check did not find the subraum network (l on Presence logs in)",
                 StatusKind::Info,
             );
         } else if let Ok(request) = Request::login(self.options.presence.user.as_deref()) {
@@ -421,10 +421,10 @@ pub async fn logout_on_exit(decision: ExitLogout, options: &Options, dry_run: bo
     let request = match decision {
         ExitLogout::Nothing => return,
         ExitLogout::Unknown => {
-            eprintln!(
-                "subraumctl: a login was still unanswered, so auto-logout did nothing; \
+            crate::exit_note(format_args!(
+                "a login was still unanswered, so auto-logout did nothing; \
                  check with `subraumctl presence list`"
-            );
+            ));
             return;
         }
         ExitLogout::Send(request) => request,
@@ -440,12 +440,14 @@ pub async fn logout_on_exit(decision: ExitLogout, options: &Options, dry_run: bo
     )
     .await;
     match result {
-        Ok(Ok(response)) => eprintln!(
-            "subraumctl: auto-logout: {}",
+        Ok(Ok(response)) => crate::exit_note(format_args!(
+            "auto-logout: {}",
             single_line(response.message())
-        ),
-        Ok(Err(error)) => eprintln!("subraumctl: auto-logout failed: {error}"),
-        Err(_) => eprintln!("subraumctl: auto-logout timed out; you may still be logged in"),
+        )),
+        Ok(Err(error)) => crate::exit_note(format_args!("auto-logout failed: {error}")),
+        Err(_) => crate::exit_note(format_args!(
+            "auto-logout timed out; you may still be logged in"
+        )),
     }
 }
 
@@ -653,7 +655,7 @@ mod tests {
         assert!(rx.try_recv().is_err());
         let status = app.status.as_ref().unwrap().text.clone();
         assert!(
-            status.contains("Auto-login skipped: not in the subraum"),
+            status.contains("Auto-login skipped: the check did not find"),
             "{status}"
         );
         assert_eq!(app.exit_logout(), ExitLogout::Nothing);

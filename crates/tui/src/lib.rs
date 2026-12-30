@@ -310,6 +310,11 @@ pub async fn run(options: TuiOptions) -> Result<()> {
     // again itself.
     drop(terminal);
 
+    // Tunnels go first and by hand: sound stops before the logout waits for
+    // EDI, and a restart replaces the process without running destructors.
+    #[cfg(feature = "audio-pulse")]
+    drop(tunnels);
+
     // Before a restart too: the new process only logs out what it logged in.
     #[cfg(feature = "user")]
     presence::logout_on_exit(
@@ -321,14 +326,28 @@ pub async fn run(options: TuiOptions) -> Result<()> {
 
     #[cfg(feature = "self-update")]
     if app.update.restart {
-        // Replacing the process runs no destructors: remove this run's
-        // tunnels now instead of leaving them to the new process.
+        // The `pactl subscribe` children would outlive the replaced process
+        // image; stop them and give the worker a moment to do it.
         #[cfg(feature = "audio-pulse")]
-        drop(tunnels);
+        if (app.audio_pulse.tx.as_ref())
+            .is_some_and(|tx| tx.send(audio::Request::Watch(false)).is_ok())
+        {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
         return Err(update::restart(&app.options.update));
     }
 
     Ok(())
+}
+
+/// A line for the shell after the TUI has closed. The terminal may be gone
+/// (a closed window sends SIGHUP), and what is left to do on the way out
+/// matters more than the message, so a failed write is ignored.
+// Only optional parts report on the way out.
+#[allow(dead_code)]
+pub(crate) fn exit_note(text: std::fmt::Arguments) {
+    use std::io::Write;
+    let _ = writeln!(std::io::stderr(), "subraumctl: {text}");
 }
 
 /// Raw mode turns Ctrl+C into a key, so these signals only come from

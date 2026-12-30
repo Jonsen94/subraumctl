@@ -89,6 +89,12 @@ restores the terminal and starts the new binary with the arguments and
 environment the TUI was started with; otherwise the new version runs from the
 next start.
 
+A restart is an exit followed by a start. Audio tunnels of this run are
+removed, and with `--auto-logout` and `--auto-login` you are logged out and in
+again, which the room hears; choose **Cancel** and restart later to avoid it.
+The offer and the restart question never open while you type into a field;
+the status line says that an update is available instead.
+
 ## What an update does
 
 1. Downloads `SHA256SUMS` and the archive

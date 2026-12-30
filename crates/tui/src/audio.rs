@@ -120,13 +120,13 @@ impl Drop for TunnelGuard {
         match pulse::disconnect_blocking(&self.options, &names) {
             Ok(removed) => {
                 for tunnel in removed {
-                    eprintln!("subraumctl: removed audio tunnel {}", tunnel.sink_name);
+                    crate::exit_note(format_args!("removed audio tunnel {}", tunnel.sink_name));
                 }
             }
-            Err(error) => eprintln!(
-                "subraumctl: audio tunnels are still loaded ({error}); \
+            Err(error) => crate::exit_note(format_args!(
+                "audio tunnels are still loaded ({error}); \
                  remove them with: subraumctl audio disconnect --all"
-            ),
+            )),
         }
     }
 }
@@ -378,7 +378,7 @@ impl App {
             Event::Tunnels(tunnels) => {
                 let offer = !std::mem::replace(&mut self.audio_pulse.leftovers_offered, true)
                     && !tunnels.is_empty()
-                    && self.popup.is_none();
+                    && self.may_interrupt();
                 if offer {
                     self.popup = Some(Popup::ConfirmCommand {
                         pending: PendingCommand::AudioTunnelCleanup {

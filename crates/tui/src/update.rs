@@ -298,7 +298,7 @@ impl App {
                         );
                         // Never replace a popup the user is in the middle of;
                         // the new version then simply runs from the next start.
-                        if self.popup.is_none() {
+                        if self.may_interrupt() {
                             self.popup = Some(Popup::UpdateRestart {
                                 version,
                                 selected: ConfirmChoice::Cancel,
@@ -330,7 +330,7 @@ impl App {
         if background && !self.update.saved.offers(&release.version) {
             return;
         }
-        if self.popup.is_none() && self.text_input.is_none() {
+        if self.may_interrupt() {
             self.popup = Some(Popup::UpdateOffer {
                 release: release.clone(),
                 current_is_release: check.current_is_release,
@@ -678,6 +678,18 @@ mod tests {
         assert!(matches!(app.popup, Some(Popup::UpdateOffer { .. })));
         press(&mut app, KeyCode::Esc);
         assert!(commands.try_recv().is_err(), "later decides nothing");
+    }
+
+    #[test]
+    fn an_offer_never_opens_under_the_fingers_of_someone_typing() {
+        let (mut app, mut commands) = app();
+        // A search on the Soundboard tab is being typed when the check answers.
+        app.soundboard.editing = true;
+        found(&mut app, true);
+        assert!(app.popup.is_none());
+        let status = app.status.as_ref().unwrap().text.clone();
+        assert!(status.contains("is available"), "{status}");
+        assert!(commands.try_recv().is_err());
     }
 
     #[test]
