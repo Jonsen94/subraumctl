@@ -125,11 +125,14 @@ impl ConfigFile {
         if let Some(directory) = self.path.parent() {
             std::fs::create_dir_all(directory)?;
         }
-        let mut temporary = self.path.as_os_str().to_owned();
+        // A file managed elsewhere and linked here (stow, a dotfiles
+        // checkout) stays a link: the file it points to is replaced.
+        let target = std::fs::canonicalize(&self.path).unwrap_or_else(|_| self.path.clone());
+        let mut temporary = target.as_os_str().to_owned();
         temporary.push(format!(".tmp{}", std::process::id()));
         let temporary = PathBuf::from(temporary);
         let written = write_private(&temporary, &self.text)
-            .and_then(|()| std::fs::rename(&temporary, &self.path));
+            .and_then(|()| std::fs::rename(&temporary, &target));
         if written.is_err() {
             let _ = std::fs::remove_file(&temporary);
         }

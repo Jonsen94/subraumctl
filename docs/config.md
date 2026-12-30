@@ -48,6 +48,10 @@ A key is the option's long name without the leading dashes; `_` may be written
 for `-`. `subraumctl config show` lists every key. The keys come from the
 command line definition, so a new option is a valid key without further work.
 
+An option that may be given several times is an array in the file
+(`network-ssid = ["Subraum", "Gast"]`). `config set` and the Settings tab take
+its values separated by commas.
+
 | Option kind | Value in the file |
 |---|---|
 | flag (`--no-safe-mode`) | `true` or `false` |
@@ -67,13 +71,22 @@ machines.
 
 ## Errors
 
-An unknown key, a value of the wrong type or a value the option rejects stops
-every command with exit status 2. The message names the file and the key.
+A key that is no option of the running build is skipped with a warning on
+stderr (`--quiet` hides it). One file serves every build on a computer, and a
+build without a feature does not know that feature's options: `audio-host`
+means nothing to a build without `audio-pulse`. A misspelt key gets the same
+warning, so read it.
+
+```text
+subraumctl: warning: config file /home/joni/.config/subraumctl/config.toml: brokr is not an option of this build and is ignored (see `subraumctl config show`)
+```
+
+A value of the wrong type or a value the option rejects stops every command
+with exit status 2. The message names the file and the key.
 `config path`, `config set` and `config unset` still work, so the file can be
 repaired with them; `config show` reports the same error.
 
 ```text
-error: config file /home/joni/.config/subraumctl/config.toml: brokr: unknown key
 error: config file /home/joni/.config/subraumctl/config.toml: keep-alive: invalid value '0' for '--keep-alive <KEEP_ALIVE>': 0 is not in 1..=3600
 error: config file /home/joni/.config/subraumctl/config.toml: tui.no-safe-mode: --no-safe-mode is a flag: use true or false
 ```

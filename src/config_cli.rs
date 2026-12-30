@@ -51,6 +51,17 @@ pub fn run(global: &GlobalArgs, command: ConfigCommand) -> Result<()> {
                     );
                 }
             }
+            // Keys of the file that this build has no option for.
+            for key in &context.ignored {
+                if global.json {
+                    println!("{}", json!({"key": key, "source": "file", "ignored": true}));
+                } else if !global.quiet {
+                    println!(
+                        "{key:<24} {:<8} (not an option of this build, ignored)",
+                        "file"
+                    );
+                }
+            }
             Ok(())
         }
         ConfigCommand::Set { key, value } => {
@@ -62,12 +73,9 @@ pub fn run(global: &GlobalArgs, command: ConfigCommand) -> Result<()> {
                 .map_err(|error| eyre!("{}: {error}", option.name()))?;
             let mut file = ConfigFile::load_or_empty(path)?;
             file.set(option.table.as_deref(), &option.key, value.clone());
-            // Never print a password, not even the one just typed.
-            let shown = if option.secret {
-                crate::config::MASK.to_owned()
-            } else {
-                value.to_string()
-            };
+            // Never print a password, not even the one just typed, nor the
+            // credentials inside a URL.
+            let shown = option.mask(&value.to_string());
             write(global, &file, &format!("{} = {shown}", option.name()))
         }
         ConfigCommand::Unset { key } => {

@@ -1026,6 +1026,7 @@ pub struct UpdateOpts {
     /// GitHub repository whose releases are used
     #[arg(
         long,
+        global = true,
         env = "SUBRAUMCTL_UPDATE_REPO",
         value_name = "OWNER/NAME",
         default_value = subraumctl_update::DEFAULT_REPO,
@@ -1036,6 +1037,7 @@ pub struct UpdateOpts {
     /// GitHub API base URL; only tests point this elsewhere
     #[arg(
         long,
+        global = true,
         env = "SUBRAUMCTL_UPDATE_API_URL",
         value_name = "URL",
         default_value = subraumctl_update::DEFAULT_API_URL,

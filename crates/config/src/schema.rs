@@ -109,17 +109,28 @@ impl Setting {
 }
 
 fn mask(option: &OptionSpec, value: &str) -> String {
-    if option.secret {
-        return MASK.to_owned();
-    }
-    // `scheme://user:password@host/…` keeps scheme and host.
-    if let Some((scheme, rest)) = value.split_once("://") {
-        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-        if let Some(at) = authority.rfind('@') {
-            return format!("{scheme}://{MASK}{}", &rest[at..]);
+    option.mask(value)
+}
+
+impl OptionSpec {
+    /// `value` as it may be shown: a secret is replaced, and so are the
+    /// credentials of a URL.
+    pub fn mask(&self, value: &str) -> String {
+        if self.secret {
+            return MASK.to_owned();
+        }
+        // `scheme://user:password@host/…` keeps scheme and host. A password
+        // may hold an unescaped `/`, `?` or `#`, so everything up to the last
+        // `@` goes; a URL with an `@` further back loses more than needed,
+        // which is the safe side.
+        match value.split_once("://") {
+            Some((scheme, rest)) => match rest.rfind('@') {
+                Some(at) => format!("{scheme}://{MASK}{}", &rest[at..]),
+                None => value.to_owned(),
+            },
+            None => value.to_owned(),
         }
     }
-    value.to_owned()
 }
 
 /// The options of a clap command that the file may set.
@@ -137,9 +148,10 @@ impl Schema {
     /// one that selects the file.
     pub fn new(command: Command, tables: &[&str], reserved: &[&str]) -> Self {
         let mut options: Vec<OptionSpec> = Vec::new();
+        // A hidden option is for tests and has no place among the settings.
         let allowed = |arg: &clap::Arg| {
             arg.get_long()
-                .filter(|long| !reserved.contains(long))
+                .filter(|long| !reserved.contains(long) && !arg.is_hide_set())
                 .map(str::to_owned)
         };
         for arg in command.get_arguments() {
@@ -212,6 +224,10 @@ impl Schema {
     /// `true`/`false` for flags, numbers for numeric options. The value is
     /// checked with [`Schema::check`].
     pub fn parse_value(&self, option: &OptionSpec, text: &str) -> Result<Value, String> {
+        let scalar = |text: &str| match text.trim().parse::<i64>() {
+            Ok(number) if option.number => Value::Integer(number),
+            _ => Value::String(text.to_owned()),
+        };
         let value = match option.kind {
             Kind::Flag => match text.trim().to_ascii_lowercase().as_str() {
                 "true" | "yes" | "on" | "1" => Value::Boolean(true),
@@ -223,10 +239,22 @@ impl Schema {
                     .parse()
                     .map_err(|_| format!("{} takes a whole number", option.flag()))?,
             ),
-            Kind::Value | Kind::List => match text.trim().parse::<i64>() {
-                Ok(number) if option.number => Value::Integer(number),
-                _ => Value::String(text.to_owned()),
-            },
+            Kind::Value => scalar(text),
+            // Several values are separated by commas, the way a list is
+            // shown; a single one stays a plain value.
+            Kind::List => {
+                let mut items: Vec<Value> = text
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|item| !item.is_empty())
+                    .map(scalar)
+                    .collect();
+                match items.len() {
+                    0 => return Err(format!("{} needs a value", option.flag())),
+                    1 => items.remove(0),
+                    _ => Value::Array(items),
+                }
+            }
         };
         self.check(option, &value)?;
         Ok(value)
@@ -246,19 +274,36 @@ impl Schema {
         }
     }
 
-    /// Check every key of the file: it must exist, have the right type and
-    /// hold a value clap accepts.
+    /// Keys of the file that are no option of this build. One file serves
+    /// every build on a computer, and a build without a feature does not
+    /// know that feature's options, so these are skipped and reported
+    /// instead of refused. A misspelt key lands here as well.
+    pub fn unknown_keys(&self, file: &ConfigFile) -> Vec<String> {
+        file.entries()
+            .filter(|(table, key, _)| {
+                self.known_table(*table) && self.option(*table, key).is_none()
+            })
+            .map(|(table, key, _)| qualified(table, key))
+            .collect()
+    }
+
+    fn known_table(&self, table: Option<&str>) -> bool {
+        table.is_none_or(|table| self.tables.iter().any(|known| known == table))
+    }
+
+    /// Check every key this build knows: it must have the right type and
+    /// hold a value clap accepts. See [`Self::unknown_keys`] for the others.
     pub fn validate(&self, file: &ConfigFile) -> Result<(), ConfigError> {
         for (table, key, value) in file.entries() {
             let name = qualified(table, key);
             let Some(option) = self.option(table, key) else {
-                let message = match table {
-                    Some(table) if !self.tables.iter().any(|known| known == table) => {
-                        format!("unknown table [{table}]")
+                match table {
+                    Some(table) if !self.known_table(Some(table)) => {
+                        let message = format!("unknown table [{table}]");
+                        return Err(ConfigError::key(file.path(), name, message));
                     }
-                    _ => "unknown key".to_owned(),
-                };
-                return Err(ConfigError::key(file.path(), name, message));
+                    _ => continue,
+                }
             };
             self.check(option, value)
                 .map_err(|message| ConfigError::key(file.path(), name, message))?;
@@ -285,7 +330,9 @@ impl Schema {
         let mut root = Vec::new();
         let mut nested = Vec::new();
         for (table, key, value) in file.entries() {
-            let option = self.option(table, key).expect("validated above");
+            let Some(option) = self.option(table, key) else {
+                continue;
+            };
             if !option.homes.is_empty()
                 && !option.homes.iter().any(|home| Some(&**home) == subcommand)
             {
@@ -718,18 +765,28 @@ mod tests {
     }
 
     #[test]
+    fn keys_this_build_does_not_know_are_skipped_and_listed() {
+        let file = file(
+            "brokr = 1\nview = \"audio\"\nconfig-file = \"x\"\nkeep-alive = 30\n\
+             [tui]\nbroker = \"x\"\nupdate-chek = true\n",
+        );
+        let schema = schema();
+        assert!(schema.validate(&file).is_ok());
+        assert_eq!(
+            schema.unknown_keys(&file),
+            [
+                "brokr",
+                "config-file",
+                "view",
+                "tui.broker",
+                "tui.update-chek"
+            ]
+        );
+    }
+
+    #[test]
     fn file_errors_name_the_key_the_file_and_the_reason() {
         for (text, expected) in [
-            ("brokr = 1", "config file /c.toml: brokr: unknown key"),
-            ("view = \"audio\"", "config file /c.toml: view: unknown key"),
-            (
-                "config-file = \"x\"",
-                "config file /c.toml: config-file: unknown key",
-            ),
-            (
-                "[tui]\nbroker = \"x\"",
-                "config file /c.toml: tui.broker: unknown key",
-            ),
             (
                 "[music]\nx = 1",
                 "config file /c.toml: music.x: unknown table [music]",

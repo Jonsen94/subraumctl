@@ -37,6 +37,8 @@ pub struct Context {
     pub error: Option<ConfigError>,
     /// Every option with its effective value and source.
     pub settings: Vec<Setting>,
+    /// Keys of the file that this build has no option for; they are skipped.
+    pub ignored: Vec<String>,
 }
 
 /// The options the file may set, read from the command line definition.
@@ -46,7 +48,18 @@ pub fn schema() -> Schema {
 
 /// Parse the process arguments; print the error and exit on failure.
 pub fn parse() -> Cli {
-    parse_from(std::env::args_os().collect()).unwrap_or_else(|error| error.exit())
+    let cli = parse_from(std::env::args_os().collect()).unwrap_or_else(|error| error.exit());
+    let config = &cli.global.config;
+    if let (false, Some(path)) = (cli.global.quiet, &config.path) {
+        for key in &config.ignored {
+            eprintln!(
+                "subraumctl: warning: config file {}: {key} is not an option of this build \
+                 and is ignored (see `subraumctl config show`)",
+                path.display()
+            );
+        }
+    }
+    cli
 }
 
 /// Parse `args` (with the program name first) on top of the configuration
@@ -100,6 +113,7 @@ pub fn parse_from(args: Vec<OsString>) -> Result<Cli, clap::Error> {
                     ),
                 )
             })?;
+            context.ignored = schema.unknown_keys(&file);
             context.file = Some(file);
         }
         Ok(None) => {}
@@ -130,6 +144,8 @@ mod tests {
     }
 
     fn parse(path: &str, args: &[&str]) -> Result<Cli, String> {
+        // The variable would switch off the file these tests are about.
+        std::env::remove_var("SUBRAUMCTL_NO_CONFIG");
         let mut all = vec!["subraumctl", "--config-file", path];
         all.extend(args);
         parse_from(all.into_iter().map(OsString::from).collect()).map_err(|e| e.to_string())
@@ -177,6 +193,26 @@ mod tests {
         assert!(cli.global.config.file.is_none());
     }
 
+    #[cfg(feature = "netdetect")]
+    #[test]
+    fn a_typed_list_is_stored_as_a_list_the_way_it_is_shown() {
+        use subraumctl_config::Value;
+
+        let schema = schema();
+        let parse = |name: &str, text: &str| schema.parse_value(schema.find(name).unwrap(), text);
+        let text = |item: &str| Value::String(item.into());
+        assert_eq!(
+            parse("network-ssid", "Subraum, Gast"),
+            Ok(Value::Array(vec![text("Subraum"), text("Gast")]))
+        );
+        assert_eq!(parse("network-ssid", "Subraum"), Ok(text("Subraum")));
+        assert_eq!(
+            parse("network-probe", "10.0.0.1:22, 10.0.0.2:80"),
+            Ok(Value::Array(vec![text("10.0.0.1:22"), text("10.0.0.2:80")]))
+        );
+        assert!(parse("network-ssid", " , ").is_err());
+    }
+
     #[test]
     fn file_problems_are_usage_errors_that_name_file_and_key() {
         let path = file("errors", "keep-alive = 0\n");
@@ -188,9 +224,11 @@ mod tests {
             "{error}"
         );
         let path = file("unknown", "[tui]\nvieww = \"audio\"\n");
-        let error = parse(&path, &["status"]).unwrap_err();
-        assert!(error.contains("tui.vieww: unknown key"), "{error}");
-        // The command that edits the file still starts.
+        // A key of another build (or a misspelt one) is skipped, not fatal.
+        let cli = parse(&path, &["status"]).unwrap();
+        assert_eq!(cli.global.config.ignored, ["tui.vieww"]);
+        // The command that edits the file still starts with a broken file.
+        let path = file("broken", "keep-alive = 0\n");
         let cli = parse(&path, &["config", "path"]).unwrap();
         assert!(cli.global.config.error.is_some());
 

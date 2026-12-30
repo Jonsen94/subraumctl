@@ -198,6 +198,8 @@ mod tests {
         all.push(path.clone().into());
         all.push("tui".into());
         all.extend(args.iter().map(OsString::from));
+        // The variable would switch off the file these tests are about.
+        std::env::remove_var("SUBRAUMCTL_NO_CONFIG");
         let cli = crate::cli::config::parse_from(all).unwrap();
         let app = testing::app(TuiOptions {
             config: cli.global.config,

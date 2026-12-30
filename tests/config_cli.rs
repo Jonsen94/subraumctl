@@ -106,18 +106,29 @@ fn set_show_and_unset_round_trip_through_the_file() {
 fn a_broken_file_stops_commands_but_can_be_repaired() {
     let path = config_path("broken");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    // A key this build has no option for is skipped with a warning: the
+    // same file serves builds with other features.
     std::fs::write(&path, "brokr = \"tcp://x:1\"\n").unwrap();
+    let warned = run(&path, &["--dry-run", "status"]);
+    assert_eq!(warned.status.code(), Some(0));
+    assert!(
+        stderr(&warned).contains(&format!(
+            "warning: config file {}: brokr is not an option of this build",
+            path.display()
+        )),
+        "{warned:?}"
+    );
+    assert!(stderr(&run(&path, &["--quiet", "--dry-run", "status"])).is_empty());
+
+    std::fs::write(&path, "keep-alive = 0\n").unwrap();
     let failed = run(&path, &["--dry-run", "status"]);
     assert_eq!(failed.status.code(), Some(2));
     assert!(
-        stderr(&failed).contains(&format!(
-            "config file {}: brokr: unknown key",
-            path.display()
-        )),
+        stderr(&failed).contains(&format!("config file {}: keep-alive: ", path.display())),
         "{failed:?}"
     );
     assert_eq!(run(&path, &["config", "show"]).status.code(), Some(1));
-    stdout(&path, &["config", "unset", "brokr"]);
+    stdout(&path, &["config", "unset", "keep-alive"]);
     stdout(&path, &["--dry-run", "status"]);
     // --no-config ignores even a file named on the command line.
     std::fs::write(&path, "nonsense").unwrap();
@@ -137,6 +148,7 @@ fn the_user_from_the_file_is_sent_unless_a_flag_or_variable_names_another() {
             .args(args)
             .args(["audio", "mute", "hack"])
             .env_remove("SUBRAUMCTL_USER")
+            .env_remove("SUBRAUMCTL_NO_CONFIG")
             .envs(envs.iter().copied())
             .output()
             .unwrap();
