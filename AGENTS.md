@@ -12,18 +12,20 @@ nix flake check
 `nix flake check` must pass. Do not report a change as complete while this
 check fails.
 
-The flake check runs, for each of the eight combinations of the Cargo features
-`strichliste`, `mcp` and `tui-mouse` (from none to all three):
+The flake check runs, for a fixed list of feature sets of the root package:
 
 - `cargo test --workspace`, which also builds every target (`test-*` checks)
 - `cargo clippy --workspace --all-targets -- -D warnings` (`clippy-*` checks)
 
-Both cover every package of the workspace; `subraumctl-mcp` is left out of the
-combinations without the `mcp` feature.
+The sets are: no features (`none`), each bundle defined in the root
+`Cargo.toml` (`default`, `desktop`, `full`), and every feature together
+(`all`). They are read from the `[features]` table, so a new feature is covered
+by `all` and by the bundles it is added to. Single features and other
+hand-picked combinations are not checked. Both commands cover every package of
+the workspace; `subraumctl-mcp` is left out of the sets without `mcp`.
 
 It also builds the `subraumctl` and `subraumctl-mcp` packages and runs the
-`treefmt` formatting check. The combinations are generated from the
-`[features]` table of the root `Cargo.toml`, so a new feature is covered automatically.
+`treefmt` formatting check.
 
 ## Layout
 

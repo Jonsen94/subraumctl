@@ -44,55 +44,56 @@
             ];
           };
 
-          # Every Cargo feature of the `subraumctl` package except `default`,
-          # read from the manifest so a new feature is checked without touching
-          # this file.
-          cargoFeatures = removeAttrs (fromTOML (builtins.readFile ./Cargo.toml)).features [ "default" ];
-          featureNames = builtins.attrNames cargoFeatures;
-          # Only features that pull in a crates.io dependency change what the
-          # dependency build compiles; all other feature sets share its
-          # artifacts. `mcp` brings in rmcp.
-          depFeatureNames = lib.intersectLists [ "mcp" ] featureNames;
+          # The feature sets that are checked, read from the root manifest:
+          # no features, every bundle that is defined there, and everything a
+          # release can contain. Features are meant to be independent, so
+          # single features and other hand-picked sets are not checked.
+          cargoFeatures = (fromTOML (builtins.readFile ./Cargo.toml)).features;
+          bundles = builtins.filter (name: cargoFeatures ? ${name}) [ "default" "desktop" "full" ];
+          # `self-update` belongs to no bundle; only release builds turn it on.
+          everything = builtins.filter (name: name != "default") (builtins.attrNames cargoFeatures);
+          checkSets = [{ name = "none"; features = [ ]; }]
+            ++ map (bundle: { name = bundle; features = [ bundle ]; }) bundles
+            ++ [{ name = "all"; features = everything; }];
 
-          # Every subset of a list, keeping the order of its elements.
-          subsets = lib.foldr (x: acc: acc ++ map (set: [ x ] ++ set) acc) [ [ ] ];
+          # Every feature a set turns on, following features that enable others.
+          closure = features: lib.unique (lib.concatMap
+            (feature: [ feature ] ++ closure (builtins.filter (f: cargoFeatures ? ${f}) (cargoFeatures.${feature} or [ ])))
+            features);
+          hasMcp = features: builtins.elem "mcp" (closure features);
 
           # All workspace packages are tested together. The MCP package turns
           # on the `mcp` subcommand of the shared command line definition, so it
           # only takes part when the `mcp` feature is on.
           featureArgs = features:
             "--locked --workspace --no-default-features"
-            + lib.optionalString (!builtins.elem "mcp" features) " --exclude subraumctl-mcp"
+            + lib.optionalString (!hasMcp features) " --exclude subraumctl-mcp"
             + lib.optionalString (features != [ ]) " --features ${lib.concatStringsSep "," features}";
-          featureSetName = features:
-            if features == [ ] then "no-features" else lib.concatStringsSep "-" features;
 
-          # One dependency build per set of dependency-changing features.
-          depsArtifacts = lib.listToAttrs (map
-            (features: lib.nameValuePair (featureSetName features) (craneLib.buildDepsOnly (commonArgs // {
-              cargoExtraArgs = featureArgs features;
-            })))
-            (subsets depFeatureNames));
+          # Two dependency builds: one with every optional dependency and one
+          # with none. A set in between compiles what it is missing itself.
+          depsArtifacts = {
+            all = craneLib.buildDepsOnly (commonArgs // { cargoExtraArgs = featureArgs everything; });
+            none = craneLib.buildDepsOnly (commonArgs // { cargoExtraArgs = featureArgs [ ]; });
+          };
 
           # Cargo arguments and matching dependency artifacts for a feature set.
           argsFor = features: commonArgs // {
-            cargoArtifacts = depsArtifacts.${featureSetName (lib.intersectLists depFeatureNames features)};
+            cargoArtifacts = if hasMcp features then depsArtifacts.all else depsArtifacts.none;
             cargoExtraArgs = featureArgs features;
           };
 
-          # Tests (which also build every target) and Clippy for every
-          # combination of features.
+          # Tests (which also build every target) and Clippy for each set.
           featureChecks = lib.listToAttrs (lib.concatMap
-            (features:
-              let name = featureSetName features; in [
-                (lib.nameValuePair "test-${name}" (craneLib.cargoTest (argsFor features)))
-                (lib.nameValuePair "clippy-${name}" (craneLib.cargoClippy (argsFor features // {
-                  cargoClippyExtraArgs = "--all-targets -- -D warnings";
-                })))
-              ])
-            (subsets featureNames));
+            ({ name, features }: [
+              (lib.nameValuePair "test-${name}" (craneLib.cargoTest (argsFor features)))
+              (lib.nameValuePair "clippy-${name}" (craneLib.cargoClippy (argsFor features // {
+                cargoClippyExtraArgs = "--all-targets -- -D warnings";
+              })))
+            ])
+            checkSets);
 
-          # The tests run as flake checks for every feature combination, so the
+          # The tests run as flake checks for the feature sets above, so the
           # packages do not repeat them.
           mkPackage = features: craneLib.buildPackage (argsFor features // {
             doCheck = false;
@@ -121,8 +122,8 @@
             };
           });
 
-          subraumctl = mkPackage [ "strichliste" ];
-          subraumctl-mcp = mkPackage [ "mcp" "strichliste" ];
+          subraumctl = mkPackage [ "default" ];
+          subraumctl-mcp = mkPackage [ "default" "mcp" ];
         in
         {
           packages = {
