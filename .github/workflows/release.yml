@@ -17,8 +17,14 @@ defaults:
     shell: bash
 
 jobs:
+  # Nothing is built or published unless the flake check passes.
+  check:
+    name: Check
+    uses: ./.github/workflows/ci.yml
+
   build:
     name: Build ${{ matrix.target }} (${{ matrix.variant }})
+    needs: check
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false

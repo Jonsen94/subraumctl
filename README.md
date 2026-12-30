@@ -128,7 +128,8 @@ example on a slow or heavily loaded machine.
 
 # Release builds
 
-Every push to `master` (including merged pull requests) builds and tests native
+Every push to `master` (including merged pull requests) first runs
+`nix flake check`. Only when that passes, it builds and tests native
 Linux binaries for x86_64 and aarch64, then publishes four `.tar.gz` archives and a
 `SHA256SUMS` file as a GitHub prerelease in this repository's **Releases** page.
 Each architecture has two variants, both with MCP and Strichliste support:
@@ -138,7 +139,7 @@ Each architecture has two variants, both with MCP and Strichliste support:
 | `-mcp.tar.gz` | `strichliste,mcp` (no TUI mouse support) |
 | `-mcp-mouse.tar.gz` | `strichliste,mcp,tui-mouse` |
 
-All four builds must pass before publishing.
+The flake check and all four builds must pass before publishing.
 
 Versions use the Cargo package version followed by `-g` and the first 12
 characters of the commit hash, for example `0.1.0-g7291030abcde`, with a

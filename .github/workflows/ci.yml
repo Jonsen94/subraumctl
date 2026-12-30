@@ -1,8 +1,14 @@
 name: "CI"
 
+# Pull requests are checked here. Pushes to master are checked by the Release
+# workflow, which calls this workflow and only releases when it succeeds, so no
+# commit is checked twice.
 on:
-  push:
   pull_request:
+  workflow_call:
+
+permissions:
+  contents: read
 
 jobs:
   flake-check:
