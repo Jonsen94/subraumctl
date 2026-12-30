@@ -490,13 +490,13 @@ mod tests {
         let (mut app, mut rx, _) = app();
         app.soundboard.editing = false;
         results(&mut app);
-        for (column, sends) in [(15, false), (25, true)] {
+        for (button, sends) in [("[ Cancel ]", false), ("[ Send ]", true)] {
             press(&mut app, KeyCode::Enter);
-            testing::render(&mut app, 100, 40);
+            let (column, row) = testing::locate(&mut app, 100, 40, button);
             app.handle_mouse(MouseEvent {
                 kind: MouseEventKind::Down(MouseButton::Left),
                 column,
-                row: 14,
+                row,
                 modifiers: KeyModifiers::NONE,
             });
             if sends {

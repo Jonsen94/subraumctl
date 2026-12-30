@@ -1,5 +1,6 @@
 //! TUI state, key precedence and message handling.
 
+use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
@@ -281,6 +282,50 @@ pub enum Popup {
     },
 }
 
+impl Popup {
+    /// The selected button, if this is a confirmation popup.
+    pub fn confirm_choice(&self) -> Option<ConfirmChoice> {
+        match self {
+            Self::Quit { selected }
+            | Self::SafeModeOff { selected }
+            | Self::ConfirmCommand { selected, .. }
+            | Self::ThemeReset { selected } => Some(*selected),
+            _ => None,
+        }
+    }
+
+    fn with_confirm_choice(mut self, choice: ConfirmChoice) -> Self {
+        if let Self::Quit { selected }
+        | Self::SafeModeOff { selected }
+        | Self::ConfirmCommand { selected, .. }
+        | Self::ThemeReset { selected } = &mut self
+        {
+            *selected = choice;
+        }
+        self
+    }
+}
+
+/// What a key means in any confirmation popup.
+enum ConfirmKey {
+    /// Move the selection to the other button.
+    Toggle,
+    Decide(ConfirmChoice),
+    Other,
+}
+
+impl ConfirmKey {
+    fn of(code: KeyCode, selected: ConfirmChoice) -> Self {
+        match code {
+            KeyCode::Tab | KeyCode::BackTab | KeyCode::Left | KeyCode::Right => Self::Toggle,
+            KeyCode::Char('y') => Self::Decide(ConfirmChoice::Confirm),
+            KeyCode::Char('n' | 'q') | KeyCode::Esc => Self::Decide(ConfirmChoice::Cancel),
+            KeyCode::Enter => Self::Decide(selected),
+            _ => Self::Other,
+        }
+    }
+}
+
 /// What the connection popup offers.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ConnectionAction {
@@ -492,6 +537,11 @@ pub struct App {
     pub text_input: Option<TextInputState>,
     /// Areas of the last drawn frame, for mouse hit-testing.
     pub hits: HitAreas,
+    /// The last frame was the "terminal too small" screen: nothing of the
+    /// interface is visible, so input must not act on it.
+    pub too_small: bool,
+    /// How far the help popup could scroll in the last frame that drew it.
+    pub help_max_scroll: Cell<u16>,
     #[cfg(feature = "tui-mouse")]
     last_mouse_click: Option<(Instant, u16, u16, Section)>,
 }
@@ -595,6 +645,8 @@ impl App {
             theme_view: ThemeViewState::default(),
             text_input: None,
             hits: HitAreas::default(),
+            too_small: false,
+            help_max_scroll: Cell::new(u16::MAX),
             #[cfg(feature = "tui-mouse")]
             last_mouse_click: None,
         };
@@ -659,6 +711,9 @@ impl App {
             MouseEventKind::ScrollDown => Some(1),
             _ => None,
         };
+        if self.too_small {
+            return;
+        }
         let (column, row) = (mouse.column, mouse.row);
         if self.popup.is_some() {
             if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
@@ -666,10 +721,11 @@ impl App {
             } else if let (Some(direction), Some(Popup::Help { scroll })) =
                 (scroll, &mut self.popup)
             {
+                let end = self.help_max_scroll.get();
                 *scroll = if direction < 0 {
-                    scroll.saturating_sub(3)
+                    (*scroll).min(end).saturating_sub(3)
                 } else {
-                    scroll.saturating_add(3)
+                    scroll.saturating_add(3).min(end)
                 };
             }
             return;
@@ -739,41 +795,9 @@ impl App {
         } else {
             return;
         };
-        let Some(popup) = self.popup.take() else {
-            return;
-        };
-        match popup {
-            Popup::Quit { .. } => {
-                if choice.is_confirm() {
-                    self.should_quit = true;
-                } else {
-                    self.set_status("Quit cancelled", StatusKind::Info);
-                }
-            }
-            Popup::SafeModeOff { .. } => {
-                if choice.is_confirm() {
-                    self.safe_mode = false;
-                    self.set_status("Safe mode disabled", StatusKind::Error);
-                } else {
-                    self.set_status("Safe mode remains enabled", StatusKind::Info);
-                }
-            }
-            Popup::ConfirmCommand { pending, .. } => {
-                if choice.is_confirm() {
-                    self.confirm_pending(pending);
-                } else {
-                    self.set_status("Command cancelled", StatusKind::Info);
-                }
-            }
-            Popup::ThemeReset { .. } => {
-                if choice.is_confirm() {
-                    self.theme = Theme::preset(self.theme_preset);
-                    self.set_status("Theme reset", StatusKind::Success);
-                } else {
-                    self.set_status("Theme reset cancelled", StatusKind::Info);
-                }
-            }
-            other => self.popup = Some(other),
+        match self.popup.take() {
+            Some(popup) if popup.confirm_choice().is_some() => self.resolve_confirm(popup, choice),
+            other => self.popup = other,
         }
     }
 
@@ -988,6 +1012,12 @@ impl App {
             self.should_quit = true;
             return;
         }
+        // Nothing of the interface is visible on the "terminal too small"
+        // screen, so no key may act on it. Only quitting works.
+        if self.too_small {
+            self.should_quit = matches!(key.code, KeyCode::Char('Q'));
+            return;
+        }
         // One rule for every text field: while one is active it receives all
         // printable characters (including q/Q and the global shortcuts) and
         // Esc leaves it.
@@ -1163,6 +1193,18 @@ impl App {
             return;
         };
 
+        // Every confirmation popup shares its keys and its outcome handling.
+        if let Some(selected) = popup.confirm_choice() {
+            match ConfirmKey::of(key.code, selected) {
+                ConfirmKey::Toggle => {
+                    self.popup = Some(popup.with_confirm_choice(selected.toggle()))
+                }
+                ConfirmKey::Decide(choice) => self.resolve_confirm(popup, choice),
+                ConfirmKey::Other => self.popup = Some(popup),
+            }
+            return;
+        }
+
         if matches!(key.code, KeyCode::Char('q')) && !text_active {
             if let Popup::ColorPicker { picker } = &popup {
                 self.restore_picker_color(picker);
@@ -1173,78 +1215,29 @@ impl App {
 
         let mut next = None;
         match popup {
-            Popup::Quit { mut selected } => {
-                if matches!(key.code, KeyCode::Tab | KeyCode::Left | KeyCode::Right) {
-                    selected = selected.toggle();
-                    next = Some(Popup::Quit { selected });
-                } else if matches!(key.code, KeyCode::Char('y'))
-                    || (matches!(key.code, KeyCode::Enter) && selected.is_confirm())
-                {
-                    self.should_quit = true;
-                } else if matches!(key.code, KeyCode::Char('n') | KeyCode::Esc)
-                    || (matches!(key.code, KeyCode::Enter) && !selected.is_confirm())
-                {
-                    self.set_status("Quit cancelled", StatusKind::Info);
-                } else {
-                    next = Some(Popup::Quit { selected });
-                }
+            // Confirmation popups never get here; see above.
+            confirmation @ (Popup::Quit { .. }
+            | Popup::SafeModeOff { .. }
+            | Popup::ConfirmCommand { .. }
+            | Popup::ThemeReset { .. }) => next = Some(confirmation),
+            Popup::Help { scroll } => {
+                // The last frame knows where the text ends; never scroll past it.
+                let end = self.help_max_scroll.get();
+                let scroll = scroll.min(end);
+                let scroll = match key.code {
+                    KeyCode::Esc | KeyCode::Char('?') => None,
+                    KeyCode::Up => Some(scroll.saturating_sub(1)),
+                    KeyCode::Down => Some(scroll.saturating_add(1)),
+                    KeyCode::PageUp => Some(scroll.saturating_sub(10)),
+                    KeyCode::PageDown => Some(scroll.saturating_add(10)),
+                    KeyCode::Home => Some(0),
+                    KeyCode::End => Some(end),
+                    _ => Some(scroll),
+                };
+                next = scroll.map(|scroll| Popup::Help {
+                    scroll: scroll.min(end),
+                });
             }
-            Popup::SafeModeOff { mut selected } => {
-                if matches!(key.code, KeyCode::Tab | KeyCode::Left | KeyCode::Right) {
-                    selected = selected.toggle();
-                    next = Some(Popup::SafeModeOff { selected });
-                } else if matches!(key.code, KeyCode::Char('y'))
-                    || (matches!(key.code, KeyCode::Enter) && selected.is_confirm())
-                {
-                    self.safe_mode = false;
-                    self.set_status("Safe mode disabled", StatusKind::Error);
-                } else if matches!(key.code, KeyCode::Char('n') | KeyCode::Esc)
-                    || (matches!(key.code, KeyCode::Enter) && !selected.is_confirm())
-                {
-                    self.set_status("Safe mode remains enabled", StatusKind::Info);
-                } else {
-                    next = Some(Popup::SafeModeOff { selected });
-                }
-            }
-            Popup::ConfirmCommand {
-                pending,
-                mut selected,
-            } => {
-                if matches!(key.code, KeyCode::Tab | KeyCode::Left | KeyCode::Right) {
-                    selected = selected.toggle();
-                    next = Some(Popup::ConfirmCommand { pending, selected });
-                } else if matches!(key.code, KeyCode::Char('y'))
-                    || (matches!(key.code, KeyCode::Enter) && selected.is_confirm())
-                {
-                    self.confirm_pending(pending);
-                } else if matches!(key.code, KeyCode::Char('n') | KeyCode::Esc)
-                    || (matches!(key.code, KeyCode::Enter) && !selected.is_confirm())
-                {
-                    self.set_status("Command cancelled", StatusKind::Info);
-                } else {
-                    next = Some(Popup::ConfirmCommand { pending, selected });
-                }
-            }
-            Popup::Help { mut scroll } => match key.code {
-                KeyCode::Esc | KeyCode::Char('?') => {}
-                KeyCode::Up => {
-                    scroll = scroll.saturating_sub(1);
-                    next = Some(Popup::Help { scroll });
-                }
-                KeyCode::Down => {
-                    scroll = scroll.saturating_add(1);
-                    next = Some(Popup::Help { scroll });
-                }
-                KeyCode::PageUp => {
-                    scroll = scroll.saturating_sub(10);
-                    next = Some(Popup::Help { scroll });
-                }
-                KeyCode::PageDown => {
-                    scroll = scroll.saturating_add(10);
-                    next = Some(Popup::Help { scroll });
-                }
-                _ => next = Some(Popup::Help { scroll }),
-            },
             Popup::TrafficDetail { entry } => match key.code {
                 KeyCode::Esc | KeyCode::Enter => {}
                 _ => next = Some(Popup::TrafficDetail { entry }),
@@ -1324,26 +1317,39 @@ impl App {
                     },
                 }
             }
-            Popup::ThemeReset { mut selected } => {
-                if matches!(key.code, KeyCode::Tab | KeyCode::Left | KeyCode::Right) {
-                    selected = selected.toggle();
-                    next = Some(Popup::ThemeReset { selected });
-                } else if matches!(key.code, KeyCode::Char('y'))
-                    || (matches!(key.code, KeyCode::Enter) && selected.is_confirm())
-                {
-                    self.theme = Theme::preset(self.theme_preset);
-                    self.set_status("Theme reset", StatusKind::Success);
-                } else if matches!(key.code, KeyCode::Char('n') | KeyCode::Esc)
-                    || (matches!(key.code, KeyCode::Enter) && !selected.is_confirm())
-                {
-                    self.set_status("Theme reset cancelled", StatusKind::Info);
-                } else {
-                    next = Some(Popup::ThemeReset { selected });
-                }
-            }
         }
 
         self.popup = next;
+    }
+
+    /// Carry out or abandon what a confirmation popup asked about. Keys and
+    /// mouse clicks both end here.
+    fn resolve_confirm(&mut self, popup: Popup, choice: ConfirmChoice) {
+        let confirmed = choice.is_confirm();
+        match popup {
+            Popup::Quit { .. } if confirmed => self.should_quit = true,
+            Popup::Quit { .. } => self.set_status("Quit cancelled", StatusKind::Info),
+            Popup::SafeModeOff { .. } if confirmed => {
+                self.safe_mode = false;
+                self.set_status("Safe mode disabled", StatusKind::Error);
+            }
+            Popup::SafeModeOff { .. } => {
+                self.set_status("Safe mode remains enabled", StatusKind::Info);
+            }
+            Popup::ConfirmCommand { pending, .. } if confirmed => self.confirm_pending(pending),
+            Popup::ConfirmCommand { .. } => {
+                self.set_status("Command cancelled", StatusKind::Info);
+            }
+            Popup::ThemeReset { .. } if confirmed => {
+                self.theme = Theme::preset(self.theme_preset);
+                self.set_status("Theme reset", StatusKind::Success);
+            }
+            Popup::ThemeReset { .. } => {
+                self.set_status("Theme reset cancelled", StatusKind::Info);
+            }
+            // Not a confirmation: leave it open.
+            other => self.popup = Some(other),
+        }
     }
 
     fn restore_picker_color(&mut self, picker: &ColorPicker) {
@@ -3147,13 +3153,7 @@ mod tests {
     /// Position of the first occurrence of `text` in a 100x40 frame.
     #[cfg(feature = "tui-mouse")]
     fn find(app: &mut App, text: &str) -> (u16, u16) {
-        let screen: Vec<char> = testing::screen(app, 100, 40).chars().collect();
-        let needle: Vec<char> = text.chars().collect();
-        let index = screen
-            .windows(needle.len())
-            .position(|window| window == needle)
-            .unwrap_or_else(|| panic!("{text:?} is not on screen"));
-        ((index % 100) as u16, (index / 100) as u16)
+        testing::locate(app, 100, 40, text)
     }
 
     #[cfg(feature = "tui-mouse")]
@@ -3328,6 +3328,94 @@ mod tests {
             app.on_tick();
             assert_eq!(app.status.is_some(), shown, "{kind:?} after {seconds}s");
         }
+    }
+
+    #[test]
+    fn confirmation_popups_share_keys_and_outcomes() {
+        let open: [fn(&mut App); 3] = [
+            |app| app.go_back(),
+            |app| app.toggle_safe_mode(),
+            |app| app.handle_theme_key(KeyEvent::from(KeyCode::Char('X'))),
+        ];
+        for open in open {
+            // Cancel is preselected: Enter, n, q and Esc all cancel.
+            for cancel in [
+                KeyCode::Enter,
+                KeyCode::Char('n'),
+                KeyCode::Char('q'),
+                KeyCode::Esc,
+            ] {
+                let mut app = test_app();
+                app.safe_mode = true;
+                open(&mut app);
+                assert!(app.popup.as_ref().unwrap().confirm_choice().is_some());
+                testing::press(&mut app, cancel);
+                assert!(app.popup.is_none() && !app.should_quit && app.safe_mode);
+                assert!(
+                    app.status.as_ref().unwrap().text.contains("ancel")
+                        || app.status.as_ref().unwrap().text.contains("remains")
+                );
+            }
+        }
+        // Tab moves to the confirm button, Enter activates it; y confirms directly.
+        for keys in [&[KeyCode::Tab, KeyCode::Enter][..], &[KeyCode::Char('y')]] {
+            let mut app = test_app();
+            app.safe_mode = true;
+            app.toggle_safe_mode();
+            for key in keys {
+                testing::press(&mut app, *key);
+            }
+            assert!(app.popup.is_none() && !app.safe_mode);
+        }
+    }
+
+    #[test]
+    fn help_cannot_be_scrolled_past_its_end() {
+        let mut app = test_app();
+        testing::press(&mut app, KeyCode::Char('?'));
+        testing::render(&mut app, 80, 24);
+        let end = app.help_max_scroll.get();
+        assert!(end > 0 && end < u16::MAX);
+        for _ in 0..100 {
+            testing::press(&mut app, KeyCode::PageDown);
+        }
+        assert!(matches!(app.popup, Some(Popup::Help { scroll }) if scroll == end));
+        // One step back is visible immediately.
+        testing::press(&mut app, KeyCode::Up);
+        assert!(matches!(app.popup, Some(Popup::Help { scroll }) if scroll == end - 1));
+        // The end of the help text is on screen at the end, and only there.
+        let help = crate::tui::keymap::help_text();
+        let last_word = help.split_whitespace().last().unwrap();
+        testing::press(&mut app, KeyCode::End);
+        assert!(testing::screen(&mut app, 80, 24).contains(last_word));
+        testing::press(&mut app, KeyCode::Home);
+        assert!(!testing::screen(&mut app, 80, 24).contains(last_word));
+    }
+
+    #[test]
+    fn a_too_small_terminal_ignores_everything_but_quit() {
+        let mut app = test_app();
+        app.section = Section::Lighting;
+        assert!(testing::screen(&mut app, 79, 24).contains("terminal too small"));
+        for key in [
+            KeyCode::Char('q'),
+            KeyCode::Char(']'),
+            KeyCode::Enter,
+            KeyCode::Char('?'),
+        ] {
+            testing::press(&mut app, key);
+        }
+        assert_eq!(app.section, Section::Lighting);
+        assert!(app.popup.is_none() && !app.should_quit);
+
+        // Large enough again: keys work.
+        testing::render(&mut app, 80, 24);
+        testing::press(&mut app, KeyCode::Char(']'));
+        assert_eq!(app.section, Section::WhiteLight);
+
+        testing::render(&mut app, 80, 23);
+        testing::press(&mut app, KeyCode::Char('Q'));
+        assert!(app.should_quit);
     }
 
     #[test]

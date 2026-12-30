@@ -292,6 +292,15 @@ pub fn help_text() -> String {
     ] {
         text.push_str(&format!("  {keys:<18} {action}\n"));
     }
+    text.push_str("\nConfirmation popups\n");
+    for (keys, action) in [
+        ("y", "confirm"),
+        ("n Esc q", "cancel"),
+        ("Tab ← →", "choose Cancel or the confirm button"),
+        ("Enter", "activate the chosen button (Cancel by default)"),
+    ] {
+        text.push_str(&format!("  {keys:<18} {action}\n"));
+    }
     text.push_str("\nColor picker\n");
     for (keys, action) in [
         ("m", "switch RGB/HSV/HSL"),

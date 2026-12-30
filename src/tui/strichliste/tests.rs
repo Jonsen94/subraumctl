@@ -801,11 +801,11 @@ fn mouse_payment_confirmation_uses_the_same_guarded_dispatch() {
     use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
     let (mut app, mut rx, _) = app();
     book_form(&mut app, 1, "1", "cash");
-    testing::render(&mut app, 100, 40);
+    let (column, row) = testing::locate(&mut app, 100, 40, "[ Send ]");
     app.handle_mouse(MouseEvent {
         kind: MouseEventKind::Down(MouseButton::Left),
-        column: 25,
-        row: 14,
+        column,
+        row,
         modifiers: KeyModifiers::NONE,
     });
     assert!(matches!(

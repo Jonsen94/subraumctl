@@ -419,6 +419,7 @@ fn every_popup_renders_at_every_size() {
         testing::render(&mut app, width, height);
     }
     app.popup = None;
+    testing::render(&mut app, 80, 24);
     // Overview shows every traffic entry; Lighting has none yet.
     app.section = Section::Overview;
     app.zone = FocusZone::Traffic;

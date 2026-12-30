@@ -81,6 +81,9 @@ Every tab shows the same things the same way: `?` is an unknown value, `—` a
 value that does not exist, ages read `12s ago`, and data that survived a failed
 read is marked `STALE`.
 
+Below 80x24 the interface is replaced by a "terminal too small" notice; until
+the terminal is enlarged only `Q` and `Ctrl+C` do anything.
+
 Status bar messages disappear after 12 seconds, errors after 30; errors stay
 in the application log (`Ctrl+L`). Automatic polls only report failures: a
 successful poll writes neither a status message nor a traffic entry.

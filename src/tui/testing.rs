@@ -111,6 +111,22 @@ pub(crate) fn screen(app: &mut App, width: u16, height: u16) -> String {
     buffer_text(&render(app, width, height))
 }
 
+/// Render one full frame and return the position of the first occurrence of
+/// `text`, for tests that click on what they see.
+#[cfg(feature = "tui-mouse")]
+pub(crate) fn locate(app: &mut App, width: u16, height: u16, text: &str) -> (u16, u16) {
+    let screen: Vec<char> = screen(app, width, height).chars().collect();
+    let needle: Vec<char> = text.chars().collect();
+    let index = screen
+        .windows(needle.len())
+        .position(|window| window == needle)
+        .unwrap_or_else(|| panic!("{text:?} is not on screen"));
+    (
+        (index % usize::from(width)) as u16,
+        (index / usize::from(width)) as u16,
+    )
+}
+
 pub(crate) fn buffer_text(buffer: &Buffer) -> String {
     buffer.content().iter().map(|cell| cell.symbol()).collect()
 }

@@ -25,7 +25,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
     // Mouse hit-testing uses exactly the areas this frame draws.
     app.hits.clear();
-    if area.width < 80 || area.height < 24 {
+    app.too_small = area.width < 80 || area.height < 24;
+    if app.too_small {
         draw_too_small(frame, area);
         return;
     }
@@ -338,53 +339,16 @@ fn draw_popups(frame: &mut Frame, area: Rect, app: &App) {
     let Some(popup) = &app.popup else {
         return;
     };
+    if let Some(confirm) = Confirm::of(popup) {
+        render_confirm(frame, area, app, confirm);
+        return;
+    }
     match popup {
-        Popup::Quit { selected } => {
-            let before = vec![Line::from("Close subraumctl?"), Line::from("")];
-            let hint = &["", "y confirm   n/Esc/q cancel   Q force quit"];
-            render_confirm(
-                frame,
-                area,
-                app,
-                "Quit",
-                before,
-                (*selected, "Quit"),
-                hint,
-                50,
-                30,
-            );
-        }
-        Popup::SafeModeOff { selected } => {
-            let before = vec![
-                Line::from("Disable safe mode?"),
-                Line::from("Commands will be sent without confirmation."),
-                Line::from(""),
-            ];
-            let hint = &["", "y confirm   n/Esc/q cancel"];
-            let button = (*selected, "Disable");
-            render_confirm(frame, area, app, "Safe mode", before, button, hint, 58, 32);
-        }
-        Popup::ConfirmCommand { pending, selected } => {
-            let mut before: Vec<Line<'static>> = pending
-                .preview_lines(4)
-                .into_iter()
-                .map(owned_line)
-                .collect();
-            before.push(Line::from(""));
-            let hint = &["y send   Enter activates the selected button   n/Esc/q cancel"];
-            let button = (*selected, "Send");
-            render_confirm(
-                frame,
-                area,
-                app,
-                "Confirm command",
-                before,
-                button,
-                hint,
-                80,
-                50,
-            );
-        }
+        // Drawn by `render_confirm` above.
+        Popup::Quit { .. }
+        | Popup::SafeModeOff { .. }
+        | Popup::ConfirmCommand { .. }
+        | Popup::ThemeReset { .. } => {}
         Popup::Help { scroll } => {
             let popup_area = centered_rect(80, 85, area);
             frame.render_widget(Clear, popup_area);
@@ -399,12 +363,14 @@ fn draw_popups(frame: &mut Frame, area: Rect, app: &App) {
                 );
             let inner = block.inner(popup_area);
             frame.render_widget(block, popup_area);
-            frame.render_widget(
-                Paragraph::new(keymap::help_text())
-                    .scroll((*scroll, 0))
-                    .wrap(Wrap { trim: false }),
-                inner,
-            );
+            let help = Paragraph::new(keymap::help_text()).wrap(Wrap { trim: false });
+            // Scrolling stops when the last line reaches the bottom.
+            let end = help
+                .line_count(inner.width)
+                .saturating_sub(usize::from(inner.height))
+                .min(usize::from(u16::MAX)) as u16;
+            app.help_max_scroll.set(end);
+            frame.render_widget(help.scroll(((*scroll).min(end), 0)), inner);
         }
         Popup::TrafficDetail { entry } => {
             let detail = entry.detail();
@@ -503,26 +469,6 @@ fn draw_popups(frame: &mut Frame, area: Rect, app: &App) {
                 Style::default().fg(app.theme.muted),
             )));
             render_popup(frame, area, "MQTT connection", lines, 60, 50, &app.theme);
-        }
-        Popup::ThemeReset { selected } => {
-            let before = vec![
-                Line::from("Reset the whole theme?"),
-                Line::from("Every role returns to the selected preset."),
-                Line::from(""),
-            ];
-            let hint = &["", "y confirm   n/Esc/q cancel"];
-            let button = (*selected, "Reset");
-            render_confirm(
-                frame,
-                area,
-                app,
-                "Reset theme",
-                before,
-                button,
-                hint,
-                56,
-                32,
-            );
         }
     }
 }
@@ -650,28 +596,103 @@ fn button_line(theme: &Theme, selected: ConfirmChoice, confirm_label: &str) -> L
     ])
 }
 
-/// A popup that ends in a `[ Cancel ]   [ <confirm> ]` button line and key
-/// hints. The buttons are recorded where they are drawn, after any wrapping of
-/// the lines above them.
-#[allow(clippy::too_many_arguments)]
-fn render_confirm(
-    frame: &mut Frame,
-    area: Rect,
-    app: &App,
-    title: &str,
-    before: Vec<Line<'static>>,
-    (selected, confirm_label): (ConfirmChoice, &str),
-    hint: &[&'static str],
+/// What a confirmation popup shows. All of them share one layout, one set of
+/// keys and one hint line; only the question and the confirm button differ.
+struct Confirm {
+    title: &'static str,
+    /// The question, above the buttons.
+    question: Vec<Line<'static>>,
+    selected: ConfirmChoice,
+    confirm_label: &'static str,
+    /// Width in percent of the terminal.
     percent_x: u16,
-    percent_y: u16,
-) {
+}
+
+impl Confirm {
+    fn of(popup: &Popup) -> Option<Self> {
+        let selected = popup.confirm_choice()?;
+        let lines = |lines: &[&str]| -> Vec<Line<'static>> {
+            lines
+                .iter()
+                .map(|line| owned_line(line.to_string()))
+                .collect()
+        };
+        let (title, question, confirm_label, percent_x) = match popup {
+            Popup::Quit { .. } => ("Quit", lines(&["Close subraumctl?"]), "Quit", 60),
+            Popup::SafeModeOff { .. } => (
+                "Safe mode",
+                lines(&[
+                    "Disable safe mode?",
+                    "Commands will be sent without confirmation.",
+                ]),
+                "Disable",
+                60,
+            ),
+            Popup::ThemeReset { .. } => (
+                "Reset theme",
+                lines(&[
+                    "Reset the whole theme?",
+                    "Every role returns to the selected preset.",
+                ]),
+                "Reset",
+                60,
+            ),
+            Popup::ConfirmCommand { pending, .. } => (
+                "Confirm command",
+                pending
+                    .preview_lines(4)
+                    .into_iter()
+                    .map(owned_line)
+                    .collect(),
+                "Send",
+                80,
+            ),
+            _ => return None,
+        };
+        Some(Self {
+            title,
+            question,
+            selected,
+            confirm_label,
+            percent_x,
+        })
+    }
+}
+
+const CONFIRM_HINT: &str = "y confirm   n/Esc/q cancel   Tab+Enter choose";
+
+/// The one confirmation popup: the question, a `[ Cancel ]   [ <confirm> ]`
+/// button line and the key hints, as high as its wrapped content. The buttons
+/// are recorded where they are drawn, after any wrapping of the lines above.
+fn render_confirm(frame: &mut Frame, area: Rect, app: &App, confirm: Confirm) {
+    let mut before = confirm.question;
+    before.push(Line::from(""));
     let mut lines = before.clone();
-    lines.push(button_line(&app.theme, selected, confirm_label));
-    lines.extend(
-        hint.iter()
-            .map(|line| Line::from(Span::styled(*line, Style::default().fg(app.theme.muted)))),
-    );
-    let inner = render_popup(frame, area, title, lines, percent_x, percent_y, &app.theme);
+    lines.push(button_line(
+        &app.theme,
+        confirm.selected,
+        confirm.confirm_label,
+    ));
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        CONFIRM_HINT,
+        Style::default().fg(app.theme.muted),
+    )));
+
+    let width = (area.width.saturating_mul(confirm.percent_x) / 100).min(area.width);
+    let inner_width = width.saturating_sub(2);
+    let height = Paragraph::new(lines.clone())
+        .wrap(Wrap { trim: false })
+        .line_count(inner_width)
+        .saturating_add(2)
+        .min(usize::from(area.height)) as u16;
+    let popup_area = Rect {
+        x: area.x + (area.width - width) / 2,
+        y: area.y + (area.height - height) / 2,
+        width,
+        height,
+    };
+    let inner = render_popup_in(frame, popup_area, confirm.title, lines, &app.theme);
 
     let above = Paragraph::new(before)
         .wrap(Wrap { trim: false })
@@ -686,7 +707,7 @@ fn render_confirm(
     let buttons = Layout::horizontal([
         Constraint::Length("[ Cancel ]".len() as u16),
         Constraint::Length(3),
-        Constraint::Length(confirm_label.len() as u16 + 4),
+        Constraint::Length(confirm.confirm_label.len() as u16 + 4),
         Constraint::Min(0),
     ])
     .split(row);
@@ -705,6 +726,17 @@ fn render_popup(
     theme: &Theme,
 ) -> Rect {
     let popup_area = centered_rect(percent_x, percent_y, area);
+    render_popup_in(frame, popup_area, title, lines, theme)
+}
+
+/// Draws the popup into `popup_area` and returns the area inside its border.
+fn render_popup_in(
+    frame: &mut Frame,
+    popup_area: Rect,
+    title: &str,
+    lines: Vec<Line<'static>>,
+    theme: &Theme,
+) -> Rect {
     frame.render_widget(Clear, popup_area);
     let block = Block::default()
         .borders(Borders::ALL)
