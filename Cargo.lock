@@ -3697,26 +3697,267 @@ dependencies = [
 name = "subraumctl"
 version = "0.1.0"
 dependencies = [
- "chrono",
  "clap",
  "clap_complete",
  "clap_mangen",
  "color-eyre",
- "crossterm",
- "csscolorparser 0.9.2",
  "eyre",
  "futures-lite",
  "lapin",
- "paho-mqtt",
- "ratatui",
+ "reqwest",
+ "serde_json",
+ "subraumctl-cli",
+ "subraumctl-climate",
+ "subraumctl-core",
+ "subraumctl-edi",
+ "subraumctl-heizung",
+ "subraumctl-history",
+ "subraumctl-http",
+ "subraumctl-influx",
+ "subraumctl-mcp",
+ "subraumctl-mqtt",
+ "subraumctl-music",
+ "subraumctl-pizzamat",
+ "subraumctl-power",
+ "subraumctl-smoothiesaur",
+ "subraumctl-soundboard",
+ "subraumctl-strichliste",
+ "subraumctl-theme",
+ "subraumctl-tui",
+ "tokio",
+]
+
+[[package]]
+name = "subraumctl-cli"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "clap_complete",
+ "subraumctl-heizung",
+ "subraumctl-influx",
+ "subraumctl-mqtt",
+ "subraumctl-music",
+ "subraumctl-pizzamat",
+ "subraumctl-smoothiesaur",
+ "subraumctl-soundboard",
+ "subraumctl-strichliste",
+ "subraumctl-theme",
+]
+
+[[package]]
+name = "subraumctl-climate"
+version = "0.1.0"
+dependencies = [
+ "eyre",
+ "serde_json",
+ "subraumctl-influx",
+]
+
+[[package]]
+name = "subraumctl-core"
+version = "0.1.0"
+dependencies = [
+ "eyre",
+ "serde_json",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+]
+
+[[package]]
+name = "subraumctl-edi"
+version = "0.1.0"
+dependencies = [
+ "eyre",
+ "futures-lite",
+ "lapin",
+ "serde_json",
+ "subraumctl-core",
+ "tokio",
+]
+
+[[package]]
+name = "subraumctl-heizung"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "eyre",
+ "serde_json",
+ "subraumctl-edi",
+ "tokio",
+]
+
+[[package]]
+name = "subraumctl-history"
+version = "0.1.0"
+dependencies = [
+ "eyre",
+ "serde_json",
+ "subraumctl-climate",
+ "subraumctl-influx",
+ "subraumctl-power",
+]
+
+[[package]]
+name = "subraumctl-http"
+version = "0.1.0"
+dependencies = [
+ "eyre",
+ "reqwest",
+ "subraumctl-core",
+ "tracing",
+]
+
+[[package]]
+name = "subraumctl-influx"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "eyre",
+ "reqwest",
+ "serde_json",
+ "subraumctl-http",
+]
+
+[[package]]
+name = "subraumctl-mcp"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "eyre",
  "reqwest",
  "rmcp",
  "serde",
  "serde_json",
- "thiserror 2.0.21",
- "throbber-widgets-tui",
+ "subraumctl-cli",
+ "subraumctl-climate",
+ "subraumctl-core",
+ "subraumctl-edi",
+ "subraumctl-heizung",
+ "subraumctl-history",
+ "subraumctl-influx",
+ "subraumctl-mqtt",
+ "subraumctl-music",
+ "subraumctl-pizzamat",
+ "subraumctl-power",
+ "subraumctl-smoothiesaur",
+ "subraumctl-strichliste",
  "tokio",
  "toml",
+ "tracing",
+]
+
+[[package]]
+name = "subraumctl-mqtt"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "paho-mqtt",
+ "serde_json",
+ "subraumctl-core",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "subraumctl-music"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "eyre",
+ "reqwest",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "subraumctl-pizzamat"
+version = "0.1.0"
+dependencies = [
+ "eyre",
+ "serde_json",
+ "subraumctl-edi",
+ "tokio",
+]
+
+[[package]]
+name = "subraumctl-power"
+version = "0.1.0"
+dependencies = [
+ "eyre",
+ "serde_json",
+ "subraumctl-influx",
+]
+
+[[package]]
+name = "subraumctl-smoothiesaur"
+version = "0.1.0"
+dependencies = [
+ "reqwest",
+ "subraumctl-mqtt",
+ "tokio",
+]
+
+[[package]]
+name = "subraumctl-soundboard"
+version = "0.1.0"
+dependencies = [
+ "eyre",
+ "serde_json",
+ "subraumctl-edi",
+ "tokio",
+]
+
+[[package]]
+name = "subraumctl-strichliste"
+version = "0.1.0"
+dependencies = [
+ "eyre",
+ "reqwest",
+ "serde_json",
+ "subraumctl-core",
+ "subraumctl-http",
+ "tokio",
+]
+
+[[package]]
+name = "subraumctl-theme"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "csscolorparser 0.9.2",
+ "ratatui",
+ "serde",
+ "thiserror 2.0.21",
+ "toml",
+]
+
+[[package]]
+name = "subraumctl-tui"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "clap",
+ "crossterm",
+ "eyre",
+ "ratatui",
+ "serde_json",
+ "subraumctl-cli",
+ "subraumctl-climate",
+ "subraumctl-heizung",
+ "subraumctl-history",
+ "subraumctl-influx",
+ "subraumctl-mqtt",
+ "subraumctl-music",
+ "subraumctl-pizzamat",
+ "subraumctl-power",
+ "subraumctl-smoothiesaur",
+ "subraumctl-soundboard",
+ "subraumctl-strichliste",
+ "subraumctl-theme",
+ "throbber-widgets-tui",
+ "tokio",
  "tracing",
  "tracing-subscriber",
  "tui-input",

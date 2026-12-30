@@ -103,6 +103,30 @@ for its restricted MCP tools. Use `--no-default-features` to omit Strichliste.
 MCP server support is optional and disabled by default. Build with
 `--features mcp`, or `--features mcp,tui-mouse` to enable both features.
 
+# Source layout
+
+The repository is a Cargo workspace. The `subraumctl` package at the root runs
+the commands; everything else lives under `crates/`:
+
+| Layer | Packages |
+|---|---|
+| Shared | `core` (output, dry runs, logging), `theme` |
+| AMQP | `edi` (client), `soundboard`, `pizzamat`, `heizung` |
+| MQTT | `mqtt` (client, control actions, decoding), `smoothiesaur` |
+| HTTP | `http` (error reporting), `influx`, `climate`, `power`, `history`, `strichliste` |
+| MPD | `music` |
+| Front ends | `cli` (command line definition), `tui`, `mcp` |
+
+A new part goes into a package of its own on top of the client it uses.
+
+```sh
+cargo test --workspace --features mcp           # everything
+cargo test --workspace --exclude subraumctl-mcp # without the MCP server
+```
+
+The MCP package switches on the `mcp` subcommand for the whole build, so it is
+either tested with `--features mcp` or left out.
+
 # Local testing
 
 `cargo run --example fake_infra` starts loopback stand-ins for MQTT (with
@@ -119,7 +143,7 @@ The render benchmarks are ignored tests that print frame times. Run them in
 release mode:
 
 ```sh
-cargo test --release --all-features benchmark_ -- --ignored --nocapture
+cargo test --release -p subraumctl-tui --all-features benchmark_ -- --ignored --nocapture
 ```
 
 The regular test `render_stays_within_budget` fails when the median frame takes

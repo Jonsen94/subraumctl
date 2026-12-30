@@ -1,0 +1,17 @@
+[package]
+name = "subraumctl-mqtt"
+description = "MQTT client, control actions and payload decoding for subraumctl"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+clap.workspace = true
+paho-mqtt.workspace = true
+serde_json.workspace = true
+subraumctl-core.workspace = true
+thiserror.workspace = true
+tokio.workspace = true

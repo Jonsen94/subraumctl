@@ -120,7 +120,7 @@ are rejected. The same validation and wire protocol are used by TUI, CLI and MCP
 
 ## Verification
 
-`cargo test` and `cargo test --features mcp` cover validation, reply decoding,
+`cargo test --workspace --features mcp` covers validation, reply decoding,
 offline CLI behavior, TUI editing/selection/confirmation and rendering, MCP
 permissions, dry runs, readback failures and credential redaction. The combined
 branch also runs Pizzamat's TUI and MCP regression tests.

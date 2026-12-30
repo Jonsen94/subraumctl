@@ -79,7 +79,7 @@ jobs:
           FEATURES: ${{ matrix.features }}
         run: |
           cargo build --locked --release --target "$TARGET" --features "$FEATURES"
-          cargo test --locked --release --target "$TARGET" --features "$FEATURES"
+          cargo test --locked --release --workspace --target "$TARGET" --features "$FEATURES"
           test "$(target/"$TARGET"/release/subraumctl --version)" = "subraumctl $RELEASE_VERSION"
 
       - name: Package release

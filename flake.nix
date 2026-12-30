@@ -44,19 +44,25 @@
             ];
           };
 
-          # Every Cargo feature except `default`, read from the manifest so a new
-          # feature is checked without touching this file.
+          # Every Cargo feature of the `subraumctl` package except `default`,
+          # read from the manifest so a new feature is checked without touching
+          # this file.
           cargoFeatures = removeAttrs (fromTOML (builtins.readFile ./Cargo.toml)).features [ "default" ];
           featureNames = builtins.attrNames cargoFeatures;
-          # Only features that enable something can change the dependency
-          # graph; all other features share the same dependency artifacts.
-          depFeatureNames = builtins.filter (name: cargoFeatures.${name} != [ ]) featureNames;
+          # Only features that pull in a crates.io dependency change what the
+          # dependency build compiles; all other feature sets share its
+          # artifacts. `mcp` brings in rmcp.
+          depFeatureNames = lib.intersectLists [ "mcp" ] featureNames;
 
           # Every subset of a list, keeping the order of its elements.
           subsets = lib.foldr (x: acc: acc ++ map (set: [ x ] ++ set) acc) [ [ ] ];
 
+          # All workspace packages are tested together. The MCP package turns
+          # on the `mcp` subcommand of the shared command line definition, so it
+          # only takes part when the `mcp` feature is on.
           featureArgs = features:
-            "--locked --no-default-features"
+            "--locked --workspace --no-default-features"
+            + lib.optionalString (!builtins.elem "mcp" features) " --exclude subraumctl-mcp"
             + lib.optionalString (features != [ ]) " --features ${lib.concatStringsSep "," features}";
           featureSetName = features:
             if features == [ ] then "no-features" else lib.concatStringsSep "-" features;

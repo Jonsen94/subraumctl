@@ -13,8 +13,8 @@ manifest = Path("Cargo.toml")
 lockfile = Path("Cargo.lock")
 manifest_text = manifest.read_text()
 lockfile_text = lockfile.read_text()
-package = tomllib.loads(manifest_text)["package"]
-base_version = package["version"]
+# Every workspace package shares the version in [workspace.package].
+base_version = tomllib.loads(manifest_text)["workspace"]["package"]["version"]
 if not re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", base_version):
     sys.exit("Cargo.toml must contain a stable major.minor.patch version")
 
@@ -25,14 +25,18 @@ manifest_text, manifest_count = re.subn(
     manifest_text,
     count=1,
 )
+members = {
+    package["name"]
+    for package in tomllib.loads(lockfile_text)["package"]
+    if "source" not in package
+}
 lockfile_text, lockfile_count = re.subn(
-    rf'(\[\[package\]\]\nname = "{re.escape(package["name"])}"\nversion = )'
+    rf'(\[\[package\]\]\nname = "(?:{"|".join(map(re.escape, sorted(members)))})"\nversion = )'
     rf'"{re.escape(base_version)}"',
     rf'\g<1>"{version}"',
     lockfile_text,
-    count=1,
 )
-if manifest_count != 1 or lockfile_count != 1:
+if manifest_count != 1 or lockfile_count != len(members):
     sys.exit("Could not locate the package version in Cargo.toml and Cargo.lock")
 
 manifest.write_text(manifest_text)

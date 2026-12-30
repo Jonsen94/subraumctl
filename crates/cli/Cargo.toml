@@ -1,0 +1,26 @@
+[package]
+name = "subraumctl-cli"
+description = "Command line definition for subraumctl"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+mcp = []
+strichliste = ["dep:subraumctl-strichliste"]
+
+[dependencies]
+clap.workspace = true
+clap_complete.workspace = true
+subraumctl-heizung.workspace = true
+subraumctl-influx.workspace = true
+subraumctl-mqtt.workspace = true
+subraumctl-music.workspace = true
+subraumctl-pizzamat.workspace = true
+subraumctl-smoothiesaur.workspace = true
+subraumctl-soundboard.workspace = true
+subraumctl-strichliste = { workspace = true, optional = true }
+subraumctl-theme.workspace = true

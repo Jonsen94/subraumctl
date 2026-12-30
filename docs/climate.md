@@ -127,18 +127,18 @@ measurement is valid missing data.
 
 ## Shared sensor infrastructure
 
-`src/influx.rs` owns endpoint/timeout configuration, sampling mode, clock, HTTP
-transport and common InfluxDB error handling. `src/climate.rs` owns climate
+`crates/influx` owns endpoint/timeout configuration, sampling mode, clock, HTTP
+transport and common InfluxDB error handling. `crates/climate` owns climate
 queries, parsing and typed snapshots. The [power integration](power.md) reuses
 the transport and sampling modes with its own query, decoder and CLI/TUI/MCP
-presentation. `src/history.rs` owns shared bucketed climate/power history queries,
-validation, exact timestamps, units and JSON output. `src/tui/graphs/history.rs`
+presentation. `crates/history` owns shared bucketed climate/power history queries,
+validation, exact timestamps, units and JSON output. `crates/tui/src/graphs/history.rs`
 converts these samples to chart coordinates and finds the gaps. Power values are
 converted to watts in the snapshot and history decoders.
 
 ## Verification
 
-`cargo test` and `cargo test --features mcp` cover local HTTP fixtures, missing
+`cargo test --workspace --features mcp` covers local HTTP fixtures, missing
 and malformed data, query modes, CLI output, TUI mode changes/refresh/failures,
 and MCP argument validation, dry runs and permissions. Tests do not require a
 connection to the space's InfluxDB.
@@ -147,5 +147,5 @@ The isolated rendering benchmark compares continuous and gap-heavy series at
 three terminal sizes against the previous per-segment dataset renderer:
 
 ```sh
-cargo test --release --lib benchmark_gap_rendering -- --ignored --nocapture
+cargo test --release -p subraumctl-tui --lib benchmark_gap_rendering -- --ignored --nocapture
 ```

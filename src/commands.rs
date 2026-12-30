@@ -38,7 +38,7 @@ pub async fn run(cli: Cli) -> Result<()> {
     let global = cli.resolved_global();
     match cli.command {
         #[cfg(feature = "strichliste")]
-        CliCommand::Strichliste(args) => crate::strichliste::cli::run(&global, args.command).await,
+        CliCommand::Strichliste(args) => crate::strichliste_cli::run(&global, args.command).await,
         #[cfg(feature = "mcp")]
         CliCommand::Mcp(args) => crate::mcp::run(args, &global).await,
         CliCommand::Dmx(args) => {
@@ -153,7 +153,7 @@ async fn climate(global: &GlobalArgs, command: crate::cli::ClimateCommand) -> Re
         watch,
         interval,
     } = command;
-    let options = crate::influx::Options::from_global(global);
+    let options = crate::influx::Options::from(global);
     if global.dry_run {
         let query = crate::climate::query(mode, crate::influx::now_ms()?);
         return influx_dry_run(global, &options, crate::climate::DATABASE, &query);
@@ -224,7 +224,7 @@ async fn power(global: &GlobalArgs, command: crate::cli::PowerCommand) -> Result
         watch,
         interval,
     } = command;
-    let options = crate::influx::Options::from_global(global);
+    let options = crate::influx::Options::from(global);
     if global.dry_run {
         let query = crate::power::query(mode, crate::influx::now_ms()?);
         return influx_dry_run(global, &options, crate::power::DATABASE, &query);
@@ -270,7 +270,7 @@ async fn power(global: &GlobalArgs, command: crate::cli::PowerCommand) -> Result
 async fn music(global: &GlobalArgs, command: MusicCommand) -> Result<()> {
     use crate::music::{self, Outcome, Request};
 
-    let options = music::Options::from_global(global);
+    let options = music::Options::from(global);
     match command {
         MusicCommand::Stations => {
             for station in music::STATIONS {
@@ -406,7 +406,7 @@ async fn heizung(global: &GlobalArgs, command: crate::cli::HeizungCommand) -> Re
         .print(global.json, global.quiet);
     }
     // Watching reuses one connection; it is only opened by the first request.
-    let client = transport::client(&Options::from_global(global));
+    let client = transport::client(&Options::from(global));
     let shutdown = tokio::signal::ctrl_c();
     tokio::pin!(shutdown);
     loop {
@@ -491,14 +491,14 @@ async fn pizzamat(global: &GlobalArgs, command: crate::cli::PizzamatCommand) -> 
         ),
         Command::ServiceRemove { service } => (Operation::ServiceRemove, vec![service]),
     };
-    let mut options = Options::from_global(global);
+    let mut options = Options::from(global);
     if options.user.trim().is_empty() {
         // Reads are not tied to a person; orders are.
         ensure!(
             operation.read_only(),
             "set your Pizzamat identity with --pizzamat-user or SUBRAUMCTL_PIZZAMAT_USER"
         );
-        options.user = crate::APP_NAME.into();
+        options.user = subraumctl_core::APP_NAME.into();
     }
     let request = Request::new(operation, &options.user, &fields)?;
     if global.dry_run {
@@ -604,7 +604,7 @@ async fn execute_command(global: &GlobalArgs, command: &ControlCommand) -> Resul
 
     if global.dry_run {
         for action in &actions {
-            DryRun::action(action).print(global.json, global.quiet)?;
+            DryRun::from(action).print(global.json, global.quiet)?;
         }
         return Ok(());
     }
@@ -652,10 +652,10 @@ async fn execute_command(global: &GlobalArgs, command: &ControlCommand) -> Resul
                 .body(body.clone())
                 .send()
                 .await
-                .map_err(|error| output::http_failure("smoothiesaur", &url, &error))?;
+                .map_err(|error| crate::http::http_failure("smoothiesaur", &url, &error))?;
             if !response.status().is_success() {
                 let reason = format!("HTTP {}", response.status().as_u16());
-                output::log_failed_url("smoothiesaur", &url, &reason);
+                crate::http::log_failed_url("smoothiesaur", &url, &reason);
                 return Err(eyre!("smoothiesaur returned {reason}"));
             }
             output::print_http_sent(&url, &body, global.json, global.quiet)?;
@@ -1238,13 +1238,13 @@ async fn run_tui(global: GlobalArgs, args: TuiArgs) -> Result<()> {
         theme_file,
         theme_notice: resolved.notice,
         smoothie_url: global.services.smoothiesaur.smoothiesaur_url.clone(),
-        pizzamat: crate::pizzamat::Options::from_global(&global),
-        heizung: crate::heizung::Options::from_global(&global),
-        music: crate::music::Options::from_global(&global),
+        pizzamat: crate::pizzamat::Options::from(&global),
+        heizung: crate::heizung::Options::from(&global),
+        music: crate::music::Options::from(&global),
         #[cfg(feature = "strichliste")]
-        strichliste: crate::strichliste::Options::from_global(&global),
+        strichliste: crate::strichliste::Options::from(&global),
         soundboard: soundboard_options(&global),
-        influx: crate::influx::Options::from_global(&global),
+        influx: crate::influx::Options::from(&global),
         graph_minutes: args.graph_minutes,
         graph_layout: args.graph_layout,
         verbose: global.verbose,

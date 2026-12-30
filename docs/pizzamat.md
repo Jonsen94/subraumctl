@@ -178,5 +178,5 @@ removes the reply queue, including on timeout/error.
 
 The local `pizzamat/` and `edi-rust/` folders are ignored protocol references,
 not build dependencies or bundled services. Run the normal test suites with
-`cargo test` and `cargo test --features mcp`. The AMQP integration test can be
+`cargo test --workspace --features mcp`. The AMQP integration test can be
 run against a disposable broker as described in `tests/pizzamat_amqp.rs`.

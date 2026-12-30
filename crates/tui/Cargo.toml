@@ -1,0 +1,45 @@
+[package]
+name = "subraumctl-tui"
+description = "Terminal user interface for subraumctl"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+strichliste = ["dep:subraumctl-strichliste", "subraumctl-cli/strichliste"]
+tui-mouse = []
+
+[dependencies]
+subraumctl-cli.workspace = true
+subraumctl-climate.workspace = true
+subraumctl-heizung.workspace = true
+subraumctl-history.workspace = true
+subraumctl-influx.workspace = true
+subraumctl-mqtt.workspace = true
+subraumctl-music.workspace = true
+subraumctl-pizzamat.workspace = true
+subraumctl-power.workspace = true
+subraumctl-smoothiesaur.workspace = true
+subraumctl-soundboard.workspace = true
+subraumctl-strichliste = { workspace = true, optional = true }
+subraumctl-theme.workspace = true
+
+chrono.workspace = true
+crossterm.workspace = true
+eyre.workspace = true
+ratatui.workspace = true
+serde_json.workspace = true
+throbber-widgets-tui.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+tui-input.workspace = true
+tui-logger.workspace = true
+
+[dev-dependencies]
+clap.workspace = true
+# Paused time for the event loop's redraw policy test.
+tokio = { workspace = true, features = ["test-util"] }

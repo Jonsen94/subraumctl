@@ -1,37 +1,31 @@
-#![allow(clippy::uninlined_format_args)]
-#![allow(clippy::large_enum_variant)]
-
-//! Control CLI and TUI for the subraum MQTT system.
+//! Control CLI and TUI for the subraum.
 //!
-//! The crate is split into a transport/domain layer (`action`, `mqtt`,
-//! `smoothiesaur`, `heizung`, `decode`) and a presentation layer (`cli`, `commands`,
-//! `tui`). The CLI and TUI build the same [`action::ControlCommand`] values so
-//! both front ends send byte-identical wire messages.
+//! The work is done by the packages under `crates/`: one base package per
+//! transport (`edi` for AMQP, `mqtt`, `http`), one package per part on top of
+//! them, and the `cli`, `tui` and `mcp` front ends. This package runs the
+//! commands and re-exports the others under their short names.
 
-pub mod action;
-pub mod cli;
-pub mod climate;
-pub mod color;
 pub mod commands;
-pub mod decode;
-pub mod edi;
-pub mod heizung;
-pub mod history;
-pub mod influx;
-pub mod logging;
-#[cfg(feature = "mcp")]
-pub mod mcp;
-pub mod mqtt;
-pub mod music;
-pub mod output;
-pub mod pizzamat;
-pub mod power;
-pub mod smoothiesaur;
-pub mod soundboard;
 #[cfg(feature = "strichliste")]
-pub mod strichliste;
-pub mod theme_file;
-pub mod tui;
-pub mod white_light;
+mod strichliste_cli;
 
-pub const APP_NAME: &str = "subraumctl";
+pub use subraumctl_cli as cli;
+pub use subraumctl_climate as climate;
+pub use subraumctl_core::{APP_NAME, logging, output};
+pub use subraumctl_edi as edi;
+pub use subraumctl_heizung as heizung;
+pub use subraumctl_history as history;
+pub use subraumctl_http as http;
+pub use subraumctl_influx as influx;
+#[cfg(feature = "mcp")]
+pub use subraumctl_mcp as mcp;
+pub use subraumctl_mqtt::{self as mqtt, action, decode, white_light};
+pub use subraumctl_music as music;
+pub use subraumctl_pizzamat as pizzamat;
+pub use subraumctl_power as power;
+pub use subraumctl_smoothiesaur as smoothiesaur;
+pub use subraumctl_soundboard as soundboard;
+#[cfg(feature = "strichliste")]
+pub use subraumctl_strichliste as strichliste;
+pub use subraumctl_theme::{color, theme_file};
+pub use subraumctl_tui as tui;
