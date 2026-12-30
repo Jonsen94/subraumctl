@@ -71,10 +71,10 @@ With `--json` each action is one object with the same fields:
 | Field | Value |
 |---|---|
 | `dry_run` | always `true` |
-| `transport` | `mqtt`, `http`, `amqp`, `mpd`, `tcp` or `process` |
-| `action` | `publish` or `subscribe` (MQTT), the HTTP method, `publish` (AMQP), `command` (MPD), `connect` (TCP), `run` (process) |
-| `target` | MQTT topic, URL without credentials, AMQP `<exchange>/<routing key>`, MPD address, TCP `host:port`, or program name |
-| `payload` | what would be sent: a string, an object, or `null` for reads |
+| `transport` | `mqtt`, `http`, `amqp`, `mpd`, `tcp` or `local` |
+| `action` | `publish` or `subscribe` (MQTT), the HTTP method, `publish` (AMQP), `command` (MPD), `connect` (TCP), `exec` (a program run on this computer) |
+| `target` | MQTT topic, URL without credentials, AMQP `<exchange>/<routing key>`, MPD address, TCP `host:port`, or the program |
+| `payload` | what would be sent: a string, an object, or `null` for reads; for `local` the program's arguments |
 | `retain` | MQTT publishes only |
 
 `update` previews only its first request, the release list; what it would
@@ -189,8 +189,20 @@ subraumctl audio volume make 120 --raise-maximum
 | `detach <room>` | `edi/cmd/amd` | same |
 | `volume <room> <percent>` | `edi/cmd/volume` | `{"args":"<room> <percent>%","user":"subraumctl"}` |
 
-Volume accepts 0–100 percent, or up to 200 with `--raise-maximum`. There is
-no audio status to read: the rooms do not report their state over MQTT.
+Volume accepts 0–100 percent, or up to 200 with `--raise-maximum`.
+
+The rooms do not report their state over MQTT. Builds with the `audio-pulse`
+feature read it from the room sound servers instead and can play from this
+computer into a room; see [audio read-back](audio.md):
+
+```sh
+subraumctl audio status [ROOM]     # volume, mute, attached; --json
+subraumctl audio connect hack      # add an output that plays in the room
+subraumctl audio connections
+subraumctl audio disconnect hack   # or --all
+```
+
+Without that feature there is no audio status to read.
 
 The other command groups have their own pages: [Pizzamat](pizzamat.md),
 [Soundboard](soundboard.md), [presence](presence.md), [heating](heizung.md),

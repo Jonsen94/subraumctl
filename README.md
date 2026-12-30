@@ -22,6 +22,8 @@ Rust CLI and keyboard-driven TUI for the subraum MQTT control system.
 
 [MPD music playback and radio stations in the TUI, CLI and MCP](docs/music.md)
 
+[Audio read-back from the room sound servers and playing from this computer (`audio-pulse` feature)](docs/audio.md)
+
 [Soundboard search and playback over EDI AMQP in the CLI and TUI](docs/soundboard.md)
 
 [Presence: who is in the subraum, login, logout and ETAs in the CLI, TUI and MCP](docs/presence.md)
@@ -112,6 +114,10 @@ is the default feature `netdetect`; `--no-default-features` omits it as well.
 MCP server support is optional and disabled by default. Build with
 `--features mcp`, or `--features mcp,tui-mouse` to enable both features.
 
+Reading the room sound servers and playing from this computer into a room is
+optional and disabled by default. Build with `--features audio-pulse`; it needs
+the `pactl` program at run time. See [audio read-back](docs/audio.md).
+
 # Source layout
 
 The repository is a Cargo workspace. The `subraumctl` package at the root runs
@@ -124,6 +130,7 @@ the commands; everything else lives under `crates/`:
 | MQTT | `mqtt` (client, control actions, decoding), `smoothiesaur` |
 | HTTP | `http` (error reporting), `influx`, `climate`, `power`, `history`, `strichliste` |
 | MPD | `music` |
+| pactl | `audio` (room sound server state, tunnels; `audio-pulse` feature) |
 | Front ends | `cli` (command line definition), `tui`, `mcp` |
 | Optional | `update` (self-update from GitHub releases, feature `self-update`) |
 
