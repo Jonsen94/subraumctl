@@ -921,3 +921,47 @@ async fn listing_and_calls_enforce_the_same_permissions() {
     .await
     .expect("MCP permission test timed out");
 }
+
+#[tokio::test]
+async fn shutdown_waits_for_a_running_write() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut server = McpServer::new(Config::all_writes());
+        let started = Arc::new(tokio::sync::Notify::new());
+        let done = Arc::new(AtomicUsize::new(0));
+        {
+            let (started, done) = (started.clone(), done.clone());
+            let definition = Tool::new("dmx", "slow test fixture", serde_json::Map::new());
+            server
+                .register(definition, Group::Dmx, Access::Write, move |_, _| {
+                    let (started, done) = (started.clone(), done.clone());
+                    async move {
+                        started.notify_one();
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                        done.fetch_add(1, Ordering::SeqCst);
+                        Ok(CallToolResult::success(vec![]).into())
+                    }
+                })
+                .unwrap();
+        }
+        let writes = server.writes.clone();
+        let (mut client, task) = start(server);
+        client.initialize().await;
+        client
+            .send(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "dmx", "arguments": {}}}))
+            .await;
+        started.notified().await;
+        assert!(
+            finish_writes(writes.clone(), Duration::from_millis(10))
+                .await
+                .is_none()
+        );
+        let closed = finish_writes(writes, Duration::from_secs(3)).await;
+        assert!(closed.is_some());
+        assert_eq!(done.load(Ordering::SeqCst), 1);
+        drop(client);
+        task.await.unwrap();
+    })
+    .await
+    .unwrap();
+}

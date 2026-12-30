@@ -58,7 +58,12 @@ Configure your MCP client to launch the binary, for example:
 
 Broker/credential environment variables and global options work as in the CLI.
 The Smoothiesaur URL is configured at startup, never by tool arguments. Stdout
-contains only MCP messages; diagnostics go to stderr. Close stdin to stop.
+contains only MCP messages; diagnostics go to stderr. `MQTT_C_CLIENT_TRACE` and
+`MQTT_C_CLIENT_TRACE_LEVEL` are removed from the environment at startup, because
+the MQTT library would otherwise write its trace, payloads included, to stdout.
+Close stdin or send SIGINT/SIGTERM to stop. A write tool that is already running
+is allowed to finish first (bounded by its own timeouts, at most 60 seconds);
+writes that have not started are dropped.
 Use `--dry-run mcp ...` to validate commands without any device IO: writes return
 an action count and `submitted: false`; live reads return `dry_run: true`.
 Static catalogues still return their data.
