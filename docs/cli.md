@@ -71,9 +71,9 @@ With `--json` each action is one object with the same fields:
 | Field | Value |
 |---|---|
 | `dry_run` | always `true` |
-| `transport` | `mqtt`, `http`, `amqp`, `mpd`, `tcp` or `local` |
-| `action` | `publish` or `subscribe` (MQTT), the HTTP method, `publish` (AMQP), `command` (MPD), `connect` (TCP), `exec` (a program run on this computer) |
-| `target` | MQTT topic, URL without credentials, AMQP `<exchange>/<routing key>`, MPD address, TCP `host:port`, or the program |
+| `transport` | `mqtt`, `http`, `amqp`, `mpd`, `tcp`, `local` or `file` |
+| `action` | `publish` or `subscribe` (MQTT), the HTTP method, `publish` (AMQP), `command` (MPD), `connect` (TCP), `exec` (a program run on this computer), `write` (file) |
+| `target` | MQTT topic, URL without credentials, AMQP `<exchange>/<routing key>`, MPD address, TCP `host:port`, the program, or the path of the [configuration file](config.md) |
 | `payload` | what would be sent: a string, an object, or `null` for reads; for `local` the program's arguments |
 | `retain` | MQTT publishes only |
 
@@ -114,7 +114,8 @@ the MQTT connection (`--broker`, `--client-id`, `--username`, `--password`,
 `--keep-alive`, `--connect-timeout`, `--no-clean-session`, `--wait`),
 `--user` (your name in the subraum, see [presence](presence.md)), the
 [network detection](network.md) (`--network-probe`, `--network-timeout`,
-`--network-ssid`, `--network-trust-ssid`, `--no-network-detect`) and
+`--network-ssid`, `--network-trust-ssid`, `--no-network-detect`),
+`--config-file` and `--no-config` of the [configuration file](config.md), and
 `--dry-run`, `--json`, `--quiet`, `--verbose`.
 
 Every other service's options belong to the commands that use that service
@@ -149,6 +150,9 @@ variables are `SUBRAUMCTL_BROKER`, `SUBRAUMCTL_USERNAME`,
 `SUBRAUMCTL_MQTT_CONNECT_TIMEOUT` and `SUBRAUMCTL_MQTT_WAIT`. Network detection
 reads `SUBRAUMCTL_NETWORK_PROBE`, `SUBRAUMCTL_NETWORK_SSID` and
 `SUBRAUMCTL_NETWORK_TIMEOUT`.
+
+A flag wins over its environment variable, which wins over the
+[configuration file](config.md), which wins over the built-in default.
 
 ## User name
 

@@ -32,6 +32,8 @@ Rust CLI and keyboard-driven TUI for the subraum MQTT control system.
 
 [TUI theme: presets, color flags and the saved theme file](docs/theme.md)
 
+[Configuration file, the `config` command and the Settings tab](docs/config.md)
+
 [Network detection: is this computer in the subraum, for scripts and the TUI](docs/network.md)
 
 [Self-update from GitHub releases: commands, when checks happen and when it is refused](docs/update.md)
@@ -125,7 +127,7 @@ the commands; everything else lives under `crates/`:
 
 | Layer | Packages |
 |---|---|
-| Shared | `core` (output, dry runs, logging), `theme`, `netdetect` (network detection) |
+| Shared | `core` (output, dry runs, logging), `theme`, `config` (configuration file), `netdetect` (network detection) |
 | AMQP | `edi` (client), `soundboard`, `pizzamat`, `heizung`, `presence` |
 | MQTT | `mqtt` (client, control actions, decoding), `smoothiesaur` |
 | HTTP | `http` (error reporting), `influx`, `climate`, `power`, `history`, `strichliste` |
