@@ -28,6 +28,7 @@ struct Relay {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct Laser {
+    /// Raw laser power level, 0..=255 (not percent, not watts).
     power: u8,
 }
 
@@ -71,7 +72,7 @@ pub(super) fn register<B: Backend>(server: &mut McpServer, backend: Arc<B>) -> R
     add_write(
         server,
         "smoothiesaur_laser",
-        "Set Smoothiesaur laser power (0–255). Dangerous: controls a physical laser.",
+        "Set the Smoothiesaur laser power as a raw level from 0 to 255 (not percent). Dangerous: controls a physical laser.",
         Group::Smoothiesaur,
         backend.clone(),
         |args: Laser| Ok(ControlCommand::SmoothieLaser { power: args.power }),

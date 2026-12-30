@@ -41,7 +41,34 @@ pub struct McpServer {
     config: Config,
     tools: BTreeMap<String, RegisteredTool>,
     writes: WriteGate,
+    /// Set from the backend when its tools are registered.
+    dry_run: bool,
 }
+
+const INSTRUCTIONS: &str = "\
+subraumctl reads and controls devices of the subraum hackerspace, a room shared by people.
+
+Tool groups, by name prefix: dmx (coloured light animations), white_light_* (ceiling light \
+cells), alert_* (alert state, beacon, sounds), system_telinit (room systems on/off), heizung_* \
+(heating targets), climate_* (measured temperature and humidity), power_* (electricity meter), \
+music_* (MPD playback), pizzamat_* (shared food orders), strichliste_* (the operator's own \
+drinks account), smoothiesaur_* (laser cutter), outlet (mains outlets), status (connectivity), \
+publish (raw MQTT).
+
+Permissions: the operator sets each group to read-only (the default), read-write or disabled. \
+Tools you may not use are not listed, and calling them fails with 'unknown or disabled tool'; \
+you cannot change this. Tools with readOnlyHint=true only read. All others change physical \
+state for the people in the room: call them only when asked to.
+
+Results: every result is a JSON object with dry_run (boolean). Write tools add submitted \
+(boolean). Failures have isError=true and an error text instead of data; argument errors name \
+the argument and the valid values. When dry_run is true the server runs with --dry-run: nothing \
+is sent, writes report submitted=false and live reads return a preview instead of data. \
+submitted=true means the command was sent, not that the device confirmed it.
+
+Units: temperatures in degrees Celsius, humidity in percent, power in watts, money in euros, \
+durations in minutes unless the field name says _seconds or _ms, timestamps in Unix \
+milliseconds (_ms).";
 
 /// Every running write tool holds a read guard. Shutdown takes the write side:
 /// it waits for running writes and keeps queued ones from starting.
@@ -65,6 +92,7 @@ impl McpServer {
             config,
             tools: BTreeMap::new(),
             writes: WriteGate::default(),
+            dry_run: false,
         }
     }
 
@@ -107,9 +135,12 @@ impl McpServer {
 
 impl ServerHandler for McpServer {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_server_info(
-            Implementation::new(crate::APP_NAME, env!("CARGO_PKG_VERSION")),
-        )
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new(
+                crate::APP_NAME,
+                env!("CARGO_PKG_VERSION"),
+            ))
+            .with_instructions(INSTRUCTIONS)
     }
 
     async fn list_tools(

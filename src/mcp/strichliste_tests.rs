@@ -136,17 +136,17 @@ async fn real_backend_returns_only_own_balance_rank_and_fixed_comment_writes() {
             (
                 "strichliste_balance",
                 json!({}),
-                json!({"balance_eur": 12.345}),
+                json!({"balance_eur": 12.345, "dry_run": false}),
             ),
             (
                 "strichliste_rank",
                 json!({}),
-                json!({"rank": 2, "weighted_count_of_purchases": 10.5}),
+                json!({"rank": 2, "weighted_count_of_purchases": 10.5, "dry_run": false}),
             ),
             (
                 "strichliste_pay",
                 json!({"amount": 0.01}),
-                json!({"submitted": true, "value_eur": -0.01}),
+                json!({"submitted": true, "value_eur": -0.01, "dry_run": false}),
             ),
         ] {
             let response = client

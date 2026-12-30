@@ -47,6 +47,8 @@ async fn history_tools_validate_windows_schemas_permissions_and_dry_runs() {
                     assert_eq!(schema["properties"]["minutes"]["minimum"], 1);
                     assert_eq!(schema["properties"]["minutes"]["maximum"], 43200);
                     assert_eq!(schema["properties"]["minutes"]["default"], 60);
+                    assert_eq!(schema["properties"]["max_points"]["default"], 60);
+                    assert_eq!(schema["properties"]["max_points"]["maximum"], 600);
                 }
                 for (args, minutes) in [
                     (json!({}), 60),
@@ -77,6 +79,8 @@ async fn history_tools_validate_windows_schemas_permissions_and_dry_runs() {
                 if permission != "x" {
                     for args in [
                         json!({"minutes": 0}),
+                        json!({"max_points": 0}),
+                        json!({"max_points": 601}),
                         json!({"minutes": 43201}),
                         json!({"minutes": u64::MAX}),
                         json!({"minutes": -1}),

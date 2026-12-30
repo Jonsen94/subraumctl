@@ -65,8 +65,30 @@ Close stdin or send SIGINT/SIGTERM to stop. A write tool that is already running
 is allowed to finish first (bounded by its own timeouts, at most 60 seconds);
 writes that have not started are dropped.
 Use `--dry-run mcp ...` to validate commands without any device IO: writes return
-an action count and `submitted: false`; live reads return `dry_run: true`.
+a preview and `submitted: false`; live reads return a preview without data.
 Static catalogues still return their data.
+
+## Results, errors and units
+
+The server sends `instructions` during initialization that describe the tool
+groups, the permission model, the result shape and the units below.
+
+Every tool result is one JSON object (`structuredContent`, repeated as JSON text):
+
+- `dry_run` (boolean) is always present: `true` when the server runs with
+  `--dry-run` and nothing was sent.
+- Write tools always have `submitted` (boolean): `false` in a dry run. `true`
+  means the command was sent, not that the device confirmed it.
+- Failures have `isError: true` and `error` (text) instead of data, for example
+  `{"dry_run": false, "error": "MPD connection failed"}`.
+
+Argument errors name the argument and the valid values, for example
+``invalid argument `group`: unknown value "kitchen"; valid values: …``.
+
+Temperatures are in degrees Celsius, humidity in percent, power in watts, money
+in euros. Durations are in minutes (`duration_minutes`, `remaining_minutes`,
+`window_minutes`) unless the field name says `_seconds` or `_ms`; timestamps
+are Unix milliseconds (`_ms`).
 
 ## Config
 
@@ -95,7 +117,7 @@ by default; add `"w"` for the groups an agent should control.
 | `outlet` | — | `outlet` |
 | `alert` | `alert_led` | `alert_radiation`, `alert_sob` |
 | `system` | — | `system_telinit` |
-| `heizung` | `heizung_rooms`, `heizung_get`, `heizung_status` | `heizung_set` |
+| `heizung` | `heizung_rooms`, `heizung_status` | `heizung_set` |
 | `climate` | `climate_status`, `climate_history` | — |
 | `power` | `power_status`, `power_history` | — |
 | `smoothiesaur` | `smoothiesaur_status` | `smoothiesaur_relay`, `smoothiesaur_laser`, `smoothiesaur_zero` |
@@ -110,10 +132,11 @@ Examples of tool arguments: `dmx` accepts
 `{"warm":128,"cold":200,"all":true}` or a `cells` array instead of `all`.
 Switches use `"state":"on"`/`"off"`. The advertised schemas list enum choices.
 
-Heating reads accept `{"rooms":["hack","make"]}` (all rooms when omitted).
+`heizung_status` accepts `{"rooms":["hack","make"]}` (all rooms when omitted);
+the former duplicate `heizung_get` was removed.
 `heizung_set` accepts `{"rooms":["hack"],"temperature":21.5,"duration_minutes":120}`
-or `{"all":true,"temperature":20}`. Reads return targets and remaining seconds,
-not measured temperatures. Heating uses its own startup-configured AMQP endpoint
+or `{"all":true,"temperature":20}`. Reads return `target_celsius` and
+`remaining_minutes` (the unit `heizung_set` takes), not measured temperatures. Heating uses its own startup-configured AMQP endpoint
 and `--heizung-timeout`, independently of MQTT `--broker`/`--wait`.
 See [heating commands and protocol](heizung.md) for details.
 
@@ -148,7 +171,10 @@ See [Strichliste setup and API contract](strichliste.md).
 
 `climate_history` and `power_history` expose the same bucketed history as the TUI
 graphs. Call with `{}` for the last hour or `{"minutes":360}` for six hours.
-`minutes` must be a whole number from 1 to 43200 (30 days). Climate means the
+`minutes` must be a whole number from 1 to 43200 (30 days). `max_points`
+(1 to 600, default 60) limits the samples per series: neighbouring buckets are
+averaged to fit and `bucket_ms` grows accordingly. Use `{"max_points":600}` for
+the full resolution. Climate means the
 existing room temperature/humidity sensors, not outdoor weather or forecasts.
 
 Each tool performs a one-shot read using the startup InfluxDB endpoint and timeout.
@@ -167,7 +193,7 @@ Results contain `domain`, `window_minutes`, `start_ms`, `end_ms`, `bucket_ms`,
   (number or null). Missing values stay null; absent series are omitted.
 
 Queries use approximately 600 equal buckets per series (at most 601 including
-the final partial bucket). Bucket timestamps are not individual sensor sample
+the final partial bucket), before `max_points` is applied. Bucket timestamps are not individual sensor sample
 times. Values are bucket means regardless of the status tool's sampling mode.
 Power is in watts, with negative values preserved and Total read from `P∑`;
 these values are not energy totals in kWh. Failed/partial responses return an

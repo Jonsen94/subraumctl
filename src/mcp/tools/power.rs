@@ -16,7 +16,7 @@ pub(super) fn register<B: super::super::backend::Backend>(
     add(
         server,
         "power_status",
-        "Read meter power in watts for L1, L2, L3 and total. Optional mode: average (15 minutes, default) or latest (newest meter record with timestamp, possibly old). Missing readings are null. Stored values are divided by 1000 as in the original display.",
+        "Read meter power in watts (W) for L1, L2, L3 and total, the same unit as power_history. Optional mode: average (15 minutes, default) or latest (newest meter record with its Unix millisecond timestamp, possibly old). Missing readings are null. This is power, not energy in kWh.",
         Group::Power,
         Access::Read,
         move |args: ReadPower, context| {

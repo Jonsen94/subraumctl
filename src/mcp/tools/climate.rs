@@ -16,7 +16,7 @@ pub(super) fn register<B: super::super::backend::Backend>(
     add(
         server,
         "climate_status",
-        "Read measured room temperatures (Celsius) and humidity (percent), grouped by location. Optional mode: average (15 minutes, default) or latest (includes sample timestamps, possibly old). Missing readings are null.",
+        "Read measured room temperatures (degrees Celsius) and humidity (percent), grouped by location, in the same units as climate_history. Optional mode: average (15 minutes, default) or latest (includes Unix millisecond sample timestamps, possibly old). Missing readings are null.",
         Group::Climate,
         Access::Read,
         move |args: ReadClimate, context| {

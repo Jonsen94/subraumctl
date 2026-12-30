@@ -20,6 +20,10 @@ use crate::cli::GlobalArgs;
 use crate::mqtt::{self, MqttOptions};
 
 pub(super) trait Backend: Send + Sync + 'static {
+    /// Reported in every tool result.
+    fn dry_run(&self) -> bool {
+        false
+    }
     #[cfg(feature = "strichliste")]
     fn strichliste_mcp_writes(&self) -> bool {
         false
@@ -181,6 +185,10 @@ impl DeviceBackend {
 }
 
 impl Backend for DeviceBackend {
+    fn dry_run(&self) -> bool {
+        self.dry_run
+    }
+
     #[cfg(feature = "strichliste")]
     fn strichliste_mcp_writes(&self) -> bool {
         self.strichliste_mcp_writes

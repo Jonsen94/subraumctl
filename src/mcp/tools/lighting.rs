@@ -19,7 +19,9 @@ struct Dmx {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct WhiteLight {
+    /// Warm white level, 0..=255.
     warm: u8,
+    /// Cold white level, 0..=255.
     cold: u8,
     /// Known cell IDs; select these or set all=true.
     #[serde(default)]
@@ -54,7 +56,7 @@ pub(super) fn register<B: Backend>(server: &mut McpServer, backend: Arc<B>) -> R
     add(
         server,
         "white_light_apply",
-        "Set warm/cold levels (0–255) on selected known cells, or all cells.",
+        "Set the warm and cold white levels (each 0 to 255, 0 is off) on the given cells, or on all cells.",
         Group::WhiteLight,
         Access::Write,
         move |args: WhiteLight, context| {
@@ -62,17 +64,18 @@ pub(super) fn register<B: Backend>(server: &mut McpServer, backend: Arc<B>) -> R
             async move {
                 ensure!(
                     args.all == args.cells.is_empty(),
-                    "select either cells or all=true"
+                    "set exactly one of `cells` (ids from white_light_cells) and `all`: true"
                 );
                 let mut cells = if args.all {
                     white_light::ids().map(str::to_string).collect()
                 } else {
                     args.cells
                 };
-                ensure!(
-                    cells.iter().all(|id| white_light::find(id).is_some()),
-                    "unknown white-light cell"
-                );
+                if let Some(unknown) = cells.iter().find(|id| white_light::find(id).is_none()) {
+                    eyre::bail!(
+                        "unknown id {unknown:?} in `cells`; white_light_cells lists the valid ids"
+                    );
+                }
                 cells.sort();
                 cells.dedup();
                 backend

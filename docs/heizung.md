@@ -106,8 +106,9 @@ The `heizung` permission group defaults to `r` (reads only). Set
 `heizung = "w"` to allow `heizung_set`, or `heizung = "x"` to hide and disable every heating tool.
 
 - `heizung_rooms`: static room catalogue, no arguments.
-- `heizung_get`, `heizung_status`: `{"rooms":["hack","make"]}`; omitted/empty
-  `rooms` reads all six. One-shot only.
+- `heizung_status`: `{"rooms":["hack","make"]}`; omitted/empty
+  `rooms` reads all six. One-shot only. Unlike the CLI JSON it reports
+  `remaining_minutes`, the unit `heizung_set` takes.
 - `heizung_set`: `{"rooms":["hack"],"temperature":21.5,"duration_minutes":120}`
   or `{"all":true,"temperature":20}`. Omitted duration defaults to 180.
 

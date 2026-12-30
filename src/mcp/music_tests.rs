@@ -110,7 +110,7 @@ async fn refused_mpd_connection_is_reported_without_the_endpoint() {
         let response = call(&mut client, name, json!({})).await;
         assert_eq!(response["result"]["isError"], true, "{response}");
         assert_eq!(
-            response["result"]["content"][0]["text"],
+            response["result"]["structuredContent"]["error"],
             "MPD connection failed"
         );
         let port = address.rsplit(':').next().unwrap();

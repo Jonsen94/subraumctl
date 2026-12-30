@@ -140,6 +140,10 @@ impl Client {
         assert_eq!(response["result"]["protocolVersion"], "2025-11-25");
         assert!(response["result"]["capabilities"]["tools"].is_object());
         assert!(response["result"]["capabilities"]["resources"].is_null());
+        let instructions = response["result"]["instructions"].as_str().unwrap();
+        assert!(
+            instructions.contains("read-only (the default)") && instructions.contains("dry_run")
+        );
         self.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
             .await;
     }
@@ -190,6 +194,11 @@ async fn catalogue_tools_return_structured_data_and_reject_extra_arguments() {
             )
             .await;
         assert_eq!(invalid["result"]["isError"], true);
+        // Success and failure share one shape, and errors say what to fix.
+        assert_eq!(cells["result"]["structuredContent"]["dry_run"], false);
+        let error = &invalid["result"]["structuredContent"];
+        assert_eq!(error["dry_run"], false);
+        assert!(error["error"].as_str().unwrap().contains("`topic`"));
         drop(client);
         task.await.unwrap();
     })
@@ -210,12 +219,7 @@ async fn heating_validates_before_io_and_enforces_permissions() {
             client.initialize().await;
             let listed = client.request("tools/list", json!({})).await;
             let tools = listed["result"]["tools"].as_array().unwrap();
-            for name in [
-                "heizung_get",
-                "heizung_status",
-                "heizung_rooms",
-                "heizung_set",
-            ] {
+            for name in ["heizung_status", "heizung_rooms", "heizung_set"] {
                 let enabled = if name == "heizung_set" {
                     permission == "w"
                 } else {
@@ -231,7 +235,8 @@ async fn heating_validates_before_io_and_enforces_permissions() {
                 }
             }
             if permission != "x" {
-                for name in ["heizung_get", "heizung_status"] {
+                {
+                    let name = "heizung_status";
                     for args in [
                         json!({"rooms": ["unknown"]}),
                         json!({"rooms": ["hack", "hack"]}),
@@ -266,7 +271,7 @@ async fn heating_validates_before_io_and_enforces_permissions() {
             assert!(backend.1.lock().unwrap().is_empty());
             if permission != "x" {
                 for (name, args) in [
-                    ("heizung_get", json!({"rooms": ["hack", "make"]})),
+                    ("heizung_status", json!({"rooms": ["hack", "make"]})),
                     ("heizung_status", json!({})),
                 ] {
                     let result = client
@@ -535,8 +540,8 @@ async fn heating_dry_run_and_connection_errors_hide_endpoint_credentials() {
                 } else {
                     assert_eq!(result["result"]["isError"], true);
                     assert_eq!(
-                        result["result"]["content"][0]["text"],
-                        "heizung AMQP connection failed; command was not published"
+                        result["result"]["structuredContent"],
+                        json!({"dry_run": false, "error": "heizung AMQP connection failed; command was not published"})
                     );
                 }
             }
@@ -580,6 +585,13 @@ async fn lighting_validates_before_device_io() {
                 .request("tools/call", json!({"name": name, "arguments": arguments}))
                 .await;
             assert_eq!(response["result"]["isError"], true, "{response}");
+            let error = response["result"]["structuredContent"]["error"]
+                .as_str()
+                .unwrap();
+            if arguments["group"] == "#" {
+                assert!(error.starts_with("invalid argument `group`: unknown value \"#\""));
+                assert!(error.contains("valid values: ") && error.contains("subraum.all"));
+            }
         }
         assert!(backend.0.lock().unwrap().is_empty());
         for (name, arguments) in [
@@ -748,7 +760,7 @@ async fn read_only_groups_expose_bounded_reads_without_topic_or_watch_arguments(
         let names: Vec<_> = listed["result"]["tools"].as_array().unwrap().iter()
             .map(|tool| tool["name"].as_str().unwrap()).collect();
         assert_eq!(names, [
-            "alert_led", "climate_history", "climate_status", "heizung_get", "heizung_rooms",
+            "alert_led", "climate_history", "climate_status", "heizung_rooms",
             "heizung_status", "music_stations", "music_status", "power_history", "power_status",
             "smoothiesaur_status", "status",
             #[cfg(feature = "strichliste")]
@@ -763,7 +775,7 @@ async fn read_only_groups_expose_bounded_reads_without_topic_or_watch_arguments(
             let invalid = client.request("tools/call", json!({"name": name, "arguments": {"topic": "#", "watch": true}})).await;
             assert_eq!(invalid["result"]["isError"], true);
         }
-        for name in ["subscribe", "monitor", "smoothiesaur_laser", "white_light_apply", "alert_sob", "heizung_set"] {
+        for name in ["subscribe", "monitor", "smoothiesaur_laser", "white_light_apply", "alert_sob", "heizung_set", "heizung_get"] {
             let result = client.request("tools/call", json!({"name": name})).await;
             assert_eq!(result["error"]["code"], -32601);
         }
@@ -813,7 +825,7 @@ async fn dry_run_skips_io_and_backend_errors_do_not_expose_connection_details() 
                 } else {
                     assert_eq!(response["result"]["isError"], true);
                     assert_eq!(
-                        response["result"]["content"][0]["text"],
+                        response["result"]["structuredContent"]["error"],
                         "MQTT connection failed"
                     );
                 }

@@ -41,7 +41,7 @@ pub(super) fn register<B: Backend>(server: &mut McpServer, backend: Arc<B>) -> R
     add_request(
         server,
         "music_status",
-        "Read the current MPD playback state, title and time.",
+        "Read the current MPD playback state and title. elapsed_seconds and duration_seconds are in seconds, volume is in percent (0 to 100); unknown values are null.",
         Access::Read,
         backend.clone(),
         Request::Status,

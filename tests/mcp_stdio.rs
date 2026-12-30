@@ -93,7 +93,6 @@ fn real_stdio_keeps_warnings_and_paho_trace_off_the_protocol_stream() {
             "alert_led",
             "climate_history",
             "climate_status",
-            "heizung_get",
             "heizung_rooms",
             "heizung_status",
             "music_stations",
