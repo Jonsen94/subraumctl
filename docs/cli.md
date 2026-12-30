@@ -61,3 +61,24 @@ With `--json` each action is one object with the same fields:
 AMQP payloads omit the reply address (`src`), which only exists once a reply
 queue has been created. Retained MQTT publishes read
 `dry-run: mqtt publish (retain) <topic> <payload>` as text.
+
+## JSON output
+
+`--json` prints one JSON object per line on stdout, so streams (`--watch`,
+`monitor`, `subscribe`) can be read line by line. Values are typed: booleans
+and numbers are not wrapped in sentences, and an unknown value is `null`.
+`--quiet` suppresses human output but not JSON.
+
+| Command | Object |
+|---|---|
+| `status` | `{"broker":"tcp://…","client_id":"…","connected":true,"alert":"green"}`; `alert` is `null` when no condition was received within `--wait` |
+| `alert led` | `{"alert":"green","dim":false}` |
+| `white-light status` | one `{"cell":"LM3_…","on":true}` per cell; `on` is `null` for cells that did not report |
+| `smoothiesaur status` | one object with `relays`, `temperatures_celsius`, `flow`, `safety` and `laser` |
+| `smoothiesaur status --watch` | one object per message: `{"relay":"pump-primary","on":true}`, `{"temperature":"smoothie/coolant/reservoir","celsius":20.0}`, `{"flow":{…}}`, `{"safety":{…}}` or `{"laser":{…}}` |
+| `monitor` | the objects above with an added `"kind"`: `alert`, `white-light` or `smoothiesaur` |
+| `subscribe` | `{"topic":"…","payload":"…"}` |
+
+Alert names are `green`, `blue`, `contact`, `offworld`, `intruder`, `red`,
+`self-destruct`, `biohazard` and `unknown`. Relay names are the ones
+`smoothiesaur relay` accepts. Temperatures are keyed by their MQTT topic.

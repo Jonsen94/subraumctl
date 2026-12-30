@@ -5,8 +5,9 @@ use std::io::Write;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use clap::CommandFactory;
+use clap::{CommandFactory, ValueEnum};
 use eyre::{Result, WrapErr, ensure, eyre};
+use serde_json::json;
 
 use crate::action::{
     Action, ControlCommand, SmoothieRelay, TOPIC_ALERT_CONDITION, TOPIC_SMOOTHIE_PREFIX,
@@ -660,6 +661,42 @@ fn print_cells(json: bool, quiet: bool) -> Result<()> {
     Ok(())
 }
 
+/// One decoded status message: typed fields for `--json`, a sentence otherwise.
+struct Event {
+    json: serde_json::Value,
+    text: String,
+}
+
+impl Event {
+    fn print(&self, kind: Option<&str>, json: bool, quiet: bool) -> Result<()> {
+        if json {
+            let mut value = self.json.clone();
+            if let Some(kind) = kind {
+                value["kind"] = json!(kind);
+            }
+            println!("{value}");
+        } else if !quiet {
+            println!("{}", self.text);
+        }
+        Ok(())
+    }
+}
+
+fn alert_event(payload: &str) -> Event {
+    let state = parse_alert(payload);
+    Event {
+        json: json!({"alert": state.condition.name(), "dim": state.dim}),
+        text: format!("alert {}", state.condition.label()),
+    }
+}
+
+fn white_light_event(id: &str, on: Option<bool>) -> Event {
+    Event {
+        json: json!({"cell": id, "on": on}),
+        text: format!("white-light {id} = {}", bool_text(on)),
+    }
+}
+
 async fn alert_led(global: &GlobalArgs, watch: bool) -> Result<()> {
     let topic = TOPIC_ALERT_CONDITION.to_string();
     if global.dry_run {
@@ -671,27 +708,15 @@ async fn alert_led(global: &GlobalArgs, watch: bool) -> Result<()> {
 
     if watch {
         tokio::task::spawn_blocking(move || -> Result<()> {
-            watch_messages(&options, &[topic], None, |topic, payload| {
-                let state = parse_alert(payload);
-                output::print_decoded(
-                    topic,
-                    &format!("alert {}", state.condition.label()),
-                    json,
-                    quiet,
-                )
+            watch_messages(&options, &[topic], None, |_, payload| {
+                alert_event(payload).print(None, json, quiet)
             })
         })
         .await??;
     } else {
         let messages = collect_messages(&options, &[topic], wait_deadline(global.wait), Some(1))?;
-        if let Some((topic, payload)) = messages.first() {
-            let state = parse_alert(payload);
-            output::print_decoded(
-                topic,
-                &format!("alert {}", state.condition.label()),
-                json,
-                quiet,
-            )?;
+        if let Some((_, payload)) = messages.first() {
+            alert_event(payload).print(None, json, quiet)?;
         } else {
             return Err(eyre!("no alert condition received within the timeout"));
         }
@@ -714,8 +739,7 @@ async fn white_light_status(global: &GlobalArgs, watch: bool) -> Result<()> {
                 let id = topic
                     .strip_prefix(TOPIC_WHITE_LIGHT_STATUS_PREFIX)
                     .unwrap_or(topic);
-                let state = if parse_bool(payload) { "on" } else { "off" };
-                output::print_decoded(topic, &format!("white-light {id} = {state}"), json, quiet)
+                white_light_event(id, Some(parse_bool(payload))).print(None, json, quiet)
             })
         })
         .await??;
@@ -726,28 +750,21 @@ async fn white_light_status(global: &GlobalArgs, watch: bool) -> Result<()> {
             "no white-light status received within {} s",
             global.wait
         );
-        let mut states: HashMap<String, String> = HashMap::new();
+        let mut states: HashMap<String, bool> = HashMap::new();
         for (topic, payload) in messages {
             let id = topic
                 .strip_prefix(TOPIC_WHITE_LIGHT_STATUS_PREFIX)
                 .unwrap_or(topic.as_str())
                 .to_string();
-            let state = if parse_bool(&payload) { "on" } else { "off" };
-            states.insert(id, state.to_string());
+            states.insert(id, parse_bool(&payload));
         }
         for cell in white_light::CELLS {
-            let state = states.remove(cell.id).unwrap_or_else(|| "?".to_string());
-            output::print_decoded(
-                cell.id,
-                &format!("white-light {} = {state}", cell.id),
-                json,
-                quiet,
-            )?;
+            white_light_event(cell.id, states.remove(cell.id)).print(None, json, quiet)?;
         }
         let mut extras: Vec<_> = states.into_iter().collect();
         extras.sort_by(|left, right| left.0.cmp(&right.0));
-        for (id, state) in extras {
-            output::print_decoded(&id, &format!("white-light {id} = {state}"), json, quiet)?;
+        for (id, on) in extras {
+            white_light_event(&id, Some(on)).print(None, json, quiet)?;
         }
     }
     Ok(())
@@ -766,7 +783,7 @@ async fn smoothie_status(global: &GlobalArgs, watch: bool) -> Result<()> {
         tokio::task::spawn_blocking(move || -> Result<()> {
             let mut status = SmoothieStatus::default();
             watch_messages(&options, &[topic], None, |topic, payload| {
-                print_smoothie_message(&mut status, topic, payload, json, quiet)
+                smoothie_event(&mut status, topic, payload).print(None, json, quiet)
             })
         })
         .await??;
@@ -784,37 +801,89 @@ async fn smoothie_status(global: &GlobalArgs, watch: bool) -> Result<()> {
         // The rate is the change between spaced samples. A one-shot read sees
         // one retained counter value, which says nothing about the rate.
         status.flow_rate = None;
-        print_smoothie_summary(&status, json, quiet)?;
+        smoothie_summary(&status).print(None, json, quiet)?;
     }
     Ok(())
 }
 
-fn print_smoothie_message(
-    status: &mut SmoothieStatus,
-    topic: &str,
-    payload: &str,
-    json: bool,
-    quiet: bool,
-) -> Result<()> {
+/// The relay's command line name, as accepted by `smoothiesaur relay`.
+fn relay_name(relay: SmoothieRelay) -> String {
+    relay
+        .to_possible_value()
+        .map(|value| value.get_name().to_string())
+        .unwrap_or_default()
+}
+
+fn flow_text(status: &SmoothieStatus) -> String {
+    format!(
+        "smoothie flow raw={} rate={}",
+        opt_i64(status.flow_raw),
+        opt_f64(status.flow_rate)
+    )
+}
+
+fn flow_json(status: &SmoothieStatus) -> serde_json::Value {
+    json!({"raw": status.flow_raw, "rate": status.flow_rate})
+}
+
+fn laser_text(status: &SmoothieStatus) -> String {
+    format!(
+        "smoothie laser 8bit={} 16bit={} voltage={}",
+        opt_percent(status.laser.control_8),
+        opt_percent(status.laser.control_16),
+        opt_volts(status.laser.volts)
+    )
+}
+
+fn laser_json(status: &SmoothieStatus) -> serde_json::Value {
+    json!({
+        "control_8bit_percent": status.laser.control_8,
+        "control_16bit_percent": status.laser.control_16,
+        "volts": status.laser.volts,
+    })
+}
+
+/// Safety switches by label; all `null` until the first reading.
+fn safety_json(status: &SmoothieStatus) -> serde_json::Value {
+    let known = status.safety.is_some();
+    status
+        .safety_bits()
+        .into_iter()
+        .map(|(_, label, on)| (label.to_string(), json!(known.then_some(on))))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+fn safety_text(status: &SmoothieStatus) -> String {
+    let known = status.safety.is_some();
+    status
+        .safety_bits()
+        .into_iter()
+        .map(|(_, label, on)| {
+            format!(
+                "smoothie safety {label} = {}",
+                bool_text(known.then_some(on))
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Apply one `smoothie/#` message and describe what it changed.
+fn smoothie_event(status: &mut SmoothieStatus, topic: &str, payload: &str) -> Event {
     status.apply(topic, payload, Instant::now());
 
     if let Some(name) = topic.strip_prefix(RELAY_TOPIC_PREFIX) {
         let relay = SmoothieRelay::from_topic_name(name);
-        let label = match relay {
-            Some(relay) => relay.label(),
-            None => name,
-        };
         // A relay this build does not know still has a readable payload.
-        let state = match relay {
-            Some(relay) => status.relay(relay),
-            None => Some(parse_bool(payload)),
+        let (name, label, on) = match relay {
+            Some(relay) => (relay_name(relay), relay.label(), status.relay(relay)),
+            None => (name.to_string(), name, Some(parse_bool(payload))),
         };
-        return output::print_decoded(
-            topic,
-            &format!("smoothie relay {label} = {}", bool_text(state)),
-            json,
-            quiet,
-        );
+        return Event {
+            text: format!("smoothie relay {label} = {}", bool_text(on)),
+            json: json!({"relay": name, "on": on}),
+        };
     }
 
     if let Some(index) = TEMP_TOPICS
@@ -822,115 +891,69 @@ fn print_smoothie_message(
         .position(|(temp_topic, _)| *temp_topic == topic)
     {
         let label = TEMP_TOPICS[index].1;
-        return output::print_decoded(
-            topic,
-            &format!("smoothie {label} = {}", temp_text(status.temps[index])),
-            json,
-            quiet,
-        );
+        return Event {
+            text: format!("smoothie {label} = {}", temp_text(status.temps[index])),
+            json: json!({"temperature": topic, "celsius": status.temps[index]}),
+        };
     }
 
     if topic == FLOW_TOPIC {
-        output::print_decoded(
-            topic,
-            &format!(
-                "smoothie flow raw={} rate={}",
-                opt_i64(status.flow_raw),
-                opt_f64(status.flow_rate)
-            ),
-            json,
-            quiet,
-        )
-    } else if topic == SAFETY_TOPIC {
-        let safety = status.safety;
-        for (_, label, on) in status.safety_bits() {
-            let state = if safety.is_some() {
-                bool_text(Some(on))
-            } else {
-                "?"
-            };
-            output::print_decoded(
-                topic,
-                &format!("smoothie safety {label} = {state}"),
-                json,
-                quiet,
-            )?;
+        Event {
+            text: flow_text(status),
+            json: json!({"flow": flow_json(status)}),
         }
-        Ok(())
+    } else if topic == SAFETY_TOPIC {
+        Event {
+            text: safety_text(status),
+            json: json!({"safety": safety_json(status)}),
+        }
     } else if topic == LASER_TOPIC {
-        output::print_decoded(
-            topic,
-            &format!(
-                "smoothie laser 8bit={} 16bit={} voltage={}",
-                opt_percent(status.laser.control_8),
-                opt_percent(status.laser.control_16),
-                opt_volts(status.laser.volts)
-            ),
-            json,
-            quiet,
-        )
+        Event {
+            text: laser_text(status),
+            json: json!({"laser": laser_json(status)}),
+        }
     } else {
-        output::print_decoded(topic, &format!("smoothie {topic} = {payload}"), json, quiet)
+        Event {
+            text: format!("smoothie {topic} = {payload}"),
+            json: json!({"topic": topic, "payload": payload}),
+        }
     }
 }
 
-fn print_smoothie_summary(status: &SmoothieStatus, json: bool, quiet: bool) -> Result<()> {
+/// Everything known after a one-shot read, as one object.
+fn smoothie_summary(status: &SmoothieStatus) -> Event {
+    let mut lines = Vec::new();
+    let mut relays = serde_json::Map::new();
     for relay in SmoothieRelay::ALL {
-        output::print_decoded(
-            "smoothie/relay",
-            &format!(
-                "smoothie relay {} = {}",
-                relay.label(),
-                bool_text(status.relay(relay))
-            ),
-            json,
-            quiet,
-        )?;
+        let on = status.relay(relay);
+        lines.push(format!(
+            "smoothie relay {} = {}",
+            relay.label(),
+            bool_text(on)
+        ));
+        relays.insert(relay_name(relay), json!(on));
     }
-    for (index, (_, label)) in TEMP_TOPICS.iter().enumerate() {
-        output::print_decoded(
-            "smoothie/temp",
-            &format!("smoothie {label} = {}", temp_text(status.temps[index])),
-            json,
-            quiet,
-        )?;
+    let mut temperatures = serde_json::Map::new();
+    for (index, (topic, label)) in TEMP_TOPICS.iter().enumerate() {
+        lines.push(format!(
+            "smoothie {label} = {}",
+            temp_text(status.temps[index])
+        ));
+        temperatures.insert(topic.to_string(), json!(status.temps[index]));
     }
-    output::print_decoded(
-        "smoothie/flow",
-        &format!(
-            "smoothie flow raw={} rate={}",
-            opt_i64(status.flow_raw),
-            opt_f64(status.flow_rate)
-        ),
-        json,
-        quiet,
-    )?;
-    let safety = status.safety;
-    for (_, label, on) in status.safety_bits() {
-        let state = if safety.is_some() {
-            bool_text(Some(on))
-        } else {
-            "?"
-        };
-        output::print_decoded(
-            "smoothie/safety",
-            &format!("smoothie safety {label} = {state}"),
-            json,
-            quiet,
-        )?;
+    lines.push(flow_text(status));
+    lines.push(safety_text(status));
+    lines.push(laser_text(status));
+    Event {
+        text: lines.join("\n"),
+        json: json!({
+            "relays": relays,
+            "temperatures_celsius": temperatures,
+            "flow": flow_json(status),
+            "safety": safety_json(status),
+            "laser": laser_json(status),
+        }),
     }
-    output::print_decoded(
-        "smoothie/laser",
-        &format!(
-            "smoothie laser 8bit={} 16bit={} voltage={}",
-            opt_percent(status.laser.control_8),
-            opt_percent(status.laser.control_16),
-            opt_volts(status.laser.volts)
-        ),
-        json,
-        quiet,
-    )?;
-    Ok(())
 }
 
 async fn monitor(global: &GlobalArgs, args: MonitorArgs) -> Result<()> {
@@ -970,18 +993,19 @@ async fn monitor(global: &GlobalArgs, args: MonitorArgs) -> Result<()> {
         let mut smoothie = SmoothieStatus::default();
         watch_messages(&options, &topics, deadline, |topic, payload| {
             if topic.starts_with(TOPIC_SMOOTHIE_PREFIX) {
-                print_smoothie_message(&mut smoothie, topic, payload, json, quiet)
-            } else if let Some(id) = topic.strip_prefix(TOPIC_WHITE_LIGHT_STATUS_PREFIX) {
-                let state = if parse_bool(payload) { "on" } else { "off" };
-                output::print_decoded(topic, &format!("white-light {id} = {state}"), json, quiet)
-            } else if topic == TOPIC_ALERT_CONDITION {
-                let state = parse_alert(payload);
-                output::print_decoded(
-                    topic,
-                    &format!("alert {}", state.condition.label()),
+                smoothie_event(&mut smoothie, topic, payload).print(
+                    Some("smoothiesaur"),
                     json,
                     quiet,
                 )
+            } else if let Some(id) = topic.strip_prefix(TOPIC_WHITE_LIGHT_STATUS_PREFIX) {
+                white_light_event(id, Some(parse_bool(payload))).print(
+                    Some("white-light"),
+                    json,
+                    quiet,
+                )
+            } else if topic == TOPIC_ALERT_CONDITION {
+                alert_event(payload).print(Some("alert"), json, quiet)
             } else {
                 output::print_message(topic, payload, json, quiet)
             }
@@ -1003,37 +1027,22 @@ fn status(global: &GlobalArgs) -> Result<()> {
         wait_deadline(global.wait),
         Some(1),
     )?;
-
-    output::print_decoded(
-        "status",
-        &format!("broker: {}", global.broker),
-        global.json,
-        global.quiet,
-    )?;
-    output::print_decoded(
-        "status",
-        &format!("client-id: {}", options.client_id),
-        global.json,
-        global.quiet,
-    )?;
-    output::print_decoded("status", "connection: ok", global.json, global.quiet)?;
-    if let Some((topic, payload)) = messages.first() {
-        let state = parse_alert(payload);
-        output::print_decoded(
-            topic,
-            &format!("alert: {}", state.condition.label()),
-            global.json,
-            global.quiet,
-        )?;
-    } else {
-        output::print_decoded(
-            "status",
-            "alert: (none received)",
-            global.json,
-            global.quiet,
-        )?;
+    let alert = messages.first().map(|(_, payload)| parse_alert(payload));
+    Event {
+        json: json!({
+            "broker": global.broker,
+            "client_id": options.client_id,
+            "connected": true,
+            "alert": alert.map(|state| state.condition.name()),
+        }),
+        text: format!(
+            "broker: {}\nclient-id: {}\nconnection: ok\nalert: {}",
+            global.broker,
+            options.client_id,
+            alert.map_or("(none received)", |state| state.condition.label())
+        ),
     }
-    Ok(())
+    .print(None, global.json, global.quiet)
 }
 
 async fn publish(global: &GlobalArgs, args: PublishArgs) -> Result<()> {

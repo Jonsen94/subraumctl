@@ -42,6 +42,42 @@ fn retained_messages_sent_with_the_suback_are_not_lost() {
 }
 
 #[test]
+fn json_status_output_has_typed_fields() {
+    let broker = Broker::start(Config {
+        retained: vec![
+            ("heimdallr/alert/condition".into(), "green dim".into()),
+            ("light/esp/status/LM3_TEST".into(), "1".into()),
+            ("smoothie/relays/pumpPrimary".into(), "1".into()),
+            ("smoothie/coolant/reservoir".into(), "293.15".into()),
+        ],
+        ..Config::default()
+    });
+    let output = cli(&broker, &["--json", "--wait", "1", "status"]);
+    let status: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(status["broker"], broker.url.as_str());
+    assert_eq!(status["connected"], true);
+    assert_eq!(status["alert"], "green");
+    assert!(status["client_id"].is_string());
+
+    let output = cli(&broker, &["--json", "--wait", "1", "white-light", "status"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout
+            .lines()
+            .any(|line| line == r#"{"cell":"LM3_TEST","on":true}"#),
+        "{stdout}"
+    );
+    assert!(stdout.contains(r#""on":null"#), "{stdout}");
+
+    let output = cli(&broker, &["--json", "--wait", "1", "smoothie", "status"]);
+    let smoothie: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(smoothie["relays"]["pump-primary"], true);
+    assert!(smoothie["relays"]["sterilizer"].is_null());
+    let reservoir = &smoothie["temperatures_celsius"]["smoothie/coolant/reservoir"];
+    assert!((reservoir.as_f64().unwrap() - 20.0).abs() < 1e-6);
+}
+
+#[test]
 fn refused_subscriptions_and_websocket_brokers_fail_clearly() {
     let broker = Broker::start(Config {
         refuse_subscribe: true,

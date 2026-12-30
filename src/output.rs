@@ -211,21 +211,6 @@ pub fn print_message(topic: &str, payload: &str, json: bool, quiet: bool) -> Res
     Ok(())
 }
 
-pub fn print_decoded(topic: &str, text: &str, json: bool, quiet: bool) -> Result<()> {
-    if json {
-        println!(
-            "{}",
-            serde_json::to_string(&json!({
-                "topic": topic,
-                "decoded": text,
-            }))?
-        );
-    } else if !quiet {
-        println!("{text}");
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
