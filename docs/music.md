@@ -104,8 +104,12 @@ by subraumctl.
 destination. Use `audiomaster`, `127.0.0.1` when the TUI runs on the MPD host,
 or the MPD host's LAN IP/hostname from another machine.
 
-Each operation opens one TCP connection, reads the `OK MPD` greeting, sends
-`password "..."` when configured, then executes one or more commands. Replies
+A connection starts with the `OK MPD` greeting and `password "..."` when
+configured; each operation then executes one or more commands. One-shot CLI
+commands open a connection of their own. The TUI, the MCP server and
+`music status --watch` keep theirs open; when MPD has closed it in the
+meantime (it drops idle clients after its `connection_timeout`), the next
+operation connects again first. A command is never sent twice. Replies
 end with `OK`; `ACK` errors fail the operation. Commands and arguments are
 single-line; station URIs and passwords are quoted for MPD. The password is
 never printed or included in errors.

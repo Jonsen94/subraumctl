@@ -200,6 +200,10 @@ impl User {
     }
 }
 
+/// Holds one HTTP client: all requests of its owner (the pages of a user
+/// list, the polls of the TUI worker, the calls of the MCP server) share a
+/// kept-alive connection and its TLS session. Bookings are still never
+/// retried, and each one directly follows a read on the same connection.
 pub struct Client {
     http: reqwest::Client,
     base: reqwest::Url,
@@ -573,14 +577,19 @@ fn page_number(value: &Value, field: &str) -> Result<Option<usize>> {
     }
 }
 
+/// The MCP dry-run answer; needs neither a configured user nor a client.
+pub fn mcp_preview(request: &Request) -> Result<Value> {
+    let mut preview = request.preview()?;
+    if request.value()?.is_some() {
+        preview["comment"] = json!(MCP_COMMENT);
+    }
+    Ok(preview)
+}
+
 /// MCP's boundary fixes the identity and audit comment independently of tool arguments.
 pub async fn execute_mcp(options: Options, request: &Request, dry_run: bool) -> Result<Value> {
     if dry_run {
-        let mut preview = request.preview()?;
-        if request.value()?.is_some() {
-            preview["comment"] = json!(MCP_COMMENT);
-        }
-        return Ok(preview);
+        return mcp_preview(request);
     }
     Client::new(options)?.execute(request, MCP_COMMENT).await
 }

@@ -133,12 +133,17 @@ pub(super) struct DeviceBackend {
     smoothie_url: String,
     // EDI clients connect on first use and keep their connection.
     heizung: crate::edi::Client,
-    influx: crate::influx::Options,
+    // One HTTP client per service for the lifetime of the server.
+    influx: crate::influx::Client,
     pizzamat: crate::pizzamat::Options,
     pizzamat_edi: crate::edi::Client,
-    music: crate::music::Options,
+    // Keeps its MPD connection between calls; the gate already serializes them.
+    music: Mutex<crate::music::Client>,
     #[cfg(feature = "strichliste")]
     strichliste: crate::strichliste::Options,
+    // Built on first use, as it needs a configured user.
+    #[cfg(feature = "strichliste")]
+    strichliste_client: std::sync::OnceLock<crate::strichliste::Client>,
     #[cfg(feature = "strichliste")]
     strichliste_mcp_writes: bool,
     http: reqwest::Client,
@@ -166,12 +171,16 @@ impl DeviceBackend {
             heizung: crate::heizung::transport::client(&crate::heizung::Options::from_global(
                 global,
             )),
-            influx: crate::influx::Options::from_global(global),
+            influx: crate::influx::Client::new(crate::influx::Options::from_global(global))?,
             pizzamat_edi: crate::pizzamat::transport::client(&pizzamat),
             pizzamat,
-            music: crate::music::Options::from_global(global),
+            music: Mutex::new(crate::music::Client::new(
+                crate::music::Options::from_global(global),
+            )),
             #[cfg(feature = "strichliste")]
             strichliste: crate::strichliste::Options::from_global(global),
+            #[cfg(feature = "strichliste")]
+            strichliste_client: std::sync::OnceLock::new(),
             #[cfg(feature = "strichliste")]
             strichliste_mcp_writes: global.strichliste_mcp_writes,
             http: reqwest::Client::builder()
@@ -210,7 +219,19 @@ impl Backend for DeviceBackend {
         };
         ensure!(!context.ct.is_cancelled(), "request cancelled");
         // Finish the bounded transaction once started; never replay a payment.
-        crate::strichliste::execute_mcp(self.strichliste.clone(), &request, self.dry_run).await
+        if self.dry_run {
+            return crate::strichliste::mcp_preview(&request);
+        }
+        let client = match self.strichliste_client.get() {
+            Some(client) => client,
+            None => {
+                let client = crate::strichliste::Client::new(self.strichliste.clone())?;
+                self.strichliste_client.get_or_init(|| client)
+            }
+        };
+        client
+            .execute(&request, crate::strichliste::MCP_COMMENT)
+            .await
     }
 
     async fn history(
@@ -329,7 +350,11 @@ impl Backend for DeviceBackend {
         ensure!(!context.ct.is_cancelled(), "request cancelled");
         // MPD operations are bounded commands; finish the exchange before the
         // caller can observe cancellation, never replay a mutation.
-        let mut reply = crate::music::execute(&self.music, &request, self.dry_run)
+        let mut reply = self
+            .music
+            .lock()
+            .await
+            .execute(&request, self.dry_run)
             .await
             .map(|outcome| outcome.json())
             .map_err(music_error)?;

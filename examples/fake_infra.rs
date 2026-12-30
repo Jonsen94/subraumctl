@@ -65,6 +65,7 @@ fn serve(address: &str, handler: fn(TcpStream) -> std::io::Result<()>) {
 }
 
 fn mpd(mut stream: TcpStream) -> std::io::Result<()> {
+    println!("MPD   (new connection)");
     stream.write_all(b"OK MPD 0.23.5\n")?;
     let reader = BufReader::new(stream.try_clone()?);
     for line in reader.lines() {
@@ -81,42 +82,49 @@ fn mpd(mut stream: TcpStream) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Serves requests on the connection until the client closes it, as the real
+/// services do; each new connection is logged.
 fn http(mut stream: TcpStream) -> std::io::Result<()> {
+    println!("HTTP  (new connection)");
     let mut reader = BufReader::new(stream.try_clone()?);
-    let mut request_line = String::new();
-    reader.read_line(&mut request_line)?;
-    let mut length = 0;
     loop {
-        let mut header = String::new();
-        reader.read_line(&mut header)?;
-        if header.trim().is_empty() {
-            break;
+        let mut request_line = String::new();
+        if reader.read_line(&mut request_line)? == 0 {
+            return Ok(());
         }
-        if let Some(value) = header.to_lowercase().strip_prefix("content-length:") {
-            length = value.trim().parse().unwrap_or(0);
+        let mut length = 0;
+        loop {
+            let mut header = String::new();
+            reader.read_line(&mut header)?;
+            if header.trim().is_empty() {
+                break;
+            }
+            if let Some(value) = header.to_lowercase().strip_prefix("content-length:") {
+                length = value.trim().parse().unwrap_or(0);
+            }
         }
+        let mut body = vec![0; length];
+        reader.read_exact(&mut body)?;
+        let mut parts = request_line.split_whitespace();
+        let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+        let (path, query) = target.split_once('?').unwrap_or((target, ""));
+        println!(
+            "HTTP  {method} {path} {}",
+            String::from_utf8_lossy(&body).trim()
+        );
+        let reply = match (method, path) {
+            (_, "/query") => influx(&parameter(query, "q")),
+            ("POST", "/command") => json!({}),
+            (_, path) if path.starts_with("/strich-api/") => strichliste(method, path, query),
+            _ => json!({"error": "not found"}),
+        }
+        .to_string();
+        write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{reply}",
+            reply.len()
+        )?;
     }
-    let mut body = vec![0; length];
-    reader.read_exact(&mut body)?;
-    let mut parts = request_line.split_whitespace();
-    let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""));
-    let (path, query) = target.split_once('?').unwrap_or((target, ""));
-    println!(
-        "HTTP  {method} {path} {}",
-        String::from_utf8_lossy(&body).trim()
-    );
-    let reply = match (method, path) {
-        (_, "/query") => influx(&parameter(query, "q")),
-        ("POST", "/command") => json!({}),
-        (_, path) if path.starts_with("/strich-api/") => strichliste(method, path, query),
-        _ => json!({"error": "not found"}),
-    }
-    .to_string();
-    write!(
-        stream,
-        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
-        reply.len()
-    )
 }
 
 /// One percent-decoded query parameter.

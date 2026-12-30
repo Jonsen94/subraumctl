@@ -18,11 +18,17 @@ use crate::strichliste::{
 
 pub const ACTIONS: [&str; 4] = ["Pay", "Add credit", "Send to another user", "Transactions"];
 pub const REFRESH_INTERVAL: Duration = Duration::from_secs(10);
+/// The purchase rank pages through every user, so background polls read it
+/// only this often. A manual refresh or an own booking reads it at once.
+pub const RANK_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Clone, Debug)]
 pub enum Command {
     Refresh,
     RefreshAt(usize),
+    /// Background refresh at a transaction offset: balance and transactions,
+    /// and the rank only once it is due (see [`RANK_INTERVAL`]).
+    Poll(usize),
     Transactions(usize),
     LoadRecipients,
     Book {
@@ -52,7 +58,11 @@ impl Command {
             Self::Send { amount, .. } | Self::SendPreview { amount, .. } => {
                 validate_amount(*amount)?;
             }
-            Self::LoadRecipients | Self::Refresh | Self::RefreshAt(_) | Self::Transactions(_) => {}
+            Self::LoadRecipients
+            | Self::Refresh
+            | Self::RefreshAt(_)
+            | Self::Poll(_)
+            | Self::Transactions(_) => {}
         }
         Ok(())
     }
@@ -62,6 +72,7 @@ impl Command {
             Self::Refresh | Self::RefreshAt(_) => {
                 vec!["Read your balance, purchase rank and recent transactions".into()]
             }
+            Self::Poll(_) => vec!["Read your balance and recent transactions".into()],
             Self::Transactions(offset) => vec![format!(
                 "Read {TRANSACTION_PAGE_SIZE} transactions at offset {offset}"
             )],
@@ -109,13 +120,14 @@ impl Command {
     }
 
     fn is_refresh(&self) -> bool {
-        matches!(self, Self::Refresh | Self::RefreshAt(_))
+        matches!(self, Self::Refresh | Self::RefreshAt(_) | Self::Poll(_))
     }
 }
 
 pub enum Response {
     Account {
         balance: Result<f64, String>,
+        /// From this refresh, or the last known rank where a poll skipped it.
         rank: Result<(u64, f64), String>,
         transactions: Result<TransactionPage, String>,
     },
@@ -253,78 +265,129 @@ pub struct State {
     pub form: Option<Form>,
 }
 
-async fn execute(options: Options, command: &Command, dry_run: bool) -> Result<Response> {
-    command.validate()?;
-    if dry_run {
-        return Ok(Response::DryRun);
+/// What the worker keeps between commands: one HTTP client, so that every
+/// request reuses its connection, and the last purchase rank.
+struct Worker {
+    options: Options,
+    dry_run: bool,
+    client: Option<Client>,
+    /// Last rank read and when; cleared when it has to be read again.
+    rank: Option<((u64, f64), Instant)>,
+    rank_interval: Duration,
+}
+
+impl Worker {
+    fn new(options: Options, dry_run: bool) -> Self {
+        Self {
+            options,
+            dry_run,
+            client: None,
+            rank: None,
+            rank_interval: RANK_INTERVAL,
+        }
     }
-    let client = Client::new(options)?;
-    match command {
-        Command::Refresh | Command::RefreshAt(_) => {
-            let offset = match command {
-                Command::RefreshAt(offset) => *offset,
-                _ => 0,
-            };
-            let (balance, transactions) = match client.account_snapshot_at(offset).await {
-                Ok(account) => (
-                    account.balance.map_err(|error| error.to_string()),
-                    account.transactions.map_err(|error| error.to_string()),
-                ),
-                Err(error) => (Err(error.to_string()), Err(error.to_string())),
-            };
-            let rank = client
-                .execute(&Request::Rank, "")
-                .await
-                .and_then(|value| {
-                    Ok((
-                        value["rank"]
-                            .as_u64()
-                            .ok_or_else(|| eyre!("missing rank"))?,
-                        value["weighted_count_of_purchases"]
-                            .as_f64()
-                            .ok_or_else(|| eyre!("missing purchase score"))?,
-                    ))
+
+    async fn execute(&mut self, command: &Command) -> Result<Response> {
+        command.validate()?;
+        if self.dry_run {
+            return Ok(Response::DryRun);
+        }
+        let client = match &self.client {
+            Some(client) => client,
+            // Fails while no user is configured; nothing is kept then.
+            None => self.client.insert(Client::new(self.options.clone())?),
+        };
+        match command {
+            Command::Refresh | Command::RefreshAt(_) | Command::Poll(_) => {
+                let offset = match command {
+                    Command::RefreshAt(offset) | Command::Poll(offset) => *offset,
+                    _ => 0,
+                };
+                let (balance, transactions) = match client.account_snapshot_at(offset).await {
+                    Ok(account) => (
+                        account.balance.map_err(|error| error.to_string()),
+                        account.transactions.map_err(|error| error.to_string()),
+                    ),
+                    Err(error) => (Err(error.to_string()), Err(error.to_string())),
+                };
+                let known = self
+                    .rank
+                    .filter(|(_, at)| {
+                        matches!(command, Command::Poll(_)) && at.elapsed() < self.rank_interval
+                    })
+                    .map(|(rank, _)| rank);
+                let rank = match known {
+                    Some(rank) => Ok(rank),
+                    None => {
+                        let rank = read_rank(client).await;
+                        // A failed read is tried again with the next refresh.
+                        self.rank = rank.as_ref().ok().map(|rank| (*rank, Instant::now()));
+                        rank.map_err(|error| error.to_string())
+                    }
+                };
+                Ok(Response::Account {
+                    balance,
+                    rank,
+                    transactions,
                 })
-                .map_err(|error| error.to_string());
-            Ok(Response::Account {
-                balance,
-                rank,
-                transactions,
-            })
+            }
+            Command::Transactions(offset) => Ok(Response::Transactions(
+                client.transactions(TRANSACTION_PAGE_SIZE, *offset).await?,
+            )),
+            Command::LoadRecipients => {
+                let current = client.current_user().await?;
+                let mut users: Vec<_> = client
+                    .users()
+                    .await?
+                    .into_iter()
+                    .filter(|user| user.id != current.id)
+                    .collect();
+                users.sort_by(|a, b| {
+                    a.name
+                        .to_lowercase()
+                        .cmp(&b.name.to_lowercase())
+                        .then(a.id.cmp(&b.id))
+                });
+                Ok(Response::Recipients(users))
+            }
+            Command::Book { request, comment } => {
+                // Whatever the outcome, the booking may have moved the rank.
+                self.rank = None;
+                client.execute(request, comment).await?;
+                Ok(Response::Submitted)
+            }
+            Command::Send {
+                recipient,
+                amount,
+                comment,
+            } => {
+                self.rank = None;
+                client.transfer(recipient, *amount, comment).await?;
+                Ok(Response::Submitted)
+            }
+            Command::SendPreview { .. } => {
+                Err(eyre!("transfer preview is only available in dry-run"))
+            }
         }
-        Command::Transactions(offset) => Ok(Response::Transactions(
-            client.transactions(TRANSACTION_PAGE_SIZE, *offset).await?,
-        )),
-        Command::LoadRecipients => {
-            let current = client.current_user().await?;
-            let mut users: Vec<_> = client
-                .users()
-                .await?
-                .into_iter()
-                .filter(|user| user.id != current.id)
-                .collect();
-            users.sort_by(|a, b| {
-                a.name
-                    .to_lowercase()
-                    .cmp(&b.name.to_lowercase())
-                    .then(a.id.cmp(&b.id))
-            });
-            Ok(Response::Recipients(users))
-        }
-        Command::Book { request, comment } => {
-            client.execute(request, comment).await?;
-            Ok(Response::Submitted)
-        }
-        Command::Send {
-            recipient,
-            amount,
-            comment,
-        } => {
-            client.transfer(recipient, *amount, comment).await?;
-            Ok(Response::Submitted)
-        }
-        Command::SendPreview { .. } => Err(eyre!("transfer preview is only available in dry-run")),
     }
+}
+
+/// One command on a worker of its own.
+#[cfg(test)]
+async fn execute(options: Options, command: &Command, dry_run: bool) -> Result<Response> {
+    Worker::new(options, dry_run).execute(command).await
+}
+
+async fn read_rank(client: &Client) -> Result<(u64, f64)> {
+    let value = client.execute(&Request::Rank, "").await?;
+    Ok((
+        value["rank"]
+            .as_u64()
+            .ok_or_else(|| eyre!("missing rank"))?,
+        value["weighted_count_of_purchases"]
+            .as_f64()
+            .ok_or_else(|| eyre!("missing purchase score"))?,
+    ))
 }
 
 pub fn spawn_worker(
@@ -334,10 +397,9 @@ pub fn spawn_worker(
     tx: UnboundedSender<Event>,
 ) {
     tokio::spawn(async move {
+        let mut worker = Worker::new(options, dry_run);
         while let Some(command) = rx.recv().await {
-            let result = execute(options.clone(), &command, dry_run)
-                .await
-                .map_err(|e| e.to_string());
+            let result = worker.execute(&command).await.map_err(|e| e.to_string());
             if tx.send(Event { command, result }).is_err() {
                 break;
             }
@@ -357,7 +419,7 @@ impl App {
                 .last_refresh
                 .is_none_or(|at| at.elapsed() >= REFRESH_INTERVAL)
         {
-            self.send_strichliste(Command::Refresh);
+            self.send_strichliste(Command::Poll(self.strichliste.transaction_offset));
         }
     }
 

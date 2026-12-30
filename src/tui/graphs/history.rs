@@ -1,7 +1,7 @@
 //! Convert timestamped sensor history into gap-preserving chart segments.
 
 use super::Domain;
-use crate::{history, influx::Options};
+use crate::{history, influx::Client};
 use eyre::Result;
 use std::cell::RefCell;
 
@@ -69,10 +69,8 @@ impl From<history::History> for History {
     }
 }
 
-pub async fn read(options: &Options, domain: Domain, minutes: u64) -> Result<History> {
-    history::read(options, domain, minutes)
-        .await
-        .map(Into::into)
+pub async fn read(client: &Client, domain: Domain, minutes: u64) -> Result<History> {
+    history::read(client, domain, minutes).await.map(Into::into)
 }
 
 #[cfg(test)]

@@ -153,7 +153,7 @@ async fn transaction_history_refreshes_preserves_selection_and_opens_full_detail
     app.options.connect = true;
     app.strichliste.last_refresh = Some(Instant::now() - Duration::from_secs(11));
     app.on_tick();
-    assert!(matches!(rx.try_recv().unwrap(), Command::Refresh));
+    assert!(matches!(rx.try_recv().unwrap(), Command::Poll(0)));
     assert!(mqtt.try_recv().is_err());
 }
 
@@ -658,12 +658,63 @@ async fn background_worker_reads_balance_rank_and_dry_run_never_connects() {
     assert!(replies.recv().await.is_none());
 }
 
+#[tokio::test]
+async fn polls_reuse_the_last_rank_until_it_is_due_or_a_booking_was_sent() {
+    let (url, http) = fixture::server(vec![
+        (200, fixture::user()),
+        (200, fixture::transactions()),
+        (200, fixture::users()),
+        (200, fixture::user()),
+        (200, fixture::transactions()),
+        (200, fixture::user()),
+        (200, json!({})),
+        (200, fixture::user()),
+        (200, fixture::transactions()),
+        (200, fixture::users()),
+    ]);
+    let mut worker = Worker::new(options(url), false);
+    let book = Command::Book {
+        request: Request::Pay(0.01),
+        comment: "TUI".into(),
+    };
+    for command in [Command::Refresh, Command::Poll(0), book, Command::Poll(0)] {
+        let response = worker.execute(&command).await.unwrap();
+        assert!(matches!(
+            response,
+            Response::Submitted
+                | Response::Account {
+                    rank: Ok((2, 10.5)),
+                    ..
+                }
+        ));
+    }
+    // The user list was paged for the manual refresh and after the booking only.
+    let lists: Vec<_> = http
+        .join()
+        .unwrap()
+        .iter()
+        .map(|request| request.starts_with("GET /strich-api/user HTTP"))
+        .collect();
+    assert_eq!(
+        lists,
+        [
+            false, false, true, false, false, false, false, false, false, true
+        ]
+    );
+    // Once the rank is due, a poll reads it again (here: from a stopped server).
+    worker.rank_interval = Duration::ZERO;
+    assert!(matches!(
+        worker.execute(&Command::Poll(0)).await,
+        Ok(Response::Account { rank: Err(_), .. })
+    ));
+}
+
 #[test]
 fn auto_refresh_runs_every_ten_seconds_only_when_the_tab_is_idle_and_visible() {
     let (mut app, mut rx, mut mqtt) = app();
     app.options.connect = true;
     app.on_tick();
-    assert!(matches!(rx.try_recv().unwrap(), Command::Refresh));
+    assert!(matches!(rx.try_recv().unwrap(), Command::Poll(0)));
     app.on_tick();
     press(&mut app, KeyCode::Char('r'));
     assert!(rx.try_recv().is_err()); // An in-flight read is never queued twice.
@@ -694,7 +745,7 @@ fn auto_refresh_runs_every_ten_seconds_only_when_the_tab_is_idle_and_visible() {
     assert!(rx.try_recv().is_err());
     press(&mut app, KeyCode::Esc);
     app.on_tick();
-    assert!(matches!(rx.try_recv().unwrap(), Command::Refresh));
+    assert!(matches!(rx.try_recv().unwrap(), Command::Poll(0)));
     app.handle_strichliste_event(Event {
         command: Command::Refresh,
         result: Err("offline".into()),

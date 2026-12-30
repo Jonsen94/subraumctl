@@ -101,7 +101,12 @@ fn malformed_partial_and_unexpected_results_fail() {
 async fn http_query_encodes_unicode_database_and_fields_for_both_modes() {
     for mode in [Mode::Average, Mode::Latest] {
         let (options, server) = server(200, fixture().to_string(), Duration::ZERO);
-        let snapshot = power::read(&options, mode).await.unwrap();
+        let snapshot = power::read(
+            &subraumctl::influx::Client::new(options.clone()).unwrap(),
+            mode,
+        )
+        .await
+        .unwrap();
         assert_eq!(snapshot.total_watts, Some(3501.25));
         let request = server.join().unwrap();
         assert!(request.starts_with("GET /query?"));
@@ -138,21 +143,27 @@ async fn reader_handles_http_json_query_errors_and_timeout() {
         (200, "{\"results\":[{\"error\":\"PRIVATE\"}]}"),
     ] {
         let (options, server) = server(status, body.into(), Duration::ZERO);
-        let error = power::read(&options, Mode::Average)
-            .await
-            .unwrap_err()
-            .to_string();
+        let error = power::read(
+            &subraumctl::influx::Client::new(options.clone()).unwrap(),
+            Mode::Average,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
         assert!(!error.contains("PRIVATE"));
         server.join().unwrap();
     }
     let (mut options, server) = server(200, fixture().to_string(), Duration::from_millis(150));
     options.timeout = Duration::from_millis(30);
     assert!(
-        power::read(&options, Mode::Average)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("timed out")
+        power::read(
+            &subraumctl::influx::Client::new(options.clone()).unwrap(),
+            Mode::Average
+        )
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("timed out")
     );
     server.join().unwrap();
 }

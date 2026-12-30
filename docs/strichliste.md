@@ -94,7 +94,9 @@ cargo build
 Choose **Strichliste** in the sidebar or start directly with `--view strichliste`.
 The tab shows your balance in euros and your rank by weighted purchase count.
 It refreshes automatically every 10 seconds while the tab is visible and idle;
-`--no-connect` disables automatic reads. **r** refreshes immediately, independently
+`--no-connect` disables automatic reads. The rank needs the complete user list,
+so automatic refreshes read it only every 5 minutes and show the last known
+rank in between. **r** refreshes everything immediately, independently
 of MQTT, when the content panel is focused. Editing forms, pending confirmations,
 and in-flight requests defer automatic refreshes.
 

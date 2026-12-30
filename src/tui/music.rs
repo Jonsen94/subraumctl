@@ -41,8 +41,11 @@ pub fn spawn_worker(
     tx: UnboundedSender<Event>,
 ) {
     tokio::spawn(async move {
+        // Polls and commands share one MPD connection.
+        let mut client = music::Client::new(options);
         while let Some(request) = rx.recv().await {
-            let result = music::execute(&options, &request, dry_run)
+            let result = client
+                .execute(&request, dry_run)
                 .await
                 .map_err(|error| error.to_string());
             if tx.send(Event { request, result }).is_err() {

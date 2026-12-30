@@ -157,11 +157,13 @@ async fn climate(global: &GlobalArgs, command: crate::cli::ClimateCommand) -> Re
         let query = crate::climate::query(mode, crate::influx::now_ms()?);
         return influx_dry_run(global, &options, crate::climate::DATABASE, &query);
     }
+    // One client for the whole invocation: --watch reuses its connection.
+    let client = crate::influx::Client::new(options)?;
     let shutdown = tokio::signal::ctrl_c();
     tokio::pin!(shutdown);
     loop {
         let snapshot = tokio::select! {
-            result = crate::climate::read(&options, mode) => result?,
+            result = crate::climate::read(&client, mode) => result?,
             result = &mut shutdown => { result?; return Ok(()); }
         };
         if global.json {
@@ -226,11 +228,13 @@ async fn power(global: &GlobalArgs, command: crate::cli::PowerCommand) -> Result
         let query = crate::power::query(mode, crate::influx::now_ms()?);
         return influx_dry_run(global, &options, crate::power::DATABASE, &query);
     }
+    // One client for the whole invocation: --watch reuses its connection.
+    let client = crate::influx::Client::new(options)?;
     let shutdown = tokio::signal::ctrl_c();
     tokio::pin!(shutdown);
     loop {
         let snapshot = tokio::select! {
-            result = crate::power::read(&options, mode) => result?,
+            result = crate::power::read(&client, mode) => result?,
             result = &mut shutdown => { result?; return Ok(()); }
         };
         if global.json {
@@ -286,13 +290,15 @@ async fn music(global: &GlobalArgs, command: MusicCommand) -> Result<()> {
         MusicCommand::Status { watch, interval } => {
             let shutdown = tokio::signal::ctrl_c();
             tokio::pin!(shutdown);
+            // --watch polls on one MPD connection.
+            let mut client = music::Client::new(options.clone());
             loop {
                 if global.dry_run {
                     return DryRun::mpd(&options.address, &Request::Status.command_preview())
                         .print(global.json, global.quiet);
                 }
                 let outcome = tokio::select! {
-                    result = music::execute(&options, &Request::Status, false) => result?,
+                    result = client.execute(&Request::Status, false) => result?,
                     result = &mut shutdown => { result?; return Ok(()); }
                 };
                 if let Outcome::Status(status) = outcome {

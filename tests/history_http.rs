@@ -73,7 +73,13 @@ async fn shared_reader_uses_bounded_encoded_queries_and_reports_missing_history(
             json!({"results": [{"statement_id": 0}]})
         };
         let (options, server) = common::server(200, body.to_string(), Duration::ZERO);
-        let history = history::read(&options, domain, 90).await.unwrap();
+        let history = history::read(
+            &subraumctl::influx::Client::new(options.clone()).unwrap(),
+            domain,
+            90,
+        )
+        .await
+        .unwrap();
         assert!(history.series.is_empty());
         assert_eq!(history.json()["series"], json!([]));
         let request = server.join().unwrap();

@@ -1,8 +1,9 @@
 //! MPD playback control for the `audiomaster` music host.
 //!
-//! MPD speaks a small line-oriented protocol on TCP port 6600. Every operation
-//! opens one connection, optionally authenticates, sends one or more commands
-//! and reads the `OK`/`ACK` terminator. No MPD library is required.
+//! MPD speaks a small line-oriented protocol on TCP port 6600: connect,
+//! optionally authenticate, send commands and read each `OK`/`ACK` terminator.
+//! A [`Client`] keeps its connection between operations; [`execute`] is the
+//! one-shot form. No MPD library is required.
 
 use std::collections::HashMap;
 use std::net::{Ipv6Addr, SocketAddr};
@@ -619,23 +620,91 @@ impl Outcome {
     }
 }
 
+/// One operation on a connection of its own.
 pub async fn execute(options: &Options, request: &Request, dry_run: bool) -> Result<Outcome> {
-    if dry_run {
-        return Ok(Outcome::DryRun {
-            command: request.command_preview(),
-        });
+    Client::new(options.clone()).execute(request, dry_run).await
+}
+
+/// MPD access for a long-running owner (TUI worker, MCP backend, `--watch`):
+/// the connection stays open between operations, saving the TCP connect,
+/// greeting and password exchange of every poll.
+pub struct Client {
+    options: Options,
+    connection: Option<Connection>,
+    playlists: Option<reqwest::Client>,
+}
+
+impl Client {
+    pub fn new(options: Options) -> Self {
+        Self {
+            options,
+            connection: None,
+            playlists: None,
+        }
     }
-    // MPD does not reliably expand remote playlist files. Resolve .pls/.m3u
-    // URLs here and add the direct stream instead.
-    let station_uri = match request {
-        Request::Station(id) => Some(
-            resolve_playlist_uri(options, id.station().uri)
-                .await
-                .map_err(|error| Error::Playlist(error.to_string()))?,
-        ),
-        _ => None,
-    };
-    let mut connection = Connection::connect(options).await?;
+
+    pub async fn execute(&mut self, request: &Request, dry_run: bool) -> Result<Outcome> {
+        if dry_run {
+            return Ok(Outcome::DryRun {
+                command: request.command_preview(),
+            });
+        }
+        // MPD does not reliably expand remote playlist files. Resolve .pls/.m3u
+        // URLs here and add the direct stream instead.
+        let station_uri = match request {
+            Request::Station(id) => Some(
+                self.resolve_playlist_uri(id.station().uri)
+                    .await
+                    .map_err(|error| Error::Playlist(error.to_string()))?,
+            ),
+            _ => None,
+        };
+        // The connection leaves `self` for the exchange and only returns once
+        // the exchange has ended in sync. A failed or cancelled exchange thus
+        // drops it, and the next operation starts on a fresh connection.
+        //
+        // MPD closes idle connections (`connection_timeout`, 60 s by default).
+        // That is noticed here, before anything is written, and answered with
+        // one new connection. A command is never sent a second time: once it
+        // may have been written, its failure is reported.
+        let mut connection = match self.connection.take() {
+            Some(connection) if connection.is_open() => connection,
+            _ => Connection::connect(&self.options).await?,
+        };
+        let result = run(&mut connection, request, station_uri.as_deref()).await;
+        let in_sync = match &result {
+            Ok(_) => true,
+            // `ACK` ends a response like `OK` does.
+            Err(error) => matches!(error.downcast_ref(), Some(Error::Rejected(_))),
+        };
+        if in_sync {
+            self.connection = Some(connection);
+        }
+        result
+    }
+
+    async fn resolve_playlist_uri(&mut self, uri: &str) -> Result<String> {
+        let Some(kind) = playlist_kind(uri) else {
+            return Ok(uri.to_string());
+        };
+        let client = match &self.playlists {
+            Some(client) => client,
+            None => self.playlists.insert(
+                reqwest::Client::builder()
+                    .timeout(self.options.timeout.max(Duration::from_secs(5)))
+                    .user_agent(concat!("subraumctl/", env!("CARGO_PKG_VERSION")))
+                    .build()?,
+            ),
+        };
+        download_playlist(client, kind, uri).await
+    }
+}
+
+async fn run(
+    connection: &mut Connection,
+    request: &Request,
+    station_uri: Option<&str>,
+) -> Result<Outcome> {
     match request {
         Request::Status => Ok(Outcome::Status(connection.status().await?)),
         Request::Play => {
@@ -656,7 +725,7 @@ pub async fn execute(options: &Options, request: &Request, dry_run: bool) -> Res
         }
         Request::Station(id) => {
             let station = id.station();
-            let uri = station_uri.as_deref().unwrap_or(station.uri);
+            let uri = station_uri.unwrap_or(station.uri);
             ensure!(
                 !uri.is_empty() && !uri.contains(['\n', '\r']),
                 "station has no playable URI"
@@ -700,14 +769,11 @@ fn playlist_kind(uri: &str) -> Option<PlaylistKind> {
     }
 }
 
-async fn resolve_playlist_uri(options: &Options, uri: &str) -> Result<String> {
-    let Some(kind) = playlist_kind(uri) else {
-        return Ok(uri.to_string());
-    };
-    let client = reqwest::Client::builder()
-        .timeout(options.timeout.max(Duration::from_secs(5)))
-        .user_agent(concat!("subraumctl/", env!("CARGO_PKG_VERSION")))
-        .build()?;
+async fn download_playlist(
+    client: &reqwest::Client,
+    kind: PlaylistKind,
+    uri: &str,
+) -> Result<String> {
     let response = client
         .get(uri)
         .send()
@@ -863,6 +929,16 @@ impl Connection {
                 .await?;
         }
         Ok(connection)
+    }
+
+    /// Whether an idle connection can carry the next command: MPD has neither
+    /// closed it nor sent anything outside a response. Never blocks.
+    fn is_open(&self) -> bool {
+        self.reader.buffer().is_empty()
+            && matches!(
+                self.reader.get_ref().try_read(&mut [0u8; 1]),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock
+            )
     }
 
     async fn status(&mut self) -> Result<PlaybackStatus> {
@@ -1087,7 +1163,8 @@ mod tests {
             timeout: Duration::from_secs(2),
             ..Options::default()
         };
-        let resolved = resolve_playlist_uri(&options, &format!("http://{address}/radio.pls"))
+        let resolved = Client::new(options)
+            .resolve_playlist_uri(&format!("http://{address}/radio.pls"))
             .await
             .unwrap();
         assert_eq!(resolved, "http://stream.example/live");
@@ -1141,6 +1218,47 @@ mod tests {
                 "delete 0:2"
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn client_keeps_its_connection_and_reconnects_once_after_mpd_closed_it() {
+        const STATUS: [&str; 2] = ["state: play\nOK\n", "Title: Track\nOK\n"];
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        let server = tokio::spawn(async move {
+            // Two polls on the first connection, which MPD then closes.
+            let mut commands = Vec::new();
+            for polls in [2, 1] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                socket.write_all(b"OK MPD 0.23.5\n").await.unwrap();
+                let (read, mut write) = socket.split();
+                let mut reader = BufReader::new(read);
+                for response in STATUS.iter().cycle().take(2 * polls) {
+                    let mut line = String::new();
+                    reader.read_line(&mut line).await.unwrap();
+                    commands.push(line.trim_end().to_string());
+                    write.write_all(response.as_bytes()).await.unwrap();
+                }
+            }
+            // Only two connections were ever opened.
+            let more = timeout(Duration::from_millis(50), listener.accept()).await;
+            assert!(more.is_err());
+            commands
+        });
+        let mut client = Client::new(Options {
+            address,
+            password: None,
+            timeout: Duration::from_secs(2),
+        });
+        for poll in 0..3 {
+            if poll == 2 {
+                // Let the runtime see the close, as it does between real polls.
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            let outcome = client.execute(&Request::Status, false).await.unwrap();
+            assert!(matches!(outcome, Outcome::Status(status) if status.state == "play"));
+        }
+        assert_eq!(server.await.unwrap(), ["status", "currentsong"].repeat(3));
     }
 
     #[tokio::test]

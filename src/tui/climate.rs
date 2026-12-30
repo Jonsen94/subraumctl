@@ -37,14 +37,19 @@ pub fn spawn_worker(
     tx: UnboundedSender<Event>,
 ) {
     tokio::spawn(async move {
+        // One client for the lifetime of the worker: polls reuse its connection.
+        let client = crate::influx::Client::new(options).map_err(|e| e.to_string());
         while let Some(mode) = rx.recv().await {
             let result = if dry_run {
                 Ok(None)
             } else {
-                crate::climate::read(&options, mode)
-                    .await
-                    .map(Some)
-                    .map_err(|e| e.to_string())
+                match &client {
+                    Ok(client) => crate::climate::read(client, mode)
+                        .await
+                        .map(Some)
+                        .map_err(|e| e.to_string()),
+                    Err(error) => Err(error.clone()),
+                }
             };
             if tx.send(Event { mode, result }).is_err() {
                 break;
