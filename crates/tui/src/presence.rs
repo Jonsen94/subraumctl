@@ -23,7 +23,7 @@ use subraumctl_presence::{
 pub const EXIT_LOGOUT_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Presence settings of one TUI run.
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct PresenceOptions {
     pub connection: Options,
     /// The configured personal name. Without one only the list works.
@@ -32,17 +32,6 @@ pub struct PresenceOptions {
     pub auto_login: bool,
     /// Send `logout` when the TUI exits, if this run logged the user in.
     pub auto_logout: bool,
-}
-
-impl Default for PresenceOptions {
-    fn default() -> Self {
-        Self {
-            connection: Options::default(),
-            user: None,
-            auto_login: false,
-            auto_logout: false,
-        }
-    }
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

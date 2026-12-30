@@ -104,21 +104,35 @@ Issues are disabled. If you find an issue, send patches.
 
 # Build features
 
-TUI mouse interaction is optional and disabled by default. Build with
-`--features tui-mouse` to include it.
+Every optional part is a Cargo feature of the root package. Three bundles
+group them:
 
-Strichliste CLI and TUI are included by default. Build with `--features mcp`
-for its restricted MCP tools. Use `--no-default-features` to omit Strichliste.
+| Bundle | Features |
+| --- | --- |
+| `default` | `strichliste`, `config`, `user`, `netdetect` |
+| `desktop` | `default`, `tui-mouse`, `audio-pulse` |
+| `full` | `desktop`, `mcp` |
 
-Network detection (`network status` and the TUI's check before it connects)
-is the default feature `netdetect`; `--no-default-features` omits it as well.
+```sh
+cargo build --release                         # default
+cargo build --release --features desktop
+cargo build --release --features full
+cargo build --release --no-default-features   # none of the features below
+```
 
-MCP server support is optional and disabled by default. Build with
-`--features mcp`, or `--features mcp,tui-mouse` to enable both features.
+| Feature | Adds |
+| --- | --- |
+| `strichliste` | Strichliste commands and TUI tab; with `mcp` also its restricted MCP tools |
+| `config` | the [configuration file](docs/config.md), `config` command and Settings tab |
+| `user` | `--user` and [presence](docs/presence.md): login, logout, ETAs |
+| `netdetect` | [network detection](docs/network.md): `network status` and the TUI's check before it connects |
+| `tui-mouse` | mouse interaction in the TUI |
+| `audio-pulse` | [audio read-back](docs/audio.md) and playing from this computer into a room; needs `pactl` at run time |
+| `mcp` | the [MCP server](docs/mcp.md) |
+| `self-update` | [`subraumctl update`](docs/update.md); in no bundle, switched on only for release archives |
 
-Reading the room sound servers and playing from this computer into a room is
-optional and disabled by default. Build with `--features audio-pulse`; it needs
-the `pactl` program at run time. See [audio read-back](docs/audio.md).
+Without the `config` feature every option is still a flag with an environment
+variable and a built-in default.
 
 # Source layout
 
@@ -174,16 +188,24 @@ example on a slow or heavily loaded machine.
 
 Every push to `master` (including merged pull requests) first runs
 `nix flake check`. Only when that passes, it builds and tests native
-Linux binaries for x86_64 and aarch64, then publishes four `.tar.gz` archives and a
+Linux binaries for x86_64 and aarch64, then publishes eight `.tar.gz` archives and a
 `SHA256SUMS` file as a GitHub prerelease in this repository's **Releases** page.
-Each architecture has two variants, both with MCP and Strichliste support:
+Each architecture has four variants, one per feature bundle of the root
+`Cargo.toml` and one without any feature:
 
-| Archive suffix | Enabled features |
+| Archive suffix | Contains |
 | --- | --- |
-| `-mcp.tar.gz` | `strichliste,mcp` (no TUI mouse support) |
-| `-mcp-mouse.tar.gz` | `strichliste,mcp,tui-mouse` |
+| `-none.tar.gz` | the MQTT, EDI and HTTP commands and the TUI |
+| `-default.tar.gz` | adds `strichliste`, `config`, `user` (presence) and `netdetect` |
+| `-desktop.tar.gz` | adds `tui-mouse` and `audio-pulse` (needs `pactl` at run time) |
+| `-full.tar.gz` | adds `mcp` |
 
-The flake check and all four builds must pass before publishing.
+Every archive is also built with `self-update`, so `subraumctl update` replaces
+the binary with the newest release of the same variant; see
+[Self-update](docs/update.md). A build from source or from Nix has no
+`self-update` unless it is asked for, and refuses to update itself.
+
+The flake check and all eight builds must pass before publishing.
 
 Versions use the Cargo package version followed by `-g` and the first 12
 characters of the commit hash, for example `0.1.0-g7291030abcde`, with a
@@ -196,7 +218,7 @@ remains the base version.
 Archives contain `subraumctl` and this README, preserving the binary's executable
 permissions. The binaries require Linux with glibc 2.39 or newer and OpenSSL 3,
 such as Ubuntu 24.04. Download the archive for your architecture and preferred
-mouse variant, along with `SHA256SUMS`, verify it with
+variant, along with `SHA256SUMS`, verify it with
 `sha256sum --check --ignore-missing SHA256SUMS`, and extract it with `tar -xzf`.
 Enter the extracted directory and run `./subraumctl --help`.
 

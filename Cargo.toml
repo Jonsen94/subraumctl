@@ -79,7 +79,13 @@ license.workspace = true
 workspace = true
 
 [features]
+# Bundles. Releases publish one archive for each of them and one without any
+# feature; the flake checks exactly these sets, see AGENTS.md.
 default = ["config", "netdetect", "strichliste", "user"]
+desktop = ["default", "audio-pulse", "tui-mouse"]
+full = ["desktop", "mcp"]
+
+# Single features.
 audio-pulse = [
   "dep:subraumctl-audio",
   "subraumctl-cli/audio-pulse",

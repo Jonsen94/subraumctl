@@ -20,7 +20,8 @@ The flake check runs, for a fixed list of feature sets of the root package:
 The sets are: no features (`none`), each bundle defined in the root
 `Cargo.toml` (`default`, `desktop`, `full`), and every feature together
 (`all`). They are read from the `[features]` table, so a new feature is covered
-by `all` and by the bundles it is added to. Single features and other
+by `all` and by the bundles it is added to. `self-update` is in no bundle on
+purpose and only checked by `all`. Single features and other
 hand-picked combinations are not checked. Both commands cover every package of
 the workspace; `subraumctl-mcp` is left out of the sets without `mcp`.
 

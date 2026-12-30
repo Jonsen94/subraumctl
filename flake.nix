@@ -124,10 +124,12 @@
 
           subraumctl = mkPackage [ "default" ];
           subraumctl-mcp = mkPackage [ "default" "mcp" ];
+          # Everything except self-update, which cannot work in the Nix store.
+          subraumctl-full = mkPackage [ "full" ];
         in
         {
           packages = {
-            inherit subraumctl subraumctl-mcp;
+            inherit subraumctl subraumctl-mcp subraumctl-full;
             default = subraumctl;
           };
 
