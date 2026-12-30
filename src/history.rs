@@ -96,7 +96,8 @@ pub fn query(domain: Domain, minutes: u64, now: u64) -> Result<String> {
     let window = minutes * 60_000;
     let step = window.div_ceil(BUCKETS);
     let start = now.saturating_sub(window);
-    let range = format!("time >= {start}ms AND time <= {now}ms");
+    // Half-open, so the window is exactly BUCKETS buckets and not one more.
+    let range = format!("time >= {start}ms AND time < {now}ms");
     let group = format!("time({step}ms, {}ms)", start % step);
     Ok(match domain {
         Domain::Climate => ["temp", "hum"].map(|measurement| {

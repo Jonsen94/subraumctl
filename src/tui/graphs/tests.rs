@@ -101,7 +101,7 @@ fn history_rejects_partial_malformed_and_unbounded_data() {
 #[test]
 fn queries_bound_history_and_align_buckets_to_window_start() {
     let query = history::query(Domain::Climate, 1, 1_000_051).unwrap();
-    assert!(query.contains("time >= 940051ms AND time <= 1000051ms"));
+    assert!(query.contains("time >= 940051ms AND time < 1000051ms"));
     assert_eq!(
         query
             .matches("GROUP BY time(100ms, 51ms), \"location\" fill(null)")
