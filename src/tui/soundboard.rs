@@ -28,14 +28,14 @@ impl Default for State {
         Self {
             tx: None,
             input: Input::default(),
-            editing: true,
+            editing: false,
             focus: 0,
             query: None,
             matches: Vec::new(),
             truncated: false,
             busy: false,
             error: None,
-            message: "Enter a query, then Enter to search".into(),
+            message: "Press / to type a query, then Enter to search".into(),
         }
     }
 }
@@ -309,6 +309,9 @@ mod tests {
     #[test]
     fn input_owns_global_keys_until_escape_and_enter_alone_searches() {
         let (mut app, mut rx, mut mqtt) = app();
+        // The tab opens without capturing keys; `/` starts editing.
+        assert!(!app.soundboard.editing);
+        press(&mut app, KeyCode::Char('/'));
         for c in "qQcdr?S[]/".chars() {
             press(&mut app, KeyCode::Char(c));
         }

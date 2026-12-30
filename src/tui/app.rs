@@ -1037,17 +1037,25 @@ impl App {
             return;
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        // Ctrl+C quits from everywhere, including text fields.
+        if ctrl && matches!(key.code, KeyCode::Char('c' | 'C')) {
+            self.should_quit = true;
+            return;
+        }
+        // One rule for every text field: while one is active it receives all
+        // printable characters (including q/Q and the global shortcuts) and
+        // Esc leaves it.
+        if self.popup_text_active() {
+            self.handle_popup_key(key);
+            return;
+        }
         #[cfg(feature = "strichliste")]
         if self.popup.is_none()
             && self.section == Section::Strichliste
             && self.zone == FocusZone::Content
             && self.strichliste.form.is_some()
         {
-            if ctrl && matches!(key.code, KeyCode::Char('c' | 'C')) {
-                self.should_quit = true;
-            } else {
-                self.handle_strichliste_input(key);
-            }
+            self.handle_strichliste_input(key);
             return;
         }
         if self.popup.is_none()
@@ -1055,28 +1063,17 @@ impl App {
             && self.zone == FocusZone::Content
             && self.soundboard.editing
         {
-            if ctrl && matches!(key.code, KeyCode::Char('c' | 'C')) {
-                self.should_quit = true;
-            } else {
-                self.handle_soundboard_input(key);
-            }
+            self.handle_soundboard_input(key);
             return;
         }
-        // Free-form food and names must accept q/Q and all global shortcuts.
-        // Ctrl+C still exits; Escape cancels the current form.
-        if !ctrl
-            && matches!(
-                self.text_input.as_ref().map(|state| &state.mode),
-                Some(TextInputMode::Pizza { .. })
-            )
-        {
+        if self.popup.is_none() && self.text_input.is_some() && !ctrl {
             self.handle_text_input_key(key);
             return;
         }
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
-        let upper_q = matches!(key.code, KeyCode::Char('Q'))
-            || (matches!(key.code, KeyCode::Char('q')) && shift);
-        if upper_q || (ctrl && matches!(key.code, KeyCode::Char('c'))) {
+        if matches!(key.code, KeyCode::Char('Q'))
+            || (matches!(key.code, KeyCode::Char('q')) && shift)
+        {
             self.should_quit = true;
             return;
         }
@@ -1235,12 +1232,18 @@ impl App {
         }
     }
 
+    /// A popup with an active text field (color picker value or palette filter).
+    fn popup_text_active(&self) -> bool {
+        matches!(&self.popup, Some(Popup::ColorPicker { picker }) if picker.text_active())
+    }
+
     fn handle_popup_key(&mut self, key: KeyEvent) {
+        let text_active = self.popup_text_active();
         let Some(popup) = self.popup.take() else {
             return;
         };
 
-        if matches!(key.code, KeyCode::Char('q')) {
+        if matches!(key.code, KeyCode::Char('q')) && !text_active {
             if let Popup::ColorPicker { picker } = &popup {
                 self.restore_picker_color(picker);
             }
@@ -1415,17 +1418,6 @@ impl App {
         let Some(mut state) = self.text_input.take() else {
             return;
         };
-
-        // Pizzamat accepts free-form names and food, including q/Q.
-        // Other inputs follow the global "q closes the current view" rule.
-        if matches!(key.code, KeyCode::Char('q'))
-            && !matches!(state.mode, TextInputMode::Pizza { .. })
-        {
-            if let TextInputMode::Search { section, .. } = &state.mode {
-                self.clear_filter(*section);
-            }
-            return;
-        }
 
         match &mut state.mode {
             TextInputMode::Heizung { field, input } => match key.code {
@@ -3107,6 +3099,33 @@ mod tests {
             dry_run: true,
             ..testing::options(TuiView::Overview)
         })
+    }
+
+    #[test]
+    fn text_fields_take_q_and_shift_q_until_escape() {
+        let mut app = test_app();
+        app.section = Section::Lighting;
+        testing::press(&mut app, KeyCode::Char('/'));
+        testing::press(&mut app, KeyCode::Char('q'));
+        app.handle_key(KeyEvent::new(KeyCode::Char('Q'), KeyModifiers::SHIFT));
+        assert_eq!(app.lighting.filter, "qQ");
+        assert!(!app.should_quit);
+        testing::press(&mut app, KeyCode::Esc);
+        assert!(app.text_input.is_none());
+
+        // The palette filter inside the color picker popup follows the same rule.
+        app.section = Section::Theme;
+        testing::press(&mut app, KeyCode::Enter);
+        for key in ['p', '/', 'q', 'Q'] {
+            testing::press(&mut app, KeyCode::Char(key));
+        }
+        let Some(Popup::ColorPicker { picker }) = &app.popup else {
+            panic!("typing q closed the color picker");
+        };
+        assert_eq!(picker.palette.as_ref().unwrap().filter.value(), "qQ");
+        assert!(!app.should_quit);
+        app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert!(app.should_quit);
     }
 
     #[cfg(feature = "tui-mouse")]

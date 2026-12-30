@@ -181,6 +181,11 @@ impl ColorPicker {
         }
     }
 
+    /// Whether a text field (exact value or palette filter) is being edited.
+    pub fn text_active(&self) -> bool {
+        self.input.is_some() || self.palette.as_ref().is_some_and(|palette| palette.editing)
+    }
+
     pub fn current_color(&self) -> Color {
         if self.preview_original {
             self.original_color

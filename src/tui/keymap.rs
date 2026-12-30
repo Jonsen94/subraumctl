@@ -567,16 +567,17 @@ pub fn help_text() -> String {
     text.push_str("  Press S to toggle safe mode; turning\n");
     text.push_str("  it off requires a second confirmation.\n");
     text.push_str("\nQuit semantics\n");
-    text.push_str("  Q always quits immediately. q closes the current popup, input,\n");
-    text.push_str("  log pane or traffic focus; otherwise it returns to Overview.\n");
+    text.push_str("  Q always quits immediately. q closes the current popup, log pane\n");
+    text.push_str("  or traffic focus; otherwise it returns to Overview.\n");
     text.push_str("  In Overview, q opens the quit confirmation popup.\n");
-    text.push_str("  Pizzamat text fields accept q/Q as text; Esc cancels, Ctrl+C quits.\n");
-    text.push_str(
-        "  Soundboard search accepts all text shortcuts; Enter searches, Esc leaves input.\n",
-    );
+    text.push_str("\nText fields\n");
+    text.push_str("  While a text field is active (filters, exact values, Pizzamat and\n");
+    text.push_str("  Strichliste forms, Soundboard search, color picker) every character\n");
+    text.push_str("  including q and Q is typed into it. Esc leaves the field, Ctrl+C quits.\n");
+    text.push_str("  The Soundboard search is edited after / or Enter; Enter searches.\n");
     text.push_str("  Soundboard playback requires safe-mode confirmation; searches do not.\n");
     #[cfg(feature = "strichliste")]
-    text.push_str("  Strichliste forms accept global shortcuts as text; Esc cancels, Ctrl+C quits.\n  Payments and transfers use safe-mode confirmation; reads do not.\n");
+    text.push_str("  Payments and transfers use safe-mode confirmation; reads do not.\n");
     text
 }
 
