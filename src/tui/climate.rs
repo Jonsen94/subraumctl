@@ -21,6 +21,12 @@ pub struct State {
     pub updated: Option<Instant>,
     pub attempted: Option<Instant>,
     pub busy: bool,
+    /// The mode of the read in flight.
+    pub reading: Mode,
+    /// The read in flight was asked for by the user, not by the poll.
+    pub announced: bool,
+    /// The mode was changed during a read; the new mode is read next.
+    pub queued: bool,
     pub error: Option<String>,
     pub selected: usize,
 }
@@ -37,14 +43,19 @@ pub fn spawn_worker(
     tx: UnboundedSender<Event>,
 ) {
     tokio::spawn(async move {
+        // One client for the lifetime of the worker: polls reuse its connection.
+        let client = crate::influx::Client::new(options).map_err(|e| e.to_string());
         while let Some(mode) = rx.recv().await {
             let result = if dry_run {
                 Ok(None)
             } else {
-                crate::climate::read(&options, mode)
-                    .await
-                    .map(Some)
-                    .map_err(|e| e.to_string())
+                match &client {
+                    Ok(client) => crate::climate::read(client, mode)
+                        .await
+                        .map(Some)
+                        .map_err(|e| e.to_string()),
+                    Err(error) => Err(error.clone()),
+                }
             };
             if tx.send(Event { mode, result }).is_err() {
                 break;
@@ -69,11 +80,30 @@ impl App {
                 .attempted
                 .is_none_or(|at| at.elapsed() >= Duration::from_secs(30))
         {
-            self.refresh_climate();
+            self.read_climate(false);
         }
     }
 
+    /// A read the user asked for. During a read of another mode it is queued;
+    /// a read of the same mode already answers it.
     fn refresh_climate(&mut self) {
+        if self.climate.busy {
+            if self.climate.reading == self.climate.mode {
+                self.climate.queued = false;
+                self.climate.announced = true;
+                self.set_status("Climate is already reading", StatusKind::Info);
+            } else {
+                self.climate.queued = true;
+                self.announce_queued("Climate");
+            }
+            return;
+        }
+        self.read_climate(true);
+    }
+
+    /// Polls (`announced == false`) stay out of the traffic pane and the
+    /// status bar unless they fail.
+    fn read_climate(&mut self, announced: bool) {
         if self.climate.busy {
             return;
         }
@@ -84,14 +114,27 @@ impl App {
             return;
         }
         self.climate.busy = true;
-        self.traffic.push(traffic(
-            if self.options.dry_run {
-                TrafficDirection::Dry
-            } else {
-                TrafficDirection::Tx
-            },
-            format!("climate {}", self.climate.mode.name()),
-        ));
+        self.climate.reading = self.climate.mode;
+        self.climate.announced = announced;
+        if announced {
+            self.traffic.push(traffic(
+                if self.options.dry_run {
+                    TrafficDirection::Dry
+                } else {
+                    TrafficDirection::Tx
+                },
+                format!("climate {}", self.climate.mode.name()),
+            ));
+        }
+    }
+
+    /// `r`: re-read the table or the graphs, whichever is shown.
+    pub(super) fn refresh_climate_view(&mut self) {
+        if self.graphs.climate.layout == crate::cli::GraphLayout::Table {
+            self.refresh_climate();
+        } else {
+            self.refresh_graph(super::graphs::Domain::Climate, true);
+        }
     }
 
     pub(super) fn handle_climate_key(&mut self, key: KeyEvent) {
@@ -116,26 +159,32 @@ impl App {
     pub(super) fn handle_climate_event(&mut self, event: Event) {
         self.climate.busy = false;
         // Switching modes during a read schedules the new mode once it finishes.
+        self.climate.queued = false;
         if event.mode != self.climate.mode {
-            self.refresh_climate();
+            self.read_climate(true);
             return;
         }
+        let announced = self.climate.announced;
         self.climate.attempted = Some(Instant::now());
         match event.result {
             Ok(snapshot) => {
                 self.climate.error = None;
                 if let Some(snapshot) = snapshot {
-                    self.traffic
-                        .push(traffic(TrafficDirection::Rx, snapshot.json().to_string()));
+                    if announced {
+                        self.traffic
+                            .push(traffic(TrafficDirection::Rx, snapshot.json().to_string()));
+                    }
                     self.climate.selected = self
                         .climate
                         .selected
                         .min(snapshot.rooms.len().saturating_sub(1));
                     self.climate.snapshot = Some(snapshot);
                     self.climate.updated = Some(Instant::now());
-                    self.set_status("Climate refreshed", StatusKind::Success);
-                } else {
-                    self.set_status("dry-run: climate read", StatusKind::Info);
+                    if announced {
+                        self.set_status("Climate refreshed", StatusKind::Success);
+                    }
+                } else if announced {
+                    self.set_status("Dry-run: climate read", StatusKind::Info);
                 }
             }
             Err(error) => {
@@ -165,51 +214,19 @@ mod tests {
     use super::*;
     use crate::{
         cli::TuiView,
-        color::{Theme, ThemePreset},
-        mqtt::MqttOptions,
-        tui::TuiOptions,
+        tui::{
+            TuiOptions,
+            testing::{self, Harness, press},
+        },
     };
-    use crossterm::event::KeyModifiers;
     use tokio::sync::mpsc;
 
     fn app(connect: bool) -> (App, UnboundedReceiver<Mode>) {
-        let (tx, rx) = mpsc::unbounded_channel();
-        let app = App::new(
-            TuiOptions {
-                mqtt: MqttOptions::new("tcp://unused:1883"),
-                view: TuiView::Climate,
-                connect,
-                safe_mode: true,
-                theme: Theme::preset(ThemePreset::Dark),
-                theme_preset: ThemePreset::Dark,
-                smoothie_url: String::new(),
-                pizzamat: crate::pizzamat::Options::default(),
-                heizung: crate::heizung::Options {
-                    amqp_url: "invalid://unused".into(),
-                    timeout: Duration::from_secs(1),
-                },
-                influx: Options::default(),
-                soundboard: crate::soundboard::Options::default(),
-                graph_minutes: 60,
-                #[cfg(feature = "strichliste")]
-                strichliste: crate::strichliste::Options::default(),
-                graph_layout: crate::cli::GraphLayout::Table,
-                music: crate::music::Options::default(),
-                verbose: 0,
-                dry_run: false,
-            },
-            mpsc::unbounded_channel().0,
-            mpsc::unbounded_channel().0,
-            mpsc::unbounded_channel().0,
-            mpsc::unbounded_channel().0,
-            tx,
-            mpsc::unbounded_channel().0,
-        );
-        (app, rx)
-    }
-
-    fn press(app: &mut App, code: KeyCode) {
-        app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+        let Harness { app, climate, .. } = testing::harness(TuiOptions {
+            connect,
+            ..testing::options(TuiView::Climate)
+        });
+        (app, climate)
     }
 
     fn snapshot(mode: Mode) -> Snapshot {
@@ -263,6 +280,9 @@ mod tests {
             mode: Mode::Average,
             result: Ok(Some(snapshot(Mode::Average))),
         });
+        // A successful poll is silent: no traffic, no status message.
+        assert_eq!(app.traffic.len(), 0);
+        assert!(!app.status.as_ref().unwrap().text.contains("refreshed"));
         app.climate.attempted = Some(Instant::now() - Duration::from_secs(31));
         app.section = Section::Overview;
         app.on_tick();
@@ -281,6 +301,9 @@ mod tests {
             Some(21.25)
         );
         assert_eq!(app.climate.error.as_deref(), Some("offline"));
+        // A failed poll is reported in both places.
+        assert_eq!(app.traffic.len(), 1);
+        assert_eq!(app.status.as_ref().unwrap().text, "Offline");
         app.on_tick();
         assert!(rx.try_recv().is_err());
         for (width, height) in [(120, 30), (60, 16), (30, 8)] {

@@ -23,7 +23,7 @@ pub const MAX_RESULTS: usize = 500;
 pub struct Options {
     pub amqp_url: String,
     /// Shared deadline for connection, setup, publication and the search reply.
-    /// Best-effort connection cleanup may take up to two additional seconds.
+    /// Removing the reply queue may take up to half a second more on a failing link.
     pub timeout: Duration,
 }
 

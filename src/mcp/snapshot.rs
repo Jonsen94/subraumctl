@@ -7,9 +7,7 @@ use serde_json::{Value, json};
 
 use crate::action::{SmoothieRelay, TOPIC_ALERT_CONDITION, TOPIC_WHITE_LIGHT_STATUS_PREFIX};
 use crate::decode::parse_alert;
-use crate::smoothiesaur::{
-    FLOW_TOPIC, LASER_TOPIC, RELAY_TOPIC_PREFIX, SAFETY_TOPIC, SmoothieStatus, TEMP_TOPICS,
-};
+use crate::smoothiesaur::{RELAY_TOPIC_PREFIX, SmoothieStatus, TEMP_TOPICS};
 use crate::white_light;
 
 #[derive(Clone, Copy, Debug)]
@@ -24,15 +22,8 @@ impl Snapshot {
     pub fn topics(self) -> Vec<String> {
         match self {
             Self::Alert | Self::Status => vec![TOPIC_ALERT_CONDITION.into()],
-            Self::WhiteLight => white_light::ids()
-                .map(|id| format!("{TOPIC_WHITE_LIGHT_STATUS_PREFIX}{id}"))
-                .collect(),
-            Self::Smoothiesaur => SmoothieRelay::ALL
-                .into_iter()
-                .map(|relay| format!("{RELAY_TOPIC_PREFIX}{}", relay.topic_name()))
-                .chain(TEMP_TOPICS.iter().map(|(topic, _)| (*topic).to_string()))
-                .chain([FLOW_TOPIC, SAFETY_TOPIC, LASER_TOPIC].map(str::to_string))
-                .collect(),
+            Self::WhiteLight => white_light::status_topics(),
+            Self::Smoothiesaur => crate::smoothiesaur::status_topics(),
         }
     }
 

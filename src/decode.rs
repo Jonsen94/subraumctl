@@ -144,6 +144,21 @@ impl AlertCondition {
         }
     }
 
+    /// Stable machine name, as used in `--json` output.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Green => "green",
+            Self::Blue => "blue",
+            Self::Contact => "contact",
+            Self::Offworld => "offworld",
+            Self::Intruder => "intruder",
+            Self::Red => "red",
+            Self::SelfDestruct => "self-destruct",
+            Self::Biohazard => "biohazard",
+            Self::Unknown => "unknown",
+        }
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Green => "Code: Green",

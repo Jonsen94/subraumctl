@@ -6,10 +6,12 @@ use ratatui::{
 };
 
 use super::super::app::{App, FocusZone};
+use super::super::display;
+use super::super::hits::{Hit, list_rows};
 use super::{focused_border, list_state, panel, selection_style};
 
-pub(crate) fn areas(area: Rect) -> std::rc::Rc<[Rect]> {
-    Layout::default()
+pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
+    let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(3),
@@ -18,11 +20,7 @@ pub(crate) fn areas(area: Rect) -> std::rc::Rc<[Rect]> {
             Constraint::Min(3),
             Constraint::Length(1),
         ])
-        .split(area)
-}
-
-pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
-    let rows = areas(area);
+        .split(area);
     let state = &app.soundboard;
     let focused = app.zone == FocusZone::Content;
     let width = rows[0].width.saturating_sub(2) as usize;
@@ -55,12 +53,12 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(
         Paragraph::new(format!(
             "Queried: {}",
-            state.query.as_deref().unwrap_or("—")
+            state.query.as_deref().unwrap_or(display::NONE)
         )),
         rows[1],
     );
     let message = if state.busy {
-        format!("Busy: {}", state.message)
+        super::busy_label(&format!("Busy: {}", state.message), state.queued.is_some())
     } else if let Some(error) = &state.error {
         format!("Error: {error}")
     } else {
@@ -92,7 +90,14 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         )
         .highlight_style(selection_style(&app.theme))
         .highlight_symbol("> ");
-    frame.render_stateful_widget(list, rows[3], &mut list_state(state.focus.checked_sub(1)));
+    let mut list_state = list_state(state.focus.checked_sub(1));
+    frame.render_stateful_widget(list, rows[3], &mut list_state);
+    app.hits.set(Hit::SoundboardSearch, rows[0]);
+    app.hits.set_rows(
+        Hit::SoundboardResults,
+        list_rows(rows[3]),
+        list_state.offset(),
+    );
     frame.render_widget(
         Paragraph::new("/ search · ↑↓ PgUp/PgDn select · Enter play · Esc leave input"),
         rows[4],

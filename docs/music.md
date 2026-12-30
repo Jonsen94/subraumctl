@@ -18,14 +18,17 @@ The lower list contains the playback controls and the radio station catalogue.
 - **↑/↓** selects a control or station; **PgUp/PgDn** jumps five entries;
   **Home/End** goes to the first/last entry.
 - **Enter** activates the selected control or starts the selected station.
+  Starting a station replaces the MPD queue, so with safe mode on it asks for
+  confirmation first; play, pause, next and previous are sent immediately.
 - **Space** toggles play/pause using the last status. **n** and **p** send
   next and previous without moving the selection.
-- **Refresh** reads status without sending a playback command.
+- **r** or **Refresh** reads status without sending a playback command.
 
 Status is read when the section is opened and every five seconds while it is
 active. `--no-connect` disables those automatic reads; explicit controls and
 **Refresh** still work. A failed read keeps the last status visible with the
-error message. The MQTT `c/d/r` shortcuts keep their normal meaning.
+error message. The MQTT connection is controlled from the **C** menu, as on
+every tab.
 
 ## CLI
 
@@ -95,26 +98,31 @@ by subraumctl.
 |---|---|---|
 | `--mpd-address` | `SUBRAUMCTL_MPD_ADDRESS` | `audiomaster:6600` |
 | `--mpd-password` | `SUBRAUMCTL_MPD_PASSWORD` | none |
-| `--mpd-timeout` | `SUBRAUMCTL_MPD_TIMEOUT` | `3` seconds (1–30) |
+| `--mpd-timeout` | `SUBRAUMCTL_MPD_TIMEOUT` | `3` seconds (1–120) |
 
 `--mpd-address` accepts `host` or `host:port`; a missing port defaults to
 `6600`. `0.0.0.0` is MPD's listen/bind address, not a generally reachable
 destination. Use `audiomaster`, `127.0.0.1` when the TUI runs on the MPD host,
 or the MPD host's LAN IP/hostname from another machine.
 
-Each operation opens one TCP connection, reads the `OK MPD` greeting, sends
-`password "..."` when configured, then executes one or more commands. Replies
+A connection starts with the `OK MPD` greeting and `password "..."` when
+configured; each operation then executes one or more commands. One-shot CLI
+commands open a connection of their own. The TUI, the MCP server and
+`music status --watch` keep theirs open; when MPD has closed it in the
+meantime (it drops idle clients after its `connection_timeout`), the next
+operation connects again first. A command is never sent twice. Replies
 end with `OK`; `ACK` errors fail the operation. Commands and arguments are
 single-line; station URIs and passwords are quoted for MPD. The password is
 never printed or included in errors.
 
-`--dry-run` validates the operation and prints the command without connecting.
+`--dry-run` validates the operation and prints the command in the
+[common dry-run format](cli.md#dry-runs) without connecting.
 It does not read status.
 
 ## MCP
 
-The `music` permission group defaults to `w`; set `music = "r"` for status and
-the station catalogue only, or `x` to hide and disable every music tool.
+The `music` permission group defaults to `r`: status and the station catalogue
+only. Set `music = "w"` to allow playback control, or `x` to hide and disable every music tool.
 
 - `music_status`: read playback state, title and time.
 - `music_stations`: static station ids and names.

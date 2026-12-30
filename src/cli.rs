@@ -8,7 +8,9 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
-use crate::action::{DmxAnimation, DmxGroup, Outlet, RadiationTarget, SmoothieRelay, SobSound};
+use crate::action::{
+    AudioRoom, DmxAnimation, DmxGroup, Outlet, RadiationTarget, SmoothieRelay, SobSound,
+};
 use crate::color::ThemePreset;
 use crate::mqtt::DEFAULT_BROKER;
 use crate::music::StationId;
@@ -42,152 +44,433 @@ pub struct Cli {
     pub command: CliCommand,
 }
 
+const MQTT: &str = "MQTT options";
+const GLOBAL: &str = "Global options";
+#[cfg(feature = "strichliste")]
+const STRICHLISTE: &str = "Strichliste options";
+const SMOOTHIESAUR: &str = "Smoothiesaur options";
+const INFLUX: &str = "InfluxDB options";
+const HEIZUNG: &str = "Heizung options";
+const SOUNDBOARD: &str = "Soundboard options";
+const PIZZAMAT: &str = "Pizzamat options";
+const MPD: &str = "MPD options";
+
+/// Options every command accepts, before or after the command name.
+///
+/// Service options live on the commands that use them; see [`ServiceArgs`].
 #[derive(Args, Clone, Debug)]
 pub struct GlobalArgs {
-    /// Strichliste 0.11.0 API base URL, including /strich-api
-    #[cfg(feature = "strichliste")]
-    #[arg(long, global = true, env = "SUBRAUMCTL_STRICHLISTE_URL", default_value = crate::strichliste::DEFAULT_URL)]
-    pub strichliste_url: Option<String>,
-
-    /// Your Strichliste numeric user id
-    #[cfg(feature = "strichliste")]
-    #[arg(long, global = true, env = "SUBRAUMCTL_STRICHLISTE_USER_ID")]
-    pub strichliste_user_id: Option<u64>,
-
-    /// Strichliste HTTP timeout in seconds
-    #[cfg(feature = "strichliste")]
-    #[arg(long, global = true, env = "SUBRAUMCTL_STRICHLISTE_TIMEOUT", default_value_t = 5, value_parser = clap::value_parser!(u64).range(1..=120))]
-    pub strichliste_timeout: u64,
-
-    /// Allow MCP pay/add tools; also requires strichliste = "w" in MCP config
-    #[cfg(all(feature = "strichliste", feature = "mcp"))]
-    #[arg(long, global = true, env = "SUBRAUMCTL_STRICHLISTE_MCP_WRITES")]
-    pub strichliste_mcp_writes: bool,
-
     /// MQTT broker URI (tcp:// or ssl://; WebSockets are not supported)
     #[arg(
         short = 'b',
         long,
         global = true,
         env = "SUBRAUMCTL_BROKER",
-        default_value = DEFAULT_BROKER
+        default_value = DEFAULT_BROKER,
+        help_heading = MQTT
     )]
     pub broker: String,
 
     /// MQTT client id (default: subraumctl-<8 hex>)
-    #[arg(long, global = true)]
+    #[arg(long, global = true, help_heading = MQTT)]
     pub client_id: Option<String>,
 
     /// MQTT username
-    #[arg(long, global = true, env = "SUBRAUMCTL_USERNAME")]
+    #[arg(long, global = true, env = "SUBRAUMCTL_USERNAME", help_heading = MQTT)]
     pub username: Option<String>,
 
     /// MQTT password (prefer the environment variable)
-    #[arg(long, global = true, env = "SUBRAUMCTL_PASSWORD")]
+    #[arg(
+        long,
+        global = true,
+        env = "SUBRAUMCTL_PASSWORD",
+        hide_env_values = true,
+        help_heading = MQTT
+    )]
     pub password: Option<String>,
 
-    /// MQTT keep-alive interval in seconds
-    #[arg(long, global = true, default_value_t = 60)]
+    /// MQTT keep-alive interval in seconds (1..=3600)
+    #[arg(
+        long,
+        global = true,
+        env = "SUBRAUMCTL_MQTT_KEEP_ALIVE",
+        default_value_t = 60,
+        value_parser = clap::value_parser!(u64).range(1..=3600),
+        help_heading = MQTT
+    )]
     pub keep_alive: u64,
 
-    /// MQTT connect timeout in seconds
-    #[arg(long, global = true, default_value_t = 5)]
+    /// MQTT connect timeout in seconds (1..=120)
+    #[arg(
+        long,
+        global = true,
+        env = "SUBRAUMCTL_MQTT_CONNECT_TIMEOUT",
+        default_value_t = 5,
+        value_parser = clap::value_parser!(u64).range(1..=120),
+        help_heading = MQTT
+    )]
     pub connect_timeout: u64,
 
-    /// Use a non-clean MQTT session
-    #[arg(long, global = true)]
+    /// Resume the MQTT session of --client-id instead of starting clean
+    #[arg(long, global = true, help_heading = MQTT)]
     pub no_clean_session: bool,
 
-    /// Timeout in seconds for get/subscribe/status commands
-    #[arg(long, global = true, default_value_t = 3)]
+    /// Timeout in seconds for MQTT get/subscribe/status commands (1..=86400)
+    #[arg(
+        long,
+        global = true,
+        env = "SUBRAUMCTL_MQTT_WAIT",
+        default_value_t = 3,
+        value_parser = clap::value_parser!(u64).range(1..=86400),
+        help_heading = MQTT
+    )]
     pub wait: u64,
 
+    /// Preview wire actions without publishing or sending them
+    #[arg(long, global = true, help_heading = GLOBAL)]
+    pub dry_run: bool,
+
+    /// Emit one JSON object per line
+    #[arg(long, global = true, help_heading = GLOBAL)]
+    pub json: bool,
+
+    /// Suppress non-error human output
+    #[arg(short = 'q', long, global = true, help_heading = GLOBAL)]
+    pub quiet: bool,
+
+    /// Increase log verbosity (-v info, -vv debug, -vvv trace)
+    #[arg(short = 'v', long, global = true, action = clap::ArgAction::Count, help_heading = GLOBAL)]
+    pub verbose: u8,
+
+    /// Service options of the selected command, filled in by
+    /// [`Cli::resolved_global`]; defaults for services the command does not use.
+    #[arg(skip)]
+    pub services: ServiceArgs,
+
+    /// `mcp --strichliste-mcp-writes`, filled in by [`Cli::resolved_global`].
+    #[cfg(all(feature = "strichliste", feature = "mcp"))]
+    #[arg(skip)]
+    pub strichliste_mcp_writes: bool,
+}
+
+impl Cli {
+    /// Rules between global options, which clap cannot check itself when the
+    /// options are given on different sides of the command name.
+    pub fn validate(&self) -> Result<(), clap::Error> {
+        if self.global.no_clean_session && self.global.client_id.is_none() {
+            // A generated client id never matches a stored session.
+            return Err(<Self as clap::CommandFactory>::command().error(
+                clap::error::ErrorKind::MissingRequiredArgument,
+                "--no-clean-session requires --client-id: a session is resumed by its client id",
+            ));
+        }
+        Ok(())
+    }
+
+    /// The global options together with the service options given on the
+    /// selected command. Service code reads its settings from this.
+    pub fn resolved_global(&self) -> GlobalArgs {
+        let mut global = self.global.clone();
+        let services = &mut global.services;
+        match &self.command {
+            #[cfg(feature = "strichliste")]
+            CliCommand::Strichliste(args) => services.strichliste = args.options.clone(),
+            #[cfg(feature = "mcp")]
+            CliCommand::Mcp(args) => {
+                *services = args.services.clone();
+                #[cfg(feature = "strichliste")]
+                {
+                    global.strichliste_mcp_writes = args.strichliste_mcp_writes;
+                }
+            }
+            CliCommand::Smoothiesaur(args) => services.smoothiesaur = args.options.clone(),
+            CliCommand::Heizung(args) => services.heizung = args.options.clone(),
+            CliCommand::Pizzamat(args) => services.pizzamat = args.options.clone(),
+            CliCommand::Soundboard(args) => services.soundboard = args.options.clone(),
+            CliCommand::Climate(args) => services.influx = args.options.clone(),
+            CliCommand::Power(args) => services.influx = args.options.clone(),
+            CliCommand::Music(args) => services.mpd = args.options.clone(),
+            CliCommand::Tui(args) => *services = args.services.clone(),
+            _ => {}
+        }
+        global
+    }
+}
+
+/// Every service's options, as accepted by `tui` and `mcp`.
+#[derive(Args, Clone, Debug, Default)]
+pub struct ServiceArgs {
+    #[cfg(feature = "strichliste")]
+    #[command(flatten)]
+    pub strichliste: StrichlisteOpts,
+
+    #[command(flatten)]
+    pub smoothiesaur: SmoothiesaurOpts,
+
+    #[command(flatten)]
+    pub influx: InfluxOpts,
+
+    #[command(flatten)]
+    pub heizung: HeizungOpts,
+
+    #[command(flatten)]
+    pub soundboard: SoundboardOpts,
+
+    #[command(flatten)]
+    pub pizzamat: PizzamatOpts,
+
+    #[command(flatten)]
+    pub mpd: MpdOpts,
+}
+
+// Each group is `global` so it may follow a nested subcommand as well:
+// `heizung --heizung-timeout 5 status` and `heizung status --heizung-timeout 5`.
+
+#[cfg(feature = "strichliste")]
+#[derive(Args, Clone, Debug)]
+pub struct StrichlisteOpts {
+    /// Strichliste 0.11.0 API base URL, including /strich-api
+    #[arg(
+        long,
+        global = true,
+        env = "SUBRAUMCTL_STRICHLISTE_URL",
+        default_value = crate::strichliste::DEFAULT_URL,
+        help_heading = STRICHLISTE
+    )]
+    pub strichliste_url: Option<String>,
+
+    /// Your Strichliste numeric user id
+    #[arg(long, global = true, env = "SUBRAUMCTL_STRICHLISTE_USER_ID", help_heading = STRICHLISTE)]
+    pub strichliste_user_id: Option<u64>,
+
+    /// Strichliste HTTP timeout in seconds (1..=120)
+    #[arg(
+        long,
+        global = true,
+        env = "SUBRAUMCTL_STRICHLISTE_TIMEOUT",
+        default_value_t = 5,
+        value_parser = clap::value_parser!(u64).range(1..=120),
+        help_heading = STRICHLISTE
+    )]
+    pub strichliste_timeout: u64,
+}
+
+#[cfg(feature = "strichliste")]
+impl Default for StrichlisteOpts {
+    fn default() -> Self {
+        Self {
+            strichliste_url: Some(crate::strichliste::DEFAULT_URL.into()),
+            strichliste_user_id: None,
+            strichliste_timeout: 5,
+        }
+    }
+}
+
+#[derive(Args, Clone, Debug)]
+pub struct SmoothiesaurOpts {
     /// Smoothiesaur command endpoint
     #[arg(
         long,
         global = true,
         env = "SUBRAUMCTL_SMOOTHIESAUR_URL",
-        default_value = DEFAULT_SMOOTHIE_URL
+        default_value = DEFAULT_SMOOTHIE_URL,
+        help_heading = SMOOTHIESAUR
     )]
     pub smoothiesaur_url: String,
+}
 
+impl Default for SmoothiesaurOpts {
+    fn default() -> Self {
+        Self {
+            smoothiesaur_url: DEFAULT_SMOOTHIE_URL.into(),
+        }
+    }
+}
+
+#[derive(Args, Clone, Debug)]
+pub struct InfluxOpts {
     /// InfluxDB v1 query endpoint for sensor readings
-    #[arg(long, global = true, env = "SUBRAUMCTL_INFLUX_URL", default_value = crate::influx::DEFAULT_URL)]
-    pub influx_url: String,
-
-    /// InfluxDB HTTP timeout in seconds (1..=120)
-    #[arg(long, global = true, env = "SUBRAUMCTL_INFLUX_TIMEOUT", default_value_t = 3, value_parser = clap::value_parser!(u64).range(1..=120))]
-    pub influx_timeout: u64,
-
-    /// Heating EDI AMQP endpoint (independent of --broker)
-    #[arg(long, global = true, env = "SUBRAUMCTL_HEIZUNG_AMQP_URL", default_value = crate::heizung::DEFAULT_AMQP_URL)]
-    pub heizung_amqp_url: String,
-
-    /// Heating connection/reply timeout in seconds (1..=120)
-    #[arg(long, global = true, env = "SUBRAUMCTL_HEIZUNG_TIMEOUT", default_value_t = 15, value_parser = clap::value_parser!(u64).range(1..=120))]
-    pub heizung_timeout: u64,
-
-    /// Soundboard EDI AMQP endpoint (independent of MQTT and other EDI services)
-    #[arg(long, global = true, env = "SUBRAUMCTL_SOUNDBOARD_AMQP_URL", default_value = crate::soundboard::DEFAULT_AMQP_URL)]
-    pub soundboard_amqp_url: String,
-
-    /// Soundboard request timeout in seconds (1..=120)
-    #[arg(long, global = true, env = "SUBRAUMCTL_SOUNDBOARD_TIMEOUT", default_value_t = crate::soundboard::Options::default().timeout.as_secs(), value_parser = clap::value_parser!(u64).range(1..=120))]
-    pub soundboard_timeout: u64,
-
-    /// Pizzamat EDI AMQP endpoint
-    #[arg(long, global = true, env = "SUBRAUMCTL_PIZZAMAT_AMQP_URL", default_value = crate::pizzamat::DEFAULT_AMQP_URL)]
-    pub pizzamat_amqp_url: String,
-
-    /// Pizzamat order identity; use the same identity as your existing bot orders
-    #[arg(long, global = true, env = "SUBRAUMCTL_PIZZAMAT_USER")]
-    pub pizzamat_user: Option<String>,
-
-    /// Use puzza-* commands for a debug-build Pizzamat server
-    #[arg(long, global = true)]
-    pub pizzamat_debug: bool,
-
-    /// Pizzamat request timeout in seconds (includes order-start announcements)
     #[arg(
         long,
         global = true,
+        env = "SUBRAUMCTL_INFLUX_URL",
+        default_value = crate::influx::DEFAULT_URL,
+        help_heading = INFLUX
+    )]
+    pub influx_url: String,
+
+    /// InfluxDB HTTP timeout in seconds (1..=120)
+    #[arg(
+        long,
+        global = true,
+        env = "SUBRAUMCTL_INFLUX_TIMEOUT",
+        default_value_t = 3,
+        value_parser = clap::value_parser!(u64).range(1..=120),
+        help_heading = INFLUX
+    )]
+    pub influx_timeout: u64,
+}
+
+impl Default for InfluxOpts {
+    fn default() -> Self {
+        Self {
+            influx_url: crate::influx::DEFAULT_URL.into(),
+            influx_timeout: 3,
+        }
+    }
+}
+
+#[derive(Args, Clone, Debug)]
+pub struct HeizungOpts {
+    /// Heating EDI AMQP endpoint (independent of --broker)
+    #[arg(
+        long,
+        global = true,
+        env = "SUBRAUMCTL_HEIZUNG_AMQP_URL",
+        default_value = crate::heizung::DEFAULT_AMQP_URL,
+        help_heading = HEIZUNG
+    )]
+    pub heizung_amqp_url: String,
+
+    /// Heating connection/reply timeout in seconds (1..=120)
+    #[arg(
+        long,
+        global = true,
+        env = "SUBRAUMCTL_HEIZUNG_TIMEOUT",
         default_value_t = 15,
-        value_parser = clap::value_parser!(u64).range(1..=120)
+        value_parser = clap::value_parser!(u64).range(1..=120),
+        help_heading = HEIZUNG
+    )]
+    pub heizung_timeout: u64,
+}
+
+impl Default for HeizungOpts {
+    fn default() -> Self {
+        Self {
+            heizung_amqp_url: crate::heizung::DEFAULT_AMQP_URL.into(),
+            heizung_timeout: 15,
+        }
+    }
+}
+
+#[derive(Args, Clone, Debug)]
+pub struct SoundboardOpts {
+    /// Soundboard EDI AMQP endpoint (independent of MQTT and other EDI services)
+    #[arg(
+        long,
+        global = true,
+        env = "SUBRAUMCTL_SOUNDBOARD_AMQP_URL",
+        default_value = crate::soundboard::DEFAULT_AMQP_URL,
+        help_heading = SOUNDBOARD
+    )]
+    pub soundboard_amqp_url: String,
+
+    /// Soundboard request timeout in seconds (1..=120)
+    #[arg(
+        long,
+        global = true,
+        env = "SUBRAUMCTL_SOUNDBOARD_TIMEOUT",
+        default_value_t = 15,
+        value_parser = clap::value_parser!(u64).range(1..=120),
+        help_heading = SOUNDBOARD
+    )]
+    pub soundboard_timeout: u64,
+}
+
+impl Default for SoundboardOpts {
+    fn default() -> Self {
+        Self {
+            soundboard_amqp_url: crate::soundboard::DEFAULT_AMQP_URL.into(),
+            soundboard_timeout: 15,
+        }
+    }
+}
+
+#[derive(Args, Clone, Debug)]
+pub struct PizzamatOpts {
+    /// Pizzamat EDI AMQP endpoint
+    #[arg(
+        long,
+        global = true,
+        env = "SUBRAUMCTL_PIZZAMAT_AMQP_URL",
+        default_value = crate::pizzamat::DEFAULT_AMQP_URL,
+        help_heading = PIZZAMAT
+    )]
+    pub pizzamat_amqp_url: String,
+
+    /// Pizzamat order identity; use the same identity as your existing bot orders
+    #[arg(long, global = true, env = "SUBRAUMCTL_PIZZAMAT_USER", help_heading = PIZZAMAT)]
+    pub pizzamat_user: Option<String>,
+
+    /// Use puzza-* commands for a debug-build Pizzamat server
+    #[arg(long, global = true, env = "SUBRAUMCTL_PIZZAMAT_DEBUG", help_heading = PIZZAMAT)]
+    pub pizzamat_debug: bool,
+
+    /// Pizzamat request timeout in seconds (1..=120; includes order-start announcements)
+    #[arg(
+        long,
+        global = true,
+        env = "SUBRAUMCTL_PIZZAMAT_TIMEOUT",
+        default_value_t = 15,
+        value_parser = clap::value_parser!(u64).range(1..=120),
+        help_heading = PIZZAMAT
     )]
     pub pizzamat_timeout: u64,
+}
 
+impl Default for PizzamatOpts {
+    fn default() -> Self {
+        Self {
+            pizzamat_amqp_url: crate::pizzamat::DEFAULT_AMQP_URL.into(),
+            pizzamat_user: None,
+            pizzamat_debug: false,
+            pizzamat_timeout: 15,
+        }
+    }
+}
+
+#[derive(Args, Clone, Debug)]
+pub struct MpdOpts {
     /// MPD server address (host or host:port; port defaults to 6600)
     #[arg(
         long,
         global = true,
         env = "SUBRAUMCTL_MPD_ADDRESS",
-        default_value = crate::music::DEFAULT_ADDRESS
+        default_value = crate::music::DEFAULT_ADDRESS,
+        help_heading = MPD
     )]
     pub mpd_address: String,
 
     /// MPD password (prefer the environment variable)
-    #[arg(long, global = true, env = "SUBRAUMCTL_MPD_PASSWORD")]
+    #[arg(
+        long,
+        global = true,
+        env = "SUBRAUMCTL_MPD_PASSWORD",
+        hide_env_values = true,
+        help_heading = MPD
+    )]
     pub mpd_password: Option<String>,
 
-    /// MPD connection timeout in seconds (1..=30)
-    #[arg(long, global = true, env = "SUBRAUMCTL_MPD_TIMEOUT", default_value_t = 3, value_parser = clap::value_parser!(u64).range(1..=30))]
+    /// MPD connection timeout in seconds (1..=120)
+    #[arg(
+        long,
+        global = true,
+        env = "SUBRAUMCTL_MPD_TIMEOUT",
+        default_value_t = 3,
+        value_parser = clap::value_parser!(u64).range(1..=120),
+        help_heading = MPD
+    )]
     pub mpd_timeout: u64,
+}
 
-    /// Preview wire actions without publishing or sending them
-    #[arg(long, global = true)]
-    pub dry_run: bool,
-
-    /// Emit one JSON object per line
-    #[arg(long, global = true)]
-    pub json: bool,
-
-    /// Suppress non-error human output
-    #[arg(short = 'q', long, global = true)]
-    pub quiet: bool,
-
-    /// Increase log verbosity (-v info, -vv debug, -vvv trace)
-    #[arg(short = 'v', long, global = true, action = clap::ArgAction::Count)]
-    pub verbose: u8,
+impl Default for MpdOpts {
+    fn default() -> Self {
+        Self {
+            mpd_address: crate::music::DEFAULT_ADDRESS.into(),
+            mpd_password: None,
+            mpd_timeout: 3,
+        }
+    }
 }
 
 #[derive(Subcommand, Debug)]
@@ -225,9 +508,18 @@ pub enum CliCommand {
     )]
     Outlet(OutletArgs),
 
-    /// Alert tab: radiation emitters, sob sounds and the alert LED
+    /// Mute, attach and set the volume of a room's audio via edi/cmd/*
+    ///
+    /// Payload: {"args":"<room>","user":"subraumctl"}; volume sends
+    /// {"args":"<room> <percent>%","user":"subraumctl"} to edi/cmd/volume.
     #[command(
-        after_help = "Examples:\n  subraumctl alert radiation make\n  subraumctl alert sob noot-noot\n  subraumctl alert led --watch"
+        after_help = "Topics: edi/cmd/mute, edi/cmd/unmute, edi/cmd/ama (attach), edi/cmd/amd (detach), edi/cmd/volume\n\nExamples:\n  subraumctl audio mute hack\n  subraumctl audio attach cook\n  subraumctl audio volume make 60\n  subraumctl --dry-run audio volume elab 120 --raise-maximum"
+    )]
+    Audio(AudioArgs),
+
+    /// Radiation emitters, sob sounds and the alert LED condition
+    #[command(
+        after_help = "Examples:\n  subraumctl alert radiation make\n  subraumctl alert sob noot-noot\n  subraumctl alert status --watch"
     )]
     Alert(AlertArgs),
 
@@ -256,6 +548,26 @@ pub enum CliCommand {
         after_help = "Examples:\n  subraumctl heizung rooms\n  subraumctl heizung status\n  subraumctl heizung get hack make\n  subraumctl heizung set hack make 21.5 -d 120\n  subraumctl heizung set --all 20\n  subraumctl heizung status hack --watch"
     )]
     Heizung(HeizungArgs),
+
+    /// Shared food orders on the Pizzamat over EDI AMQP
+    ///
+    /// Publishes pizza-<operation> to exchange cmd and prints the service's
+    /// reply. A reply means the command arrived, not that it was accepted:
+    /// read it. Nothing is retried.
+    #[command(
+        visible_alias = "pizza",
+        after_help = "Examples:\n  subraumctl pizzamat status\n  subraumctl pizzamat services\n  subraumctl pizzamat --pizzamat-user alice start pizza-place\n  subraumctl pizzamat add Pizza Margherita\n  subraumctl pizzamat commit\n  subraumctl --dry-run pizzamat reset"
+    )]
+    Pizzamat(PizzamatArgs),
+
+    /// Search and play soundboard samples over EDI AMQP
+    ///
+    /// Publishes sobfind/sob to exchange cmd. `play` is confirmed by the
+    /// broker only; there is no reply that the sample was audible.
+    #[command(
+        after_help = "Examples:\n  subraumctl soundboard search noot\n  subraumctl soundboard play 'noot noot'\n  subraumctl --json soundboard search airhorn"
+    )]
+    Soundboard(SoundboardArgs),
 
     /// Read measured room temperature and humidity from InfluxDB
     #[command(
@@ -324,6 +636,9 @@ pub enum CliCommand {
 #[cfg(feature = "strichliste")]
 #[derive(Args, Debug)]
 pub struct StrichlisteArgs {
+    #[command(flatten)]
+    pub options: StrichlisteOpts,
+
     #[command(subcommand)]
     pub command: StrichlisteCommand,
 }
@@ -371,6 +686,14 @@ pub struct McpArgs {
     /// TOML tool permissions file (omitting this uses built-in defaults)
     #[arg(long, value_name = "PATH")]
     pub config: Option<PathBuf>,
+
+    /// Allow MCP pay/add tools; also requires strichliste = "w" in MCP config
+    #[cfg(feature = "strichliste")]
+    #[arg(long, env = "SUBRAUMCTL_STRICHLISTE_MCP_WRITES", help_heading = STRICHLISTE)]
+    pub strichliste_mcp_writes: bool,
+
+    #[command(flatten)]
+    pub services: ServiceArgs,
 }
 
 #[derive(Args, Debug)]
@@ -399,11 +722,15 @@ pub enum WhiteLightCommand {
     Cells,
 
     /// Print the last known status of the white-light cells
+    #[command(visible_alias = "get")]
     Status(WhiteLightStatusArgs),
 }
 
 #[derive(Args, Debug)]
-#[command(after_help = "Topic: light/esp/request/<cell>\nPayload: w <warm> c <cold>")]
+#[command(
+    after_help = "Topic: light/esp/request/<cell>\nPayload: w <warm> c <cold>",
+    group(clap::ArgGroup::new("selection").required(true).args(["cells", "all"]))
+)]
 pub struct WhiteLightApplyArgs {
     /// Warm-white value (0..=255)
     #[arg(long, value_parser = clap::value_parser!(u8))]
@@ -413,12 +740,12 @@ pub struct WhiteLightApplyArgs {
     #[arg(long, value_parser = clap::value_parser!(u8))]
     pub cold: u8,
 
-    /// Cell id; repeat the flag for multiple cells
-    #[arg(long = "cell", value_name = "ID", conflicts_with = "all")]
+    /// Cell id; repeat the flag for multiple cells (or use --all)
+    #[arg(long = "cell", value_name = "ID")]
     pub cells: Vec<String>,
 
     /// Select every known cell
-    #[arg(long, conflicts_with = "cells")]
+    #[arg(long)]
     pub all: bool,
 }
 
@@ -438,6 +765,171 @@ pub struct OutletArgs {
     /// Desired state
     #[arg(value_enum)]
     pub state: OnOff,
+}
+
+#[derive(Args, Debug)]
+pub struct AudioArgs {
+    #[command(subcommand)]
+    pub command: AudioCommand,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum AudioCommand {
+    /// Mute a room (edi/cmd/mute)
+    Mute {
+        #[arg(value_enum)]
+        room: AudioRoom,
+    },
+
+    /// Unmute a room (edi/cmd/unmute)
+    Unmute {
+        #[arg(value_enum)]
+        room: AudioRoom,
+    },
+
+    /// Attach a room to the audio master (edi/cmd/ama)
+    Attach {
+        #[arg(value_enum)]
+        room: AudioRoom,
+    },
+
+    /// Detach a room from the audio master (edi/cmd/amd)
+    Detach {
+        #[arg(value_enum)]
+        room: AudioRoom,
+    },
+
+    /// Set a room's volume in percent (edi/cmd/volume)
+    Volume {
+        #[arg(value_enum)]
+        room: AudioRoom,
+
+        /// Volume in percent (0..=100, or up to 200 with --raise-maximum)
+        #[arg(value_parser = clap::value_parser!(u8).range(0..=200))]
+        percent: u8,
+
+        /// Allow more than 100 percent
+        #[arg(long)]
+        raise_maximum: bool,
+    },
+}
+
+#[derive(Args, Debug)]
+pub struct PizzamatArgs {
+    #[command(flatten)]
+    pub options: PizzamatOpts,
+
+    #[command(subcommand)]
+    pub command: PizzamatCommand,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum PizzamatCommand {
+    /// Show the current orders (pizza-list)
+    #[command(visible_alias = "get", alias = "list")]
+    Status,
+
+    /// Show the known delivery services (pizza-services)
+    Services,
+
+    /// Start an order at a delivery service (pizza-init)
+    #[command(alias = "init")]
+    Start {
+        /// Delivery service name from `pizzamat services`
+        service: String,
+    },
+
+    /// Join the order, or mark your order as not finished (pizza-join)
+    Join,
+
+    /// Add food to your order; `default` adds your usual order (pizza-add)
+    Add {
+        /// Food, taken literally; several words are joined with spaces
+        #[arg(required = true)]
+        food: Vec<String>,
+    },
+
+    /// Remove all your items containing a case-sensitive substring (pizza-rm)
+    #[command(alias = "rm")]
+    Remove {
+        #[arg(required = true)]
+        food: Vec<String>,
+    },
+
+    /// Remove your entire order (pizza-clear)
+    Clear,
+
+    /// Mark your order as finished (pizza-commit)
+    Commit,
+
+    /// End ordering: mark the shared list as ordered (pizza-lock)
+    Lock,
+
+    /// Reopen ordering (pizza-unlock)
+    Unlock,
+
+    /// Delete everyone's orders and the session (pizza-reset)
+    Reset,
+
+    /// Set your usual order at a delivery service (pizza-set-default)
+    SetDefault {
+        /// Delivery service name (one word)
+        service: String,
+
+        #[arg(required = true)]
+        food: Vec<String>,
+    },
+
+    /// Add or update a delivery service (pizza-service-add)
+    ServiceAdd {
+        /// Service name
+        name: String,
+
+        /// Display name
+        #[arg(long, default_value = "-")]
+        display_name: String,
+
+        #[arg(long, default_value = "-")]
+        description: String,
+
+        #[arg(long, default_value = "-")]
+        order_url: String,
+
+        #[arg(long, default_value = "-")]
+        menu_url: String,
+    },
+
+    /// Delete a delivery service (pizza-service-rm)
+    #[command(alias = "service-rm")]
+    ServiceRemove {
+        /// Service name
+        service: String,
+    },
+}
+
+#[derive(Args, Debug)]
+pub struct SoundboardArgs {
+    #[command(flatten)]
+    pub options: SoundboardOpts,
+
+    #[command(subcommand)]
+    pub command: SoundboardCommand,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SoundboardCommand {
+    /// List the samples matching a search text (sobfind)
+    #[command(alias = "find")]
+    Search {
+        /// Search text, sent literally
+        query: String,
+    },
+
+    /// Play one sample by its exact name (sob)
+    Play {
+        /// Sample name from `soundboard search`; quote names with spaces
+        sample: String,
+    },
 }
 
 #[derive(Args, Debug)]
@@ -462,8 +954,9 @@ pub enum AlertCommand {
         sound: SobSound,
     },
 
-    /// Print or watch heimdallr/alert/condition
-    Led {
+    /// Print or watch the alert LED condition (heimdallr/alert/condition)
+    #[command(visible_alias = "get", alias = "led")]
+    Status {
         /// Keep watching until interrupted
         #[arg(long)]
         watch: bool,
@@ -488,6 +981,9 @@ pub enum SystemCommand {
 
 #[derive(Args, Debug)]
 pub struct SmoothieArgs {
+    #[command(flatten)]
+    pub options: SmoothiesaurOpts,
+
     #[command(subcommand)]
     pub command: SmoothieCommand,
 }
@@ -516,6 +1012,7 @@ pub enum SmoothieCommand {
     Zero,
 
     /// Print or watch smoothie/# status topics
+    #[command(visible_alias = "get")]
     Status {
         /// Keep watching until interrupted
         #[arg(long)]
@@ -525,12 +1022,18 @@ pub enum SmoothieCommand {
 
 #[derive(Args, Debug)]
 pub struct ClimateArgs {
+    #[command(flatten)]
+    pub options: InfluxOpts,
+
     #[command(subcommand)]
     pub command: ClimateCommand,
 }
 
 #[derive(Args, Debug)]
 pub struct PowerArgs {
+    #[command(flatten)]
+    pub options: InfluxOpts,
+
     #[command(subcommand)]
     pub command: PowerCommand,
 }
@@ -538,7 +1041,7 @@ pub struct PowerArgs {
 #[derive(Subcommand, Debug)]
 pub enum PowerCommand {
     /// Read phase and total power (15-minute averages by default)
-    #[command(alias = "get")]
+    #[command(visible_alias = "get")]
     Status {
         #[arg(long, value_enum, default_value_t = crate::influx::Mode::Average)]
         mode: crate::influx::Mode,
@@ -552,6 +1055,9 @@ pub enum PowerCommand {
 
 #[derive(Args, Debug)]
 pub struct MusicArgs {
+    #[command(flatten)]
+    pub options: MpdOpts,
+
     #[command(subcommand)]
     pub command: MusicCommand,
 }
@@ -559,6 +1065,7 @@ pub struct MusicArgs {
 #[derive(Subcommand, Debug)]
 pub enum MusicCommand {
     /// Read the MPD playback state and current title
+    #[command(visible_alias = "get")]
     Status {
         /// Poll until interrupted
         #[arg(long)]
@@ -597,7 +1104,7 @@ pub enum MusicCommand {
 #[derive(Subcommand, Debug)]
 pub enum ClimateCommand {
     /// Read all reported locations (15-minute averages by default)
-    #[command(alias = "get")]
+    #[command(visible_alias = "get")]
     Status {
         #[arg(long, value_enum, default_value_t = crate::influx::Mode::Average)]
         mode: crate::influx::Mode,
@@ -611,6 +1118,9 @@ pub enum ClimateCommand {
 
 #[derive(Args, Debug)]
 pub struct HeizungArgs {
+    #[command(flatten)]
+    pub options: HeizungOpts,
+
     #[command(subcommand)]
     pub command: HeizungCommand,
 }
@@ -751,6 +1261,9 @@ pub enum TuiView {
 rgb(...), hsl(...) and bare r,g,b or hex values. Alpha is ignored."
 )]
 pub struct TuiArgs {
+    #[command(flatten)]
+    pub services: ServiceArgs,
+
     /// Climate/power history window in minutes (1..=43200); +/- adjusts in the TUI
     #[arg(long, env = "SUBRAUMCTL_GRAPH_MINUTES", default_value_t = 60, value_parser = clap::value_parser!(u64).range(1..=43200))]
     pub graph_minutes: u64,
@@ -776,9 +1289,13 @@ pub struct TuiArgs {
     #[arg(long)]
     pub no_safe_mode: bool,
 
-    /// Theme preset
-    #[arg(long, value_enum, default_value = "dark")]
-    pub theme: ThemePreset,
+    /// Theme preset [default: the saved theme's preset, else dark]
+    ///
+    /// `s` on the Theme tab saves the theme to
+    /// `$XDG_CONFIG_HOME/subraumctl/theme.toml`. Saved colors apply on top of
+    /// the preset they were saved for; the color flags below override them.
+    #[arg(long, value_enum)]
+    pub theme: Option<ThemePreset>,
 
     /// Background color
     #[arg(long, value_name = "COLOR")]
@@ -906,9 +1423,7 @@ mod tests {
         let view = Cli::try_parse_from(["subraumctl", "tui", "--view", "strichliste"]);
         assert_eq!(view.is_ok(), cfg!(feature = "strichliste"));
         #[cfg(not(feature = "strichliste"))]
-        assert!(
-            Cli::try_parse_from(["subraumctl", "--strichliste-user-id", "27", "status"]).is_err()
-        );
+        assert!(Cli::try_parse_from(["subraumctl", "tui", "--strichliste-user-id", "27"]).is_err());
     }
 
     #[cfg(feature = "strichliste")]
@@ -919,22 +1434,23 @@ mod tests {
         }
         let cli = Cli::try_parse_from([
             "subraumctl",
-            "--strichliste-user-id",
-            "27",
             "strichliste",
             "pay",
             "0.001",
+            "--strichliste-user-id",
+            "27",
         ])
         .unwrap();
-        assert_eq!(cli.global.strichliste_user_id, Some(27));
+        let global = cli.resolved_global();
+        assert_eq!(global.services.strichliste.strichliste_user_id, Some(27));
         assert!(
             Cli::try_parse_from([
                 "subraumctl",
+                "strichliste",
                 "--strichliste-user",
                 "Me",
                 "--strichliste-user-id",
                 "27",
-                "strichliste",
                 "balance",
             ])
             .is_err()
@@ -951,12 +1467,13 @@ mod tests {
                 ..
             })
         ));
+        let soundboard = cli.resolved_global().services.soundboard;
         assert_eq!(
-            cli.global.soundboard_amqp_url,
+            soundboard.soundboard_amqp_url,
             crate::soundboard::Options::default().amqp_url
         );
         assert_eq!(
-            cli.global.soundboard_timeout,
+            soundboard.soundboard_timeout,
             crate::soundboard::Options::default().timeout.as_secs()
         );
         for timeout in ["0", "121"] {
@@ -968,17 +1485,50 @@ mod tests {
         for timeout in ["1", "120"] {
             let cli = Cli::try_parse_from([
                 "subraumctl",
+                "tui",
                 "--soundboard-amqp-url",
                 "amqp://soundboard",
-                "tui",
                 "--soundboard-timeout",
                 timeout,
             ])
             .unwrap();
-            assert_eq!(cli.global.soundboard_amqp_url, "amqp://soundboard");
-            assert_ne!(cli.global.soundboard_amqp_url, cli.global.pizzamat_amqp_url);
-            assert_ne!(cli.global.soundboard_amqp_url, cli.global.heizung_amqp_url);
+            let services = cli.resolved_global().services;
+            let soundboard = services.soundboard.soundboard_amqp_url;
+            assert_eq!(soundboard, "amqp://soundboard");
+            assert_ne!(soundboard, services.pizzamat.pizzamat_amqp_url);
+            assert_ne!(soundboard, services.heizung.heizung_amqp_url);
         }
+    }
+
+    #[test]
+    fn service_options_belong_to_their_commands() {
+        // Accepted on the service command and after its subcommands, but not globally.
+        for args in [
+            vec!["heizung", "--heizung-timeout", "7", "status"],
+            vec!["heizung", "status", "--heizung-timeout", "7"],
+        ] {
+            let cli = Cli::try_parse_from(["subraumctl"].into_iter().chain(args)).unwrap();
+            assert_eq!(cli.resolved_global().services.heizung.heizung_timeout, 7);
+        }
+        assert!(Cli::try_parse_from(["subraumctl", "--heizung-timeout", "7", "status"]).is_err());
+        let mut command = Cli::command();
+        command.build();
+        let help = command
+            .find_subcommand_mut("dmx")
+            .unwrap()
+            .render_long_help()
+            .to_string();
+        assert!(
+            help.contains("--broker") && !help.contains("--heizung"),
+            "{help}"
+        );
+
+        // Without flags or environment, parsed values equal the built-in defaults.
+        let tui = Cli::try_parse_from(["subraumctl", "tui"]).unwrap();
+        assert_eq!(
+            format!("{:?}", tui.resolved_global().services),
+            format!("{:?}", ServiceArgs::default())
+        );
     }
 
     #[test]
@@ -1003,6 +1553,7 @@ mod tests {
                         duration,
                         all,
                     },
+                ..
             }) => {
                 assert_eq!(
                     rooms,
@@ -1108,6 +1659,7 @@ mod tests {
         match cli.command {
             CliCommand::Music(MusicArgs {
                 command: MusicCommand::Station { station },
+                ..
             }) => assert_eq!(station.id(), "groovesalad"),
             other => panic!("unexpected command: {other:?}"),
         }
@@ -1119,6 +1671,58 @@ mod tests {
                 "{command}"
             );
         }
+    }
+
+    #[test]
+    fn white_light_apply_needs_an_explicit_selection() {
+        let apply = [
+            "subraumctl",
+            "white-light",
+            "apply",
+            "--warm",
+            "1",
+            "--cold",
+            "2",
+        ];
+        assert!(Cli::try_parse_from(apply).is_err());
+        assert!(Cli::try_parse_from(apply.into_iter().chain(["--all"])).is_ok());
+        assert!(Cli::try_parse_from(apply.into_iter().chain(["--all", "--cell", "x"])).is_err());
+    }
+
+    #[test]
+    fn read_commands_are_status_with_a_get_alias() {
+        for service in [
+            "white-light",
+            "alert",
+            "smoothiesaur",
+            "heizung",
+            "climate",
+            "power",
+            "music",
+        ] {
+            for read in ["status", "get"] {
+                assert!(
+                    Cli::try_parse_from(["subraumctl", service, read]).is_ok(),
+                    "{service} {read}"
+                );
+            }
+        }
+        // The old name of `alert status` keeps working.
+        assert!(Cli::try_parse_from(["subraumctl", "alert", "led", "--watch"]).is_ok());
+    }
+
+    #[test]
+    fn a_resumed_session_needs_a_fixed_client_id() {
+        let cli = Cli::try_parse_from(["subraumctl", "--no-clean-session", "status"]).unwrap();
+        assert!(cli.validate().is_err());
+        let args = [
+            "subraumctl",
+            "--no-clean-session",
+            "status",
+            "--client-id",
+            "me",
+        ];
+        assert!(Cli::try_parse_from(args).unwrap().validate().is_ok());
     }
 
     #[test]
@@ -1141,7 +1745,7 @@ mod tests {
         .unwrap();
         match cli.command {
             CliCommand::Tui(args) => {
-                assert_eq!(args.theme, ThemePreset::HighContrast);
+                assert_eq!(args.theme, Some(ThemePreset::HighContrast));
                 assert_eq!(args.accent_color.as_deref(), Some("teal"));
                 assert_eq!(args.error_color.as_deref(), Some("rgb(255,80,80)"));
             }

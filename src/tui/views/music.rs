@@ -6,9 +6,10 @@ use ratatui::{
     widgets::{List, ListItem, Paragraph, Wrap},
 };
 
-use super::{focused_border, list_state, panel, selection_style, truncate};
+use super::{busy_label, focused_border, list_state, panel, selection_style, truncate};
 use crate::music::STATIONS;
 use crate::tui::app::{App, FocusZone};
+use crate::tui::display;
 use crate::tui::music::{PAUSE, PLAY};
 
 pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
@@ -19,14 +20,13 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
         Some("play") => ("Playing", Style::default().fg(app.theme.success)),
         Some("pause") => ("Paused", Style::default().fg(app.theme.warning)),
         Some("stop") => ("Stopped", Style::default().fg(app.theme.muted)),
-        Some(_) => ("Unknown", Style::default().fg(app.theme.muted)),
-        None => ("Connecting", Style::default().fg(app.theme.muted)),
+        Some(_) | None => (display::UNKNOWN, Style::default().fg(app.theme.muted)),
     };
     let title = state
         .status
         .as_ref()
         .map(|status| status.display_title())
-        .unwrap_or_else(|| "No status received".into());
+        .unwrap_or_else(|| display::empty("status yet"));
     let time = state
         .status
         .as_ref()
@@ -38,10 +38,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
         .and_then(|status| status.volume)
         .map(|volume| format!("volume {volume}"))
         .unwrap_or_default();
-    let age = state
-        .updated
-        .map(|at| format!("updated {}s ago", at.elapsed().as_secs()))
-        .unwrap_or_else(|| "not read yet".into());
+    let age = display::refreshed(state.updated);
     let message = if let Some(error) = &state.error {
         Line::from(Span::styled(
             error.clone(),
@@ -49,7 +46,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
         ))
     } else if state.busy {
         Line::from(Span::styled(
-            "Talking to MPD…",
+            busy_label("Talking to MPD…", state.queued.is_some()),
             Style::default().fg(app.theme.muted),
         ))
     } else {

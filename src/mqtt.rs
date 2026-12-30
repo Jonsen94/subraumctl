@@ -1,15 +1,21 @@
-//! Normal TCP MQTT transport and the TUI reconnect supervisor.
+//! Normal TCP MQTT transport: one [`Session`] helper for every caller and the
+//! TUI reconnect supervisor built on it.
 //!
-//! WebSockets are intentionally not supported. The supervisor lives on a
-//! dedicated thread because paho-mqtt's connect/disconnect calls are blocking;
-//! the TUI stays responsive and simply consumes [`MqttEvent`]s.
+//! WebSockets are intentionally not supported. Everything here is driven by
+//! paho's `AsyncClient` on the tokio runtime: paho's C threads complete the
+//! tokens and push incoming messages (and a `None` on connection loss) into a
+//! channel, so nothing polls and nothing blocks a thread.
 
+use std::collections::HashSet;
+use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, LazyLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use paho_mqtt as paho;
 use thiserror::Error;
-use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, error::TryRecvError};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use tokio::time::Instant;
 
 use crate::action::TOPIC_ALERT_CONDITION;
 
@@ -46,34 +52,6 @@ impl MqttOptions {
             clean_session: true,
         }
     }
-
-    pub fn connect(&self) -> Result<paho::Client, MqttError> {
-        let create = paho::CreateOptionsBuilder::new()
-            .server_uri(self.broker.as_str())
-            .client_id(self.client_id.as_str())
-            .persistence(paho::PersistenceType::None)
-            .finalize();
-
-        let client = paho::Client::new(create).map_err(|err| MqttError::Create(err.to_string()))?;
-
-        let mut connect_builder = paho::ConnectOptionsBuilder::new();
-        connect_builder
-            .keep_alive_interval(self.keep_alive)
-            .clean_session(self.clean_session)
-            .connect_timeout(self.connect_timeout);
-        if let Some(username) = &self.username {
-            connect_builder.user_name(username.as_str());
-        }
-        if let Some(password) = &self.password {
-            connect_builder.password(password.as_str());
-        }
-
-        client
-            .connect(connect_builder.finalize())
-            .map_err(|err| MqttError::Connect(err.to_string()))?;
-
-        Ok(client)
-    }
 }
 
 fn generate_client_id() -> String {
@@ -98,6 +76,8 @@ pub enum MqttError {
     Publish(String),
     #[error("failed to subscribe: {0}")]
     Subscribe(String),
+    #[error("connection to the MQTT broker was lost")]
+    Lost,
 }
 
 #[derive(Debug)]
@@ -157,230 +137,431 @@ pub enum MqttEvent {
     },
 }
 
-pub fn connect_once(options: &MqttOptions) -> Result<paho::Client, MqttError> {
-    options.connect()
-}
+/// How long a one-shot read waits for another message after the last one.
+pub const QUIET: Duration = Duration::from_millis(300);
 
-pub fn publish(
-    client: &paho::Client,
-    topic: &str,
-    payload: &str,
-    retain: bool,
-) -> Result<(), MqttError> {
-    let payload = payload.as_bytes().to_vec();
-    let message = if retain {
-        paho::Message::new_retained(topic, payload, 0)
-    } else {
-        paho::Message::new(topic, payload, 0)
-    };
-    client
-        .publish(message)
-        .map_err(|err| MqttError::Publish(err.to_string()))
-}
+/// A one-shot read never holds more messages than this.
+const MAX_COLLECTED: usize = 512;
 
-pub fn subscribe(client: &paho::Client, topic: &str) -> Result<(), MqttError> {
-    client
-        .subscribe(topic, 0)
-        .map(|_| ())
-        .map_err(|err| MqttError::Subscribe(err.to_string()))
-}
-
-pub fn disconnect(client: &paho::Client) {
-    client.stop_consuming();
-    let _ = client.disconnect(None);
-}
-
-fn stop_client(client: &mut Option<paho::Client>) {
-    if let Some(client) = client.take() {
-        disconnect(&client);
+/// Wait for a paho token, but never longer than `limit`.
+async fn bounded<T>(
+    limit: Duration,
+    operation: impl Future<Output = paho::Result<T>>,
+) -> Result<T, String> {
+    match tokio::time::timeout(limit, operation).await {
+        Ok(result) => result.map_err(|err| err.to_string()),
+        Err(_) => Err(format!("timed out after {} s", limit.as_secs())),
     }
 }
 
-/// Spawn the blocking MQTT supervisor thread.
+/// One connection to the broker, used by the CLI, the MCP backend and the
+/// TUI supervisor.
 ///
-/// The thread processes commands, pumps incoming messages through the paho
-/// receiver and reconnects with exponential backoff (1 s … 30 s) after a
-/// connection loss. Manual disconnects pause automatic reconnects until a
-/// `Connect`/`Reconnect` command arrives.
+/// The rules live here: incoming messages are consumed from before the
+/// connection exists, so nothing a broker sends right behind a SUBACK is
+/// lost; a refused subscription is an error; a lost connection is an error
+/// for whoever is waiting for messages; and every broker operation is bounded
+/// by a timeout.
+///
+/// Dropping a session without [`Session::disconnect`] also closes the
+/// connection, just without waiting for it.
+pub struct Session {
+    // `None` only once `disconnect` or `drop` has handed it to `destroy`.
+    client: Option<paho::AsyncClient>,
+    incoming: paho::AsyncReceiver<Option<paho::Message>>,
+    timeout: Duration,
+}
+
+impl Session {
+    /// Connect without subscribing. Every later operation is bounded by
+    /// `options.connect_timeout` unless [`Session::set_timeout`] changes it.
+    pub async fn connect(options: &MqttOptions) -> Result<Self, MqttError> {
+        // Let paho finish stopping its threads for an earlier session first.
+        drop(TEARDOWN.lock().await);
+        let (client, incoming, connecting) = Self::start(options)?;
+        let timeout = options.connect_timeout;
+        // From here on dropping the session cleans up, also on failure.
+        let session = Self {
+            client: Some(client),
+            incoming,
+            timeout,
+        };
+        // paho gives up after `connect_timeout` itself and then names the
+        // reason; the extra second only covers a token that never completes.
+        bounded(timeout + Duration::from_secs(1), connecting)
+            .await
+            .map_err(MqttError::Connect)?;
+        Ok(session)
+    }
+
+    /// Create the client, start consuming and start connecting. Kept out of
+    /// the async code because paho's option builders are not `Send`.
+    #[allow(clippy::type_complexity)]
+    fn start(
+        options: &MqttOptions,
+    ) -> Result<
+        (
+            paho::AsyncClient,
+            paho::AsyncReceiver<Option<paho::Message>>,
+            paho::ConnectToken,
+        ),
+        MqttError,
+    > {
+        let scheme = options
+            .broker
+            .split_once("://")
+            .map_or("", |(scheme, _)| scheme);
+        if matches!(scheme, "ws" | "wss") {
+            return Err(MqttError::Create(
+                "WebSocket brokers are not supported; use tcp:// or ssl://".into(),
+            ));
+        }
+
+        let create = paho::CreateOptionsBuilder::new()
+            .server_uri(options.broker.as_str())
+            .client_id(options.client_id.as_str())
+            .persistence(paho::PersistenceType::None)
+            .finalize();
+        let mut client =
+            paho::AsyncClient::new(create).map_err(|err| MqttError::Create(err.to_string()))?;
+        // Consume first: paho drops messages that arrive while no message
+        // callback is installed, and a broker sends retained messages right
+        // behind the SUBACK. The stream also yields `None` when the
+        // connection is lost.
+        let incoming = client.get_stream(None);
+
+        let mut connect = paho::ConnectOptionsBuilder::new();
+        if matches!(scheme, "ssl" | "mqtts" | "tls") {
+            // Verify the server against the system trust store.
+            connect.ssl_options(paho::SslOptionsBuilder::new().finalize());
+        }
+        connect
+            .keep_alive_interval(options.keep_alive)
+            .clean_session(options.clean_session)
+            .connect_timeout(options.connect_timeout);
+        if let Some(username) = &options.username {
+            connect.user_name(username.as_str());
+        }
+        if let Some(password) = &options.password {
+            connect.password(password.as_str());
+        }
+
+        let connecting = client.connect(connect.finalize());
+        Ok((client, incoming, connecting))
+    }
+
+    /// Connect and subscribe to `topics`.
+    pub async fn open<T: AsRef<str>>(
+        options: &MqttOptions,
+        topics: &[T],
+    ) -> Result<Self, MqttError> {
+        let session = Self::connect(options).await?;
+        session.subscribe(topics).await?;
+        Ok(session)
+    }
+
+    /// Bound every later publish, subscribe and disconnect by `timeout`.
+    pub fn set_timeout(&mut self, timeout: Duration) {
+        self.timeout = timeout;
+    }
+
+    fn client(&self) -> &paho::AsyncClient {
+        self.client.as_ref().expect("client is present until drop")
+    }
+
+    /// Subscribe to all `topics` at QoS 0 with one SUBSCRIBE packet.
+    pub async fn subscribe<T: AsRef<str>>(&self, topics: &[T]) -> Result<(), MqttError> {
+        if topics.is_empty() {
+            return Ok(());
+        }
+        let response = bounded(
+            self.timeout,
+            self.client().subscribe_many_same_qos(topics, 0),
+        )
+        .await
+        .map_err(MqttError::Subscribe)?;
+        // paho fails the token only when a single topic is refused. For
+        // several topics it succeeds and passes the return codes on.
+        let refused = response
+            .subscribe_many_response()
+            .is_some_and(|granted| granted.iter().any(|code| *code >= 0x80));
+        if refused {
+            return Err(MqttError::Subscribe(
+                "the broker refused the subscription".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub async fn publish(&self, topic: &str, payload: &str, retain: bool) -> Result<(), MqttError> {
+        let payload = payload.as_bytes().to_vec();
+        let message = if retain {
+            paho::Message::new_retained(topic, payload, 0)
+        } else {
+            paho::Message::new(topic, payload, 0)
+        };
+        bounded(self.timeout, self.client().publish(message))
+            .await
+            .map_err(MqttError::Publish)
+    }
+
+    /// The next message, however long it takes. Cancel safe.
+    pub async fn recv(&mut self) -> Result<paho::Message, MqttError> {
+        match self.incoming.recv().await {
+            Ok(Some(message)) => Ok(message),
+            // paho sends `None` when the connection drops.
+            Ok(None) | Err(_) => Err(MqttError::Lost),
+        }
+    }
+
+    /// The next message, or `None` once `deadline` has passed.
+    pub async fn next(
+        &mut self,
+        deadline: Option<Instant>,
+    ) -> Result<Option<paho::Message>, MqttError> {
+        match deadline {
+            Some(deadline) => match tokio::time::timeout_at(deadline, self.recv()).await {
+                Ok(message) => message.map(Some),
+                Err(_) => Ok(None),
+            },
+            None => self.recv().await.map(Some),
+        }
+    }
+
+    /// Collect the messages of a one-shot read.
+    ///
+    /// The read is complete as soon as every topic in `expected` has been
+    /// seen. It also ends once nothing arrived for [`QUIET`] after the first
+    /// message: a broker sends its retained messages in one burst, so what
+    /// is still missing then is not retained. `deadline` is the upper bound
+    /// and the only limit while nothing has arrived at all.
+    pub async fn collect<T: AsRef<str>>(
+        &mut self,
+        expected: &[T],
+        deadline: Instant,
+    ) -> Result<Vec<paho::Message>, MqttError> {
+        let mut missing: HashSet<&str> = expected.iter().map(AsRef::as_ref).collect();
+        let mut messages = Vec::new();
+        let mut wait_until = deadline;
+        while messages.len() < MAX_COLLECTED {
+            let Some(message) = self.next(Some(wait_until)).await? else {
+                break;
+            };
+            missing.remove(message.topic());
+            messages.push(message);
+            if missing.is_empty() && !expected.is_empty() {
+                break;
+            }
+            wait_until = deadline.min(Instant::now() + QUIET);
+        }
+        Ok(messages)
+    }
+
+    /// Send DISCONNECT and wait until it is on the wire or the timeout hits.
+    pub async fn disconnect(mut self) {
+        let _ = bounded(self.timeout, self.client().disconnect(None)).await;
+        if let Some(client) = self.client.take() {
+            destroy(client, TEARDOWN.clone().lock_owned().await);
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        // Not disconnected: an error path, a cancelled caller or the runtime
+        // shutting down. Destroying the client closes the connection.
+        if let Some(client) = self.client.take() {
+            match TEARDOWN.clone().try_lock_owned() {
+                Ok(guard) => destroy(client, guard),
+                // Another teardown is running; this one is not serialized
+                // against the next connect, which then at worst times out.
+                Err(_) => drop(std::thread::spawn(move || drop(client))),
+            }
+        }
+    }
+}
+
+/// Held while a paho client is destroyed, and taken by every connect.
+///
+/// Destroying the last client makes paho stop its two worker threads and
+/// wait for them, which takes up to a second. That wait runs on a detached
+/// thread so that it neither blocks the runtime nor delays a process that is
+/// about to exit. A connect that started in the middle of it could find the
+/// threads half stopped, so connects wait for this lock first.
+static TEARDOWN: LazyLock<Arc<tokio::sync::Mutex<()>>> = LazyLock::new(Arc::default);
+
+fn destroy(client: paho::AsyncClient, guard: tokio::sync::OwnedMutexGuard<()>) {
+    client.stop_stream();
+    std::thread::spawn(move || {
+        drop(client);
+        drop(guard);
+    });
+}
+
+/// One bounded read: connect, subscribe, collect, disconnect. See
+/// [`Session::collect`] for when it ends.
+pub async fn read<T: AsRef<str>, E: AsRef<str>>(
+    options: &MqttOptions,
+    topics: &[T],
+    expected: &[E],
+    deadline: Instant,
+) -> Result<Vec<paho::Message>, MqttError> {
+    let mut session = Session::open(options, topics).await?;
+    let result = session.collect(expected, deadline).await;
+    session.disconnect().await;
+    result
+}
+
+const FIRST_BACKOFF: Duration = Duration::from_secs(1);
+const MAX_BACKOFF: Duration = Duration::from_secs(30);
+
+/// Spawn the MQTT supervisor task on the current tokio runtime.
+///
+/// The task sleeps until a command, an incoming message, a connection loss
+/// or the next reconnect time wakes it. It reconnects with exponential
+/// backoff (1 s … 30 s) after a connection loss; a manual disconnect pauses
+/// that until a `Connect`/`Reconnect` command arrives. `Connected` is always
+/// sent before the first `Message` of its generation. The task ends when the
+/// command sender is dropped.
 pub fn spawn_supervisor(
+    options: MqttOptions,
+    command_rx: UnboundedReceiver<MqttCommand>,
+    event_tx: UnboundedSender<MqttEvent>,
+) {
+    tokio::spawn(supervise(options, command_rx, event_tx));
+}
+
+async fn supervise(
     options: MqttOptions,
     mut command_rx: UnboundedReceiver<MqttCommand>,
     event_tx: UnboundedSender<MqttEvent>,
 ) {
-    std::thread::Builder::new()
-        .name("subraumctl-mqtt".to_string())
-        .spawn(move || {
-            let mut client: Option<paho::Client> = None;
-            let mut receiver = None;
-            let mut connected = false;
-            let mut manual_disconnect = false;
-            let mut generation: u64 = 0;
-            let mut attempt: u32 = 0;
-            let mut backoff = Duration::from_secs(1);
-            let mut next_retry: Option<Instant> = None;
+    let mut session: Option<Session> = None;
+    let mut generation: u64 = 0;
+    let mut attempt: u32 = 0;
+    let mut backoff = FIRST_BACKOFF;
+    // Set only while disconnected and allowed to connect.
+    let mut next_retry: Option<Instant> = None;
+    let send = |event| {
+        let _ = event_tx.send(event);
+    };
 
-            loop {
-                let mut stop = false;
-                loop {
-                    match command_rx.try_recv() {
-                        Ok(MqttCommand::Connect) => {
-                            manual_disconnect = false;
-                            if connected {
-                                // Re-announce the current generation so the
-                                // UI can leave its optimistic connecting state.
-                                let _ = event_tx.send(MqttEvent::Connected { generation });
-                            } else {
-                                next_retry = Some(Instant::now());
-                            }
-                        }
-                        Ok(MqttCommand::Disconnect) => {
-                            manual_disconnect = true;
-                            next_retry = None;
-                            receiver = None;
-                            stop_client(&mut client);
-                            connected = false;
-                            let _ = event_tx.send(MqttEvent::Disconnected {
-                                reason: "disconnected by user".to_string(),
-                            });
-                        }
-                        Ok(MqttCommand::Reconnect) => {
-                            manual_disconnect = false;
-                            receiver = None;
-                            stop_client(&mut client);
-                            connected = false;
-                            attempt = 0;
-                            backoff = Duration::from_secs(1);
-                            next_retry = Some(Instant::now());
-                        }
-                        Ok(MqttCommand::Publish {
+    loop {
+        tokio::select! {
+            // Commands first: a flood of messages must not delay a publish.
+            biased;
+            command = command_rx.recv() => match command {
+                None => break,
+                Some(MqttCommand::Connect) => {
+                    if session.is_some() {
+                        // Re-announce the current generation so the UI can
+                        // leave its optimistic connecting state.
+                        send(MqttEvent::Connected { generation });
+                    } else {
+                        next_retry = Some(Instant::now());
+                    }
+                }
+                Some(MqttCommand::Disconnect) => {
+                    next_retry = None;
+                    if let Some(session) = session.take() {
+                        session.disconnect().await;
+                    }
+                    send(MqttEvent::Disconnected {
+                        reason: "disconnected by user".to_string(),
+                    });
+                }
+                Some(MqttCommand::Reconnect) => {
+                    if let Some(session) = session.take() {
+                        session.disconnect().await;
+                    }
+                    attempt = 0;
+                    backoff = FIRST_BACKOFF;
+                    next_retry = Some(Instant::now());
+                }
+                Some(MqttCommand::Publish { topic, payload, retain }) => {
+                    send(match &session {
+                        Some(session) => match session.publish(&topic, &payload, retain).await {
+                            Ok(()) => MqttEvent::Published { topic, payload, retain },
+                            Err(err) => MqttEvent::PublishFailed {
+                                topic,
+                                payload,
+                                reason: err.to_string(),
+                            },
+                        },
+                        None => MqttEvent::PublishRejected {
                             topic,
                             payload,
-                            retain,
-                        }) => {
-                            if connected {
-                                if let Some(client) = &client {
-                                    match publish(client, &topic, &payload, retain) {
-                                        Ok(()) => {
-                                            let _ = event_tx.send(MqttEvent::Published {
-                                                topic,
-                                                payload,
-                                                retain,
-                                            });
-                                        }
-                                        Err(err) => {
-                                            let _ = event_tx.send(MqttEvent::PublishFailed {
-                                                topic,
-                                                payload,
-                                                reason: err.to_string(),
-                                            });
-                                        }
-                                    }
-                                } else {
-                                    let _ = event_tx.send(MqttEvent::PublishRejected {
-                                        topic,
-                                        payload,
-                                        reason: "client is not available".to_string(),
-                                    });
-                                }
-                            } else {
-                                let _ = event_tx.send(MqttEvent::PublishRejected {
-                                    topic,
-                                    payload,
-                                    reason: "not connected".to_string(),
-                                });
-                            }
-                        }
-                        Err(TryRecvError::Empty) => break,
-                        Err(TryRecvError::Disconnected) => {
-                            stop = true;
-                            break;
-                        }
+                            reason: "not connected".to_string(),
+                        },
+                    });
+                }
+            },
+            incoming = incoming(&mut session) => match incoming {
+                Ok(message) => send(MqttEvent::Message {
+                    generation,
+                    topic: message.topic().to_string(),
+                    payload: message.payload_str().into_owned(),
+                }),
+                Err(_) => {
+                    session = None;
+                    send(MqttEvent::ConnectionLost {
+                        generation,
+                        reason: "connection lost".to_string(),
+                    });
+                    let delay = backoff;
+                    next_retry = Some(Instant::now() + delay);
+                    send(MqttEvent::Reconnecting { attempt, delay });
+                    backoff = backoff.saturating_mul(2).min(MAX_BACKOFF);
+                }
+            },
+            () = retry_time(next_retry) => {
+                attempt = attempt.saturating_add(1);
+                send(MqttEvent::Connecting { attempt });
+                // A connection without its subscriptions would look healthy
+                // and never show any status, so `open` fails as a whole.
+                match Session::open(&options, STATUS_TOPICS).await {
+                    Ok(new_session) => {
+                        generation = generation.wrapping_add(1);
+                        // Announce the new generation before the next loop
+                        // turn forwards the first retained message.
+                        send(MqttEvent::Connected { generation });
+                        session = Some(new_session);
+                        attempt = 0;
+                        backoff = FIRST_BACKOFF;
+                        next_retry = None;
+                    }
+                    Err(err) => {
+                        let reason = err.to_string();
+                        send(MqttEvent::ConnectFailed { attempt, reason });
+                        let delay = backoff;
+                        next_retry = Some(Instant::now() + delay);
+                        send(MqttEvent::Reconnecting { attempt, delay });
+                        backoff = backoff.saturating_mul(2).min(MAX_BACKOFF);
                     }
                 }
-
-                if stop {
-                    stop_client(&mut client);
-                    break;
-                }
-
-                if connected {
-                    let alive = client
-                        .as_ref()
-                        .map(|client| client.is_connected())
-                        .unwrap_or(false);
-                    if !alive {
-                        connected = false;
-                        let _ = event_tx.send(MqttEvent::ConnectionLost {
-                            generation,
-                            reason: "connection lost".to_string(),
-                        });
-                        receiver = None;
-                        stop_client(&mut client);
-                        if !manual_disconnect {
-                            let delay = backoff;
-                            next_retry = Some(Instant::now() + delay);
-                            let _ = event_tx.send(MqttEvent::Reconnecting { attempt, delay });
-                            backoff = backoff.saturating_mul(2).min(Duration::from_secs(30));
-                        }
-                    }
-                }
-
-                let retry_now = !connected
-                    && !manual_disconnect
-                    && next_retry
-                        .map(|deadline| Instant::now() >= deadline)
-                        .unwrap_or(false);
-
-                if retry_now {
-                    attempt = attempt.saturating_add(1);
-                    let _ = event_tx.send(MqttEvent::Connecting { attempt });
-                    match options.connect() {
-                        Ok(new_client) => {
-                            generation = generation.wrapping_add(1);
-                            for topic in STATUS_TOPICS {
-                                let _ = new_client.subscribe(topic, 0);
-                            }
-                            // Announce the new generation before the consumer
-                            // thread can forward the first retained message.
-                            let _ = event_tx.send(MqttEvent::Connected { generation });
-                            let new_receiver = new_client.start_consuming();
-                            client = Some(new_client);
-                            receiver = Some(new_receiver);
-                            connected = true;
-                            attempt = 0;
-                            backoff = Duration::from_secs(1);
-                            next_retry = None;
-                        }
-                        Err(err) => {
-                            let reason = err.to_string();
-                            let _ = event_tx.send(MqttEvent::ConnectFailed { attempt, reason });
-                            let delay = backoff;
-                            next_retry = Some(Instant::now() + delay);
-                            let _ = event_tx.send(MqttEvent::Reconnecting { attempt, delay });
-                            backoff = backoff.saturating_mul(2).min(Duration::from_secs(30));
-                        }
-                    }
-                }
-
-                // Drain after the connection block so the receiver type is
-                // inferred from the `start_consuming` assignment above before
-                // this method call is resolved.
-                if let Some(receiver) = &receiver {
-                    while let Ok(Some(message)) = receiver.try_recv() {
-                        let topic = message.topic().to_string();
-                        let payload = String::from_utf8_lossy(message.payload()).into_owned();
-                        let _ = event_tx.send(MqttEvent::Message {
-                            generation,
-                            topic,
-                            payload,
-                        });
-                    }
-                }
-
-                std::thread::sleep(Duration::from_millis(25));
             }
-        })
-        .expect("failed to spawn MQTT supervisor thread");
+        }
+    }
+
+    if let Some(session) = session {
+        session.disconnect().await;
+    }
+}
+
+/// The session's next message; never resolves while disconnected.
+async fn incoming(session: &mut Option<Session>) -> Result<paho::Message, MqttError> {
+    match session {
+        Some(session) => session.recv().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Resolves at the next reconnect time; never if none is scheduled.
+async fn retry_time(next_retry: Option<Instant>) {
+    match next_retry {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
+    }
 }
 
 #[cfg(test)]

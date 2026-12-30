@@ -15,7 +15,7 @@ subraumctl --dry-run tui --view power --no-connect
 ```
 
 Open **Power** from the sidebar or Overview. **←/→** or **m** switches between
-15-minute averages and latest readings; **Enter** refreshes. The view reads on
+15-minute averages and latest readings; **r** refreshes. The view reads on
 entry and polls every 30 seconds while active, with at most one power request
 in flight. A mode change during a request discards the old-mode response and
 then reads the requested mode.
@@ -26,8 +26,9 @@ snapshot with a **STALE** error label and its actual sampling mode. Missing
 readings are `? W`, not zero.
 
 `--no-connect` disables automatic reads; explicit refreshes and mode changes
-still work. `--dry-run` prevents HTTP requests. MQTT `c/d/r` shortcuts retain
-their normal meaning. Reads and decoded responses appear in the traffic pane.
+still work. `--dry-run` prevents HTTP requests. The MQTT connection is
+controlled from the **C** menu, as on every tab. Reads you start and failed
+reads appear in the traffic pane; successful automatic polls are silent.
 
 ### History graphs (TUI only)
 
@@ -44,7 +45,8 @@ values; Total is read from `P∑`, never calculated from the phases.
 `--graph-minutes` sets any whole-minute window from 1 to 43200 (default: 60).
 `--graph-layout` defaults to `table`; `SUBRAUMCTL_GRAPH_MINUTES` and
 `SUBRAUMCTL_GRAPH_LAYOUT` set persistent startup defaults. History is read from
-InfluxDB using roughly 600 mean buckets per series, with gaps for missing data.
+InfluxDB using roughly 600 mean buckets per series, with gaps where the meter
+was silent for more than twice its usual interval.
 The table's average/latest setting does not affect graphs. Active graphs refresh
 every 30 seconds; failures retain the previous graph with its original range and
 a **STALE** label. The x-axis shows minutes relative to the query end, with its age.

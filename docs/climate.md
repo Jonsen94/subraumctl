@@ -12,15 +12,16 @@ subraumctl --dry-run tui --view climate --no-connect
 ```
 
 Open **Climate** from the sidebar or Overview. **←/→** or **m** switches sampling
-mode, **Enter** refreshes, and **↑/↓** scrolls locations. Both temperature (°C) and
+mode, **r** refreshes, and **↑/↓** scrolls locations. Both temperature (°C) and
 humidity (%) are shown, rounded to two decimals. The view reads on entry and
 refreshes every 30 seconds while active, with at most one request in flight.
 Changing mode requests new data; an in-flight response for the old mode is
 discarded before requesting the new mode.
 
 `--no-connect` disables automatic reads; explicit refresh and mode changes still
-work. `--dry-run` prevents HTTP requests. MQTT's `c/d/r` shortcuts retain their
-usual meaning. Requests and decoded replies appear in the traffic pane.
+work. `--dry-run` prevents HTTP requests. The MQTT connection is controlled
+from the **C** menu, as on every tab. Reads you start and failed reads appear
+in the traffic pane; successful automatic polls are silent.
 
 Failed refreshes keep the last successful snapshot with a **STALE** error label.
 The table always labels the mode of the displayed snapshot, even while a mode
@@ -38,7 +39,7 @@ subraumctl tui --view climate --graph-layout separate --graph-minutes 1440
 - **t** switches graphs between temperature (°C) and humidity (%), each with its
   own scale. Room colors and legend names are shared between layouts/metrics.
 - **+ / -** lengthens/shortens the window using presets from 1 minute to 30 days.
-- **↑/↓** scrolls separate charts when they do not all fit; **Enter** refreshes.
+- **↑/↓** scrolls separate charts when they do not all fit; **r** refreshes.
 
 `--graph-minutes` accepts any whole number from 1 to 43200 (default: 60).
 `--graph-layout` accepts `table` (default), `overlay`, or `separate`. Set defaults
@@ -47,7 +48,9 @@ its own window and layout during the session.
 
 Graphs query existing InfluxDB history immediately; there is no collection/warm-up
 period. Queries use roughly 600 equal time buckets per series, plotting the mean
-in each bucket. Missing buckets remain gaps. Graphs use bucket means independently
+in each bucket. A line is broken where two samples are more than twice the
+series' usual interval apart, so a sensor that reports slowly is still drawn as a
+line and an outage shows as a gap. Graphs use bucket means independently
 of the table's average/latest mode. The x-axis is minutes relative to the displayed
 query's end, whose age is shown; y-axes auto-scale. Only the active graph view polls
 (every 30 seconds). `--no-connect` disables automatic polling; graph selection,
@@ -130,7 +133,7 @@ queries, parsing and typed snapshots. The [power integration](power.md) reuses
 the transport and sampling modes with its own query, decoder and CLI/TUI/MCP
 presentation. `src/history.rs` owns shared bucketed climate/power history queries,
 validation, exact timestamps, units and JSON output. `src/tui/graphs/history.rs`
-converts these samples to chart coordinates and preserves gaps. Power values are
+converts these samples to chart coordinates and finds the gaps. Power values are
 converted to watts in the snapshot and history decoders.
 
 ## Verification

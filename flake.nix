@@ -19,7 +19,7 @@
 
       imports = [ inputs.treefmt-nix.flakeModule ];
 
-      perSystem = { system, ... }:
+      perSystem = { system, lib, ... }:
         let
           pkgs = import inputs.nixpkgs {
             inherit system;
@@ -44,15 +44,52 @@
             ];
           };
 
-          cargoArtifacts = craneLib.buildDepsOnly commonArgs;
+          # Every Cargo feature except `default`, read from the manifest so a new
+          # feature is checked without touching this file.
+          cargoFeatures = removeAttrs (fromTOML (builtins.readFile ./Cargo.toml)).features [ "default" ];
+          featureNames = builtins.attrNames cargoFeatures;
+          # Only features that enable something can change the dependency
+          # graph; all other features share the same dependency artifacts.
+          depFeatureNames = builtins.filter (name: cargoFeatures.${name} != [ ]) featureNames;
 
-          mcpArgs = commonArgs // {
-            cargoExtraArgs = "--features mcp";
+          # Every subset of a list, keeping the order of its elements.
+          subsets = lib.foldr (x: acc: acc ++ map (set: [ x ] ++ set) acc) [ [ ] ];
+
+          featureArgs = features:
+            "--locked --no-default-features"
+            + lib.optionalString (features != [ ]) " --features ${lib.concatStringsSep "," features}";
+          featureSetName = features:
+            if features == [ ] then "no-features" else lib.concatStringsSep "-" features;
+
+          # One dependency build per set of dependency-changing features.
+          depsArtifacts = lib.listToAttrs (map
+            (features: lib.nameValuePair (featureSetName features) (craneLib.buildDepsOnly (commonArgs // {
+              cargoExtraArgs = featureArgs features;
+            })))
+            (subsets depFeatureNames));
+
+          # Cargo arguments and matching dependency artifacts for a feature set.
+          argsFor = features: commonArgs // {
+            cargoArtifacts = depsArtifacts.${featureSetName (lib.intersectLists depFeatureNames features)};
+            cargoExtraArgs = featureArgs features;
           };
-          mcpArtifacts = craneLib.buildDepsOnly mcpArgs;
 
-          mkPackage = extraArgs: craneLib.buildPackage (commonArgs // {
-            inherit cargoArtifacts;
+          # Tests (which also build every target) and Clippy for every
+          # combination of features.
+          featureChecks = lib.listToAttrs (lib.concatMap
+            (features:
+              let name = featureSetName features; in [
+                (lib.nameValuePair "test-${name}" (craneLib.cargoTest (argsFor features)))
+                (lib.nameValuePair "clippy-${name}" (craneLib.cargoClippy (argsFor features // {
+                  cargoClippyExtraArgs = "--all-targets -- -D warnings";
+                })))
+              ])
+            (subsets featureNames));
+
+          # The tests run as flake checks for every feature combination, so the
+          # packages do not repeat them.
+          mkPackage = features: craneLib.buildPackage (argsFor features // {
+            doCheck = false;
 
             postFixup = ''
               mkdir -p $out/share/man/man1
@@ -74,28 +111,18 @@
             meta = {
               description = "MQTT CLI/TUI for the subraum";
               mainProgram = "subraumctl";
+              license = lib.licenses.wtfpl;
             };
-          } // extraArgs);
+          });
 
-          subraumctl = mkPackage { };
-          subraumctl-mcp = mkPackage {
-            cargoArtifacts = mcpArtifacts;
-            cargoExtraArgs = mcpArgs.cargoExtraArgs;
-          };
-          subraumctl-strichliste = mkPackage {
-            cargoExtraArgs = "--features strichliste";
-          };
-          subraumctl-mcp-strichliste = mkPackage {
-            cargoArtifacts = mcpArtifacts;
-            cargoExtraArgs = "--features mcp,strichliste";
-          };
+          subraumctl = mkPackage [ "strichliste" ];
+          subraumctl-mcp = mkPackage [ "mcp" "strichliste" ];
         in
         {
-          packages.default = subraumctl;
-          packages.subraumctl = subraumctl;
-          packages.subraumctl-mcp = subraumctl-mcp;
-          packages.subraumctl-strichliste = subraumctl-strichliste;
-          packages.subraumctl-mcp-strichliste = subraumctl-mcp-strichliste;
+          packages = {
+            inherit subraumctl subraumctl-mcp;
+            default = subraumctl;
+          };
 
           apps.default = {
             type = "app";
@@ -103,41 +130,9 @@
             meta.description = subraumctl.meta.description;
           };
 
-          checks = {
+          # treefmt-nix adds the formatting check.
+          checks = featureChecks // {
             inherit subraumctl subraumctl-mcp;
-
-            tests = craneLib.cargoTest (commonArgs // {
-              inherit cargoArtifacts;
-            });
-
-            clippy = craneLib.cargoClippy (commonArgs // {
-              inherit cargoArtifacts;
-              cargoClippyExtraArgs = "--all-targets -- -D warnings";
-            });
-
-            mcp-tests = craneLib.cargoTest (mcpArgs // {
-              cargoArtifacts = mcpArtifacts;
-            });
-
-            mcp-clippy = craneLib.cargoClippy (mcpArgs // {
-              cargoArtifacts = mcpArtifacts;
-              cargoClippyExtraArgs = "--all-targets -- -D warnings";
-            });
-
-            no-default-features-tests = craneLib.cargoTest (commonArgs // {
-              inherit cargoArtifacts;
-              cargoExtraArgs = "--no-default-features";
-            });
-
-            all-features-tests = craneLib.cargoTest (commonArgs // {
-              cargoArtifacts = mcpArtifacts;
-              cargoExtraArgs = "--all-features";
-            });
-
-            all-features-clippy = craneLib.cargoClippy (commonArgs // {
-              cargoArtifacts = mcpArtifacts;
-              cargoClippyExtraArgs = "--all-features --all-targets -- -D warnings";
-            });
           };
 
           devShells.default = pkgs.mkShell {

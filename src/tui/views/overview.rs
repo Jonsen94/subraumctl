@@ -7,6 +7,8 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{List, ListItem, Paragraph};
 
 use super::super::app::{App, FocusZone, Section};
+use super::super::display;
+use super::super::hits::{Hit, list_rows};
 use super::{focused_border, list_state, panel, selection_style};
 
 pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
@@ -40,8 +42,8 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         Line::from(format!("client-id: {}", app.options.mqtt.client_id)),
         Line::from(format!("generation: {}", app.mqtt_generation)),
         Line::from(format!(
-            "keep-alive: {}s",
-            app.options.mqtt.keep_alive.as_secs()
+            "keep-alive: {}",
+            display::duration(app.options.mqtt.keep_alive.as_secs())
         )),
     ];
     frame.render_widget(
@@ -77,9 +79,14 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         )]),
         Line::from("S toggles safe mode"),
         Line::from(if app.safe_mode {
-            "Device writes confirmed (including heating)"
+            "Confirms device writes and"
         } else {
             "commands are sent immediately"
+        }),
+        Line::from(if app.safe_mode {
+            "destructive actions"
+        } else {
+            ""
         }),
     ];
     frame.render_widget(
@@ -91,8 +98,8 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     let status = app
         .status
         .as_ref()
-        .map(|status| status.text.as_str())
-        .unwrap_or("no recent activity");
+        .map(|status| status.text.clone())
+        .unwrap_or_else(|| display::empty("recent activity"));
     let activity = vec![
         Line::from(status),
         Line::from(format!("traffic entries: {}", app.traffic.len())),
@@ -126,7 +133,10 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         )
         .highlight_style(selection_style(&app.theme))
         .highlight_symbol("> ");
-    frame.render_stateful_widget(list, rows[2], &mut list_state(Some(app.overview.focus)));
+    let mut state = list_state(Some(app.overview.focus));
+    frame.render_stateful_widget(list, rows[2], &mut state);
+    app.hits
+        .set_rows(Hit::OverviewSections, list_rows(rows[2]), state.offset());
 }
 
 fn description(section: Section) -> &'static str {

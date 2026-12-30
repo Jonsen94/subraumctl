@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use eyre::{Result, ensure, eyre};
 use serde_json::{Value, json};
 
-use crate::influx::{self, Options};
+use crate::influx::{self, Client};
 
 const BUCKETS: u64 = 600;
 pub const DEFAULT_MINUTES: u64 = 60;
@@ -96,7 +96,8 @@ pub fn query(domain: Domain, minutes: u64, now: u64) -> Result<String> {
     let window = minutes * 60_000;
     let step = window.div_ceil(BUCKETS);
     let start = now.saturating_sub(window);
-    let range = format!("time >= {start}ms AND time <= {now}ms");
+    // Half-open, so the window is exactly BUCKETS buckets and not one more.
+    let range = format!("time >= {start}ms AND time < {now}ms");
     let group = format!("time({step}ms, {}ms)", start % step);
     Ok(match domain {
         Domain::Climate => ["temp", "hum"].map(|measurement| {
@@ -108,9 +109,11 @@ pub fn query(domain: Domain, minutes: u64, now: u64) -> Result<String> {
     })
 }
 
-pub async fn read(options: &Options, domain: Domain, minutes: u64) -> Result<History> {
+pub async fn read(client: &Client, domain: Domain, minutes: u64) -> Result<History> {
     let now = influx::now_ms()?;
-    let response = influx::query(options, domain.database(), &query(domain, minutes, now)?).await?;
+    let response = client
+        .query(domain.database(), &query(domain, minutes, now)?)
+        .await?;
     decode(&response, domain, minutes, now)
 }
 

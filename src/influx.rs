@@ -28,8 +28,8 @@ impl Default for Options {
 impl Options {
     pub fn from_global(global: &crate::cli::GlobalArgs) -> Self {
         Self {
-            url: global.influx_url.clone(),
-            timeout: Duration::from_secs(global.influx_timeout),
+            url: global.services.influx.influx_url.clone(),
+            timeout: Duration::from_secs(global.services.influx.influx_timeout),
         }
     }
 }
@@ -73,40 +73,60 @@ pub fn now_ms() -> Result<u64> {
         .try_into()?)
 }
 
-/// GET only; request parameters are URL encoded, including Unicode databases.
-pub async fn query(options: &Options, database: &str, query: &str) -> Result<Value> {
-    let mut url = reqwest::Url::parse(&options.url).map_err(|_| eyre!("invalid InfluxDB URL"))?;
-    ensure!(
-        matches!(url.scheme(), "http" | "https"),
-        "InfluxDB requires HTTP or HTTPS"
-    );
-    url.query_pairs_mut()
-        .clear()
-        .append_pair("db", database)
-        .append_pair("q", query)
-        .append_pair("epoch", "ms");
-    let client = reqwest::Client::builder()
-        .timeout(options.timeout)
-        .build()
-        .map_err(|_| eyre!("could not create InfluxDB HTTP client"))?;
-    let response = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|_| eyre!("InfluxDB request failed or timed out"))?;
-    ensure!(
-        response.status().is_success(),
-        "InfluxDB HTTP status {}",
-        response.status()
-    );
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|_| eyre!("could not read InfluxDB response"))?;
-    let value: Value =
-        serde_json::from_slice(&bytes).map_err(|_| eyre!("invalid InfluxDB JSON"))?;
-    validate_response(&value)?;
-    Ok(value)
+/// One HTTP client for all queries of its owner (TUI worker, MCP backend, CLI
+/// invocation), so that polls reuse a kept-alive connection instead of
+/// connecting again for every query. Clones share the connection pool.
+#[derive(Clone, Debug)]
+pub struct Client {
+    http: reqwest::Client,
+    options: Options,
+}
+
+impl Client {
+    pub fn new(options: Options) -> Result<Self> {
+        let http = reqwest::Client::builder()
+            .timeout(options.timeout)
+            .build()
+            .map_err(|_| eyre!("could not create InfluxDB HTTP client"))?;
+        Ok(Self { http, options })
+    }
+
+    /// GET only; request parameters are URL encoded, including Unicode databases.
+    pub async fn query(&self, database: &str, query: &str) -> Result<Value> {
+        let options = &self.options;
+        let mut url =
+            reqwest::Url::parse(&options.url).map_err(|_| eyre!("invalid InfluxDB URL"))?;
+        ensure!(
+            matches!(url.scheme(), "http" | "https"),
+            "InfluxDB requires HTTP or HTTPS"
+        );
+        url.query_pairs_mut()
+            .clear()
+            .append_pair("db", database)
+            .append_pair("q", query)
+            .append_pair("epoch", "ms");
+        // The URL is only logged (see `-v`); errors name the kind of failure.
+        let response = self
+            .http
+            .get(url)
+            .send()
+            .await
+            .map_err(|error| crate::output::http_failure("InfluxDB", &options.url, &error))?;
+        let status = response.status();
+        if !status.is_success() {
+            let reason = format!("HTTP {}", status.as_u16());
+            crate::output::log_failed_url("InfluxDB", &options.url, &reason);
+            return Err(eyre!("InfluxDB returned {reason}"));
+        }
+        let bytes = response
+            .bytes()
+            .await
+            .map_err(|error| crate::output::http_failure("InfluxDB", &options.url, &error))?;
+        let value: Value =
+            serde_json::from_slice(&bytes).map_err(|_| eyre!("invalid InfluxDB JSON"))?;
+        validate_response(&value)?;
+        Ok(value)
+    }
 }
 
 pub fn validate_response(value: &Value) -> Result<&Vec<Value>> {

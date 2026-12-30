@@ -14,6 +14,7 @@ pub mod climate;
 pub mod color;
 pub mod commands;
 pub mod decode;
+pub mod edi;
 pub mod heizung;
 pub mod history;
 pub mod influx;
@@ -29,6 +30,7 @@ pub mod smoothiesaur;
 pub mod soundboard;
 #[cfg(feature = "strichliste")]
 pub mod strichliste;
+pub mod theme_file;
 pub mod tui;
 pub mod white_light;
 

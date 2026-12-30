@@ -19,6 +19,8 @@ pub struct State {
     pub matches: Vec<String>,
     pub truncated: bool,
     pub busy: bool,
+    /// The latest user command issued while busy.
+    pub queued: Option<Request>,
     pub error: Option<String>,
     pub message: String,
 }
@@ -28,14 +30,15 @@ impl Default for State {
         Self {
             tx: None,
             input: Input::default(),
-            editing: true,
+            editing: false,
             focus: 0,
             query: None,
             matches: Vec::new(),
             truncated: false,
             busy: false,
+            queued: None,
             error: None,
-            message: "Enter a query, then Enter to search".into(),
+            message: "Press / to type a query, then Enter to search".into(),
         }
     }
 }
@@ -52,8 +55,10 @@ pub fn spawn_worker(
     tx: UnboundedSender<Event>,
 ) {
     tokio::spawn(async move {
+        // One connection for the session, opened by the first request.
+        let client = transport::client(&options);
         while let Some(request) = rx.recv().await {
-            let result = transport::execute(&options, &request, dry_run)
+            let result = transport::execute_with(&client, &request, dry_run)
                 .await
                 .map_err(|error| error.to_string());
             if tx.send(Event { request, result }).is_err() {
@@ -95,10 +100,6 @@ impl App {
             KeyCode::End => self.soundboard.focus = count,
             KeyCode::Enter if self.soundboard.focus == 0 => self.soundboard.editing = true,
             KeyCode::Enter => {
-                if self.soundboard.busy {
-                    self.set_status("Soundboard is busy", StatusKind::Info);
-                    return;
-                }
                 let Some(sample) = self.soundboard.matches.get(self.soundboard.focus - 1) else {
                     return;
                 };
@@ -117,9 +118,24 @@ impl App {
         }
     }
 
+    /// `r`: repeat the last search.
+    pub(super) fn refresh_soundboard(&mut self) {
+        let Some(query) = self.soundboard.query.clone() else {
+            self.set_status("Nothing to refresh — search first", StatusKind::Info);
+            return;
+        };
+        match Request::search(query) {
+            Ok(request) => self.send_soundboard(request),
+            Err(error) => self.set_status(error.to_string(), StatusKind::Error),
+        }
+    }
+
     pub(super) fn send_soundboard(&mut self, request: Request) {
         if self.soundboard.busy {
-            self.set_status("Soundboard is busy", StatusKind::Info);
+            // A queued search has left the input like a sent one.
+            self.soundboard.editing &= !request.read_only();
+            self.soundboard.queued = Some(request);
+            self.announce_queued("Soundboard");
             return;
         }
         let entry = soundboard_traffic(
@@ -207,27 +223,23 @@ impl App {
                 StatusKind::Info
             },
         );
+        if let Some(request) = self.soundboard.queued.take() {
+            self.send_soundboard(request);
+        }
     }
 
     #[cfg(feature = "tui-mouse")]
     pub(super) fn handle_soundboard_click(
         &mut self,
         mouse: crossterm::event::MouseEvent,
-        area: ratatui::layout::Rect,
         double_click: bool,
     ) {
-        let rows = super::views::soundboard::areas(area);
-        let point = ratatui::layout::Position::new(mouse.column, mouse.row);
-        if rows[0].contains(point) {
+        use super::hits::Hit;
+        let (column, row) = (mouse.column, mouse.row);
+        if self.hits.contains(Hit::SoundboardSearch, column, row) {
             self.soundboard.focus = 0;
             self.soundboard.editing = true;
-        } else if rows[3].contains(point)
-            && mouse.row > rows[3].y
-            && mouse.row < rows[3].bottom().saturating_sub(1)
-        {
-            let height = rows[3].height.saturating_sub(2) as usize;
-            let start = self.soundboard.focus.saturating_sub(height.max(1));
-            let index = start + mouse.row.saturating_sub(rows[3].y + 1) as usize;
+        } else if let Some(index) = self.hits.row(Hit::SoundboardResults, column, row) {
             if index < self.soundboard.matches.len() {
                 self.soundboard.editing = false;
                 self.soundboard.focus = index + 1;
@@ -263,9 +275,11 @@ mod tests {
     use super::*;
     use crate::{
         cli::TuiView,
-        color::{Theme, ThemePreset},
-        mqtt::{MqttCommand, MqttOptions},
-        tui::TuiOptions,
+        mqtt::MqttCommand,
+        tui::{
+            TuiOptions,
+            testing::{self, Harness, press},
+        },
     };
     use crossterm::event::KeyModifiers;
     use tokio::sync::mpsc;
@@ -276,47 +290,15 @@ mod tests {
         UnboundedReceiver<MqttCommand>,
     ) {
         let (tx, rx) = mpsc::unbounded_channel();
-        let (mqtt_tx, mqtt_rx) = mpsc::unbounded_channel();
-        let mut app = App::new(
-            TuiOptions {
-                mqtt: MqttOptions::new("tcp://unused:1883"),
-                view: TuiView::Soundboard,
-                connect: false,
-                safe_mode: true,
-                theme: Theme::preset(ThemePreset::Dark),
-                theme_preset: ThemePreset::Dark,
-                smoothie_url: String::new(),
-                pizzamat: crate::pizzamat::Options::default(),
-                heizung: crate::heizung::Options {
-                    amqp_url: crate::heizung::DEFAULT_AMQP_URL.into(),
-                    timeout: std::time::Duration::from_secs(15),
-                },
-                music: crate::music::Options::default(),
-                soundboard: Options {
-                    amqp_url: "invalid://PRIVATE:SECRET@unused".into(),
-                    timeout: std::time::Duration::ZERO,
-                },
-                influx: crate::influx::Options::default(),
-                graph_minutes: 60,
-                #[cfg(feature = "strichliste")]
-                strichliste: crate::strichliste::Options::default(),
-                graph_layout: crate::cli::GraphLayout::Table,
-                verbose: 0,
-                dry_run: false,
+        let Harness { mut app, mqtt, .. } = testing::harness(TuiOptions {
+            soundboard: Options {
+                amqp_url: "invalid://PRIVATE:SECRET@unused".into(),
+                timeout: std::time::Duration::ZERO,
             },
-            mqtt_tx,
-            mpsc::unbounded_channel().0,
-            mpsc::unbounded_channel().0,
-            mpsc::unbounded_channel().0,
-            mpsc::unbounded_channel().0,
-            mpsc::unbounded_channel().0,
-        );
+            ..testing::options(TuiView::Soundboard)
+        });
         app.soundboard.tx = Some(tx);
-        (app, rx, mqtt_rx)
-    }
-
-    fn press(app: &mut App, code: KeyCode) {
-        app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+        (app, rx, mqtt)
     }
 
     fn results(app: &mut App) {
@@ -331,23 +313,15 @@ mod tests {
     }
 
     fn screen(app: &mut App) -> String {
-        let mut terminal =
-            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
-        terminal
-            .draw(|frame| crate::tui::ui::draw(frame, app))
-            .unwrap();
-        terminal
-            .backend()
-            .buffer()
-            .content()
-            .iter()
-            .map(|cell| cell.symbol())
-            .collect()
+        testing::screen(app, 80, 24)
     }
 
     #[test]
     fn input_owns_global_keys_until_escape_and_enter_alone_searches() {
         let (mut app, mut rx, mut mqtt) = app();
+        // The tab opens without capturing keys; `/` starts editing.
+        assert!(!app.soundboard.editing);
+        press(&mut app, KeyCode::Char('/'));
         for c in "qQcdr?S[]/".chars() {
             press(&mut app, KeyCode::Char(c));
         }
@@ -403,7 +377,10 @@ mod tests {
         press(&mut app, KeyCode::Enter);
         press(&mut app, KeyCode::Char('y'));
         assert_eq!(rx.try_recv().unwrap(), Request::play(" sample 0 ").unwrap());
+        // While busy a sample is still confirmed first; cancelled here.
         press(&mut app, KeyCode::Enter);
+        assert!(app.popup.is_some());
+        press(&mut app, KeyCode::Esc);
         assert!(rx.try_recv().is_err());
         app.handle_soundboard_event(Event {
             request: Request::play(" sample 0 ").unwrap(),
@@ -513,18 +490,15 @@ mod tests {
         let (mut app, mut rx, _) = app();
         app.soundboard.editing = false;
         results(&mut app);
-        let area = ratatui::layout::Rect::new(0, 0, 100, 40);
-        for (column, sends) in [(15, false), (25, true)] {
+        for (button, sends) in [("[ Cancel ]", false), ("[ Send ]", true)] {
             press(&mut app, KeyCode::Enter);
-            app.handle_mouse(
-                MouseEvent {
-                    kind: MouseEventKind::Down(MouseButton::Left),
-                    column,
-                    row: 14,
-                    modifiers: KeyModifiers::NONE,
-                },
-                area,
-            );
+            let (column, row) = testing::locate(&mut app, 100, 40, button);
+            app.handle_mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            });
             if sends {
                 assert_eq!(rx.try_recv().unwrap(), Request::play(" sample 0 ").unwrap());
             } else {

@@ -17,15 +17,25 @@ impl Drop for ChildGuard {
 }
 
 #[test]
-fn real_stdio_keeps_startup_warnings_off_the_protocol_stream() {
+fn real_stdio_keeps_warnings_and_paho_trace_off_the_protocol_stream() {
     let mut child = ChildGuard(
         Command::new(env!("CARGO_BIN_EXE_subraumctl"))
-            .args(["--quiet", "mcp", "--config"])
+            // Nothing listens on port 1: a paho client is created, no IO follows.
+            .args([
+                "--quiet",
+                "--broker",
+                "tcp://127.0.0.1:1",
+                "mcp",
+                "--config",
+            ])
             .arg(concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/tests/fixtures/mcp-warnings.toml"
             ))
             .env("RUST_LOG", "off")
+            // paho would write its trace to stdout, into the protocol stream.
+            .env("MQTT_C_CLIENT_TRACE", "ON")
+            .env("MQTT_C_CLIENT_TRACE_LEVEL", "PROTOCOL")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -81,51 +91,38 @@ fn real_stdio_keeps_startup_warnings_off_the_protocol_stream() {
         names,
         [
             "alert_led",
-            "alert_radiation",
-            "alert_sob",
             "climate_history",
             "climate_status",
-            "dmx",
-            "heizung_get",
             "heizung_rooms",
-            "heizung_set",
             "heizung_status",
-            "music_next",
-            "music_pause",
-            "music_play",
-            "music_previous",
-            "music_station",
             "music_stations",
             "music_status",
             "outlet",
-            "pizzamat_add",
-            "pizzamat_clear",
-            "pizzamat_commit",
-            "pizzamat_join",
             "pizzamat_list",
-            "pizzamat_lock",
-            "pizzamat_remove",
-            "pizzamat_reset",
-            "pizzamat_service_add",
-            "pizzamat_service_remove",
             "pizzamat_services",
-            "pizzamat_set_default",
-            "pizzamat_start",
-            "pizzamat_unlock",
             "power_history",
             "power_status",
+            "publish",
             "smoothiesaur_status",
             "status",
             #[cfg(feature = "strichliste")]
             "strichliste_balance",
             #[cfg(feature = "strichliste")]
             "strichliste_rank",
-            "system_telinit",
-            "white_light_apply",
             "white_light_cells",
             "white_light_status"
         ]
     );
+    writeln!(
+        stdin,
+        "{}",
+        json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "status"}})
+    )
+    .unwrap();
+    let response: Value =
+        serde_json::from_str(&rx.recv_timeout(Duration::from_secs(10)).unwrap()).unwrap();
+    assert_eq!(response["id"], 3);
+    assert_eq!(response["result"]["isError"], true);
     drop(stdin);
     let deadline = Instant::now() + Duration::from_secs(5);
     loop {
@@ -146,9 +143,9 @@ fn real_stdio_keeps_startup_warnings_off_the_protocol_stream() {
         .unwrap()
         .read_to_string(&mut stderr)
         .unwrap();
-    assert!(stderr.contains("'outlet' is enabled: this is dangerous and might break things"));
-    assert!(stderr.contains("'smoothiesaur' is enabled: this is dangerous and might break things"));
-    assert!(stderr.contains("'publish' is write-only; permission 'r' disables it"));
+    assert!(stderr.contains("'outlet' is write-enabled: this is dangerous and might break things"));
+    assert!(stderr.contains("'publish' is write-enabled: ANY MQTT topic and payload"));
+    assert!(stderr.contains("'dmx' is write-only; permission 'r' disables it"));
     assert_eq!(stderr.lines().count(), 3, "{stderr}");
 }
 

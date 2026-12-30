@@ -157,6 +157,16 @@ pub struct ColorPicker {
     pub role: ThemeRole,
     pub original_color: Color,
     pub rgb: (u8, u8, u8),
+    /// The picker's own HSV/HSL position. It is not re-derived from `rgb` on
+    /// every key, so the hue survives grey and black where RGB has none.
+    hue: f64,
+    /// HSV saturation and value in percent.
+    hsv: (f64, f64),
+    /// HSL saturation and lightness in percent.
+    hsl: (f64, f64),
+    /// The colour as given (current or preset default) while no component was
+    /// edited; it may be a terminal colour that `rgb` only approximates.
+    exact: Option<Color>,
     pub mode: ColorMode,
     pub component: usize,
     pub input: Option<Input>,
@@ -167,25 +177,68 @@ pub struct ColorPicker {
 
 impl ColorPicker {
     pub fn new(role: ThemeRole, current: Color, default_color: Color) -> Self {
-        let rgb = color_to_rgb(current);
-        Self {
+        let mut picker = Self {
             role,
             original_color: current,
-            rgb,
+            rgb: color_to_rgb(current),
+            hue: 0.0,
+            hsv: (0.0, 0.0),
+            hsl: (0.0, 0.0),
+            exact: Some(current),
             mode: ColorMode::Rgb,
             component: 0,
             input: None,
             palette: None,
             preview_original: false,
             default_color,
+        };
+        picker.sync_from_rgb(None);
+        picker
+    }
+
+    /// Bring the HSV/HSL state in line with `rgb`. The model being edited
+    /// (`edited`) keeps its own values, and components RGB cannot express (the
+    /// hue of a grey, the saturation of black or white) keep their last value.
+    fn sync_from_rgb(&mut self, edited: Option<ColorMode>) {
+        let (red, green, blue) = self.rgb;
+        let (hue, saturation, value) = rgb_to_hsv(red, green, blue);
+        let (_, hsl_saturation, lightness) = rgb_to_hsl(red, green, blue);
+        let grey = red == green && green == blue;
+        if edited.is_none() && !grey {
+            self.hue = hue;
         }
+        if edited != Some(ColorMode::Hsv) {
+            if value > 0.0 {
+                self.hsv.0 = saturation * 100.0;
+            }
+            self.hsv.1 = value * 100.0;
+        }
+        if edited != Some(ColorMode::Hsl) {
+            if lightness > 0.0 && lightness < 1.0 {
+                self.hsl.0 = hsl_saturation * 100.0;
+            }
+            self.hsl.1 = lightness * 100.0;
+        }
+    }
+
+    fn set_rgb(&mut self, rgb: (u8, u8, u8)) {
+        self.rgb = rgb;
+        self.exact = None;
+        self.preview_original = false;
+        self.sync_from_rgb(None);
+    }
+
+    /// Whether a text field (exact value or palette filter) is being edited.
+    pub fn text_active(&self) -> bool {
+        self.input.is_some() || self.palette.as_ref().is_some_and(|palette| palette.editing)
     }
 
     pub fn current_color(&self) -> Color {
         if self.preview_original {
             self.original_color
         } else {
-            Color::Rgb(self.rgb.0, self.rgb.1, self.rgb.2)
+            self.exact
+                .unwrap_or(Color::Rgb(self.rgb.0, self.rgb.1, self.rgb.2))
         }
     }
 
@@ -200,14 +253,8 @@ impl ColorPicker {
     pub fn component_values(&self) -> [f64; 3] {
         match self.mode {
             ColorMode::Rgb => [self.rgb.0 as f64, self.rgb.1 as f64, self.rgb.2 as f64],
-            ColorMode::Hsv => {
-                let (hue, saturation, value) = rgb_to_hsv(self.rgb.0, self.rgb.1, self.rgb.2);
-                [hue, saturation * 100.0, value * 100.0]
-            }
-            ColorMode::Hsl => {
-                let (hue, saturation, lightness) = rgb_to_hsl(self.rgb.0, self.rgb.1, self.rgb.2);
-                [hue, saturation * 100.0, lightness * 100.0]
-            }
+            ColorMode::Hsv => [self.hue, self.hsv.0, self.hsv.1],
+            ColorMode::Hsl => [self.hue, self.hsl.0, self.hsl.1],
         }
     }
 
@@ -225,8 +272,7 @@ impl ColorPicker {
                     self.palette = Some(palette);
                 }
                 PaletteOutcome::Selected(rgb) => {
-                    self.rgb = rgb;
-                    self.preview_original = false;
+                    self.set_rgb(rgb);
                     return PickerOutcome::Changed;
                 }
                 PaletteOutcome::Close => {}
@@ -300,8 +346,9 @@ impl ColorPicker {
                 PickerOutcome::Changed
             }
             KeyCode::Char('r') => {
-                self.rgb = color_to_rgb(self.default_color);
-                self.preview_original = false;
+                // Back to the active preset's value for this role, exactly.
+                self.set_rgb(color_to_rgb(self.default_color));
+                self.exact = Some(self.default_color);
                 PickerOutcome::Reset
             }
             KeyCode::Enter => PickerOutcome::Apply,
@@ -356,39 +403,39 @@ impl ColorPicker {
 
     pub fn set_component_value(&mut self, index: usize, value: f64) {
         let index = index.min(2);
-        match self.mode {
-            ColorMode::Rgb => {
-                let mut rgb = self.rgb;
-                let channel = value.round().clamp(0.0, 255.0) as u8;
-                match index {
-                    0 => rgb.0 = channel,
-                    1 => rgb.1 = channel,
-                    _ => rgb.2 = channel,
-                }
-                self.rgb = rgb;
+        let mode = self.mode;
+        if mode == ColorMode::Rgb {
+            let mut rgb = self.rgb;
+            let channel = value.round().clamp(0.0, 255.0) as u8;
+            match index {
+                0 => rgb.0 = channel,
+                1 => rgb.1 = channel,
+                _ => rgb.2 = channel,
             }
-            ColorMode::Hsv => {
-                let (hue, saturation, hsv_value) = rgb_to_hsv(self.rgb.0, self.rgb.1, self.rgb.2);
-                let mut values = [hue, saturation * 100.0, hsv_value * 100.0];
-                values[index] = value.clamp(0.0, if index == 0 { 360.0 } else { 100.0 });
-                self.rgb = hsv_to_rgb(
-                    values[0],
-                    (values[1] / 100.0).clamp(0.0, 1.0),
-                    (values[2] / 100.0).clamp(0.0, 1.0),
-                );
-            }
-            ColorMode::Hsl => {
-                let (hue, saturation, lightness) = rgb_to_hsl(self.rgb.0, self.rgb.1, self.rgb.2);
-                let mut values = [hue, saturation * 100.0, lightness * 100.0];
-                values[index] = value.clamp(0.0, if index == 0 { 360.0 } else { 100.0 });
-                self.rgb = hsl_to_rgb(
-                    values[0],
-                    (values[1] / 100.0).clamp(0.0, 1.0),
-                    (values[2] / 100.0).clamp(0.0, 1.0),
-                );
-            }
+            self.set_rgb(rgb);
+            return;
         }
+
+        let value = value.clamp(0.0, if index == 0 { 360.0 } else { 100.0 });
+        let pair = if mode == ColorMode::Hsv {
+            &mut self.hsv
+        } else {
+            &mut self.hsl
+        };
+        match index {
+            0 => self.hue = value,
+            1 => pair.0 = value,
+            _ => pair.1 = value,
+        }
+        let (saturation, level) = (pair.0 / 100.0, pair.1 / 100.0);
+        self.rgb = if mode == ColorMode::Hsv {
+            hsv_to_rgb(self.hue, saturation, level)
+        } else {
+            hsl_to_rgb(self.hue, saturation, level)
+        };
+        self.exact = None;
         self.preview_original = false;
+        self.sync_from_rgb(Some(mode));
     }
 }
 
@@ -475,6 +522,72 @@ mod tests {
         assert_eq!(picker.mode, ColorMode::Hsv);
         picker.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
         assert_eq!(picker.rgb, (1, 2, 3));
+    }
+
+    #[test]
+    fn hsv_sliders_keep_hue_and_saturation_through_grey_and_black() {
+        let mut picker =
+            ColorPicker::new(ThemeRole::Accent, Color::Rgb(128, 128, 128), Color::Reset);
+        picker.mode = ColorMode::Hsv;
+        picker.set_component_value(0, 200.0);
+        assert_eq!(picker.component_values()[0], 200.0);
+        picker.set_component_value(1, 50.0);
+        picker.set_component_value(2, 0.0);
+        assert_eq!(picker.rgb, (0, 0, 0));
+        picker.component = 2;
+        picker.adjust(60.0);
+        assert_eq!(picker.component_values(), [200.0, 50.0, 60.0]);
+        assert_eq!(picker.rgb, hsv_to_rgb(200.0, 0.5, 0.6));
+    }
+
+    #[test]
+    fn reset_and_untouched_apply_keep_the_exact_preset_color() {
+        let mut picker = ColorPicker::new(ThemeRole::Background, Color::Reset, Color::Reset);
+        // Applying without a change must not turn "terminal default" into grey.
+        assert_eq!(picker.current_color(), Color::Reset);
+        picker.set_component_value(0, 10.0);
+        assert_eq!(picker.current_color(), Color::Rgb(10, 200, 200));
+        picker.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
+        assert_eq!(picker.current_color(), Color::Reset);
+    }
+
+    #[test]
+    fn s_saves_the_theme_and_the_tab_marks_changed_roles() {
+        use crate::tui::testing;
+
+        let directory =
+            std::env::temp_dir().join(format!("subraumctl-theme-tab-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        let path = directory.join("subraumctl").join("theme.toml");
+        let mut options = testing::options(crate::cli::TuiView::Theme);
+        options.theme_file = Some(path.clone());
+        options
+            .theme
+            .set(ThemeRole::Accent, Color::Rgb(255, 136, 0));
+        let mut app = testing::app(options);
+        app.zone = crate::tui::app::FocusZone::Content;
+
+        let screen = testing::screen(&mut app, 100, 30);
+        assert!(screen.contains("#ff8800 *"), "{screen}");
+        assert_eq!(screen.matches(" * ").count(), 1, "{screen}");
+
+        testing::press(&mut app, KeyCode::Char('s'));
+        let status = app.status.as_ref().unwrap().text.clone();
+        assert_eq!(status, format!("Theme saved to {}", path.display()));
+        let stored = crate::theme_file::load(&path).unwrap().unwrap();
+        assert_eq!(stored.theme(), app.theme);
+
+        // A path that cannot be written is reported, not fatal.
+        app.options.theme_file = Some(path.join("below-a-file").join("theme.toml"));
+        testing::press(&mut app, KeyCode::Char('s'));
+        assert!(
+            app.status
+                .as_ref()
+                .unwrap()
+                .text
+                .starts_with("Theme not saved")
+        );
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]

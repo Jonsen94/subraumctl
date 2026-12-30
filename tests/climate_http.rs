@@ -86,7 +86,12 @@ fn malformed_or_partial_data_is_not_presented_as_missing_or_zero() {
 async fn reader_sends_encoded_batched_queries_and_preserves_sample_times() {
     for mode in [Mode::Average, Mode::Latest] {
         let (options, server) = server(200, fixture().to_string(), Duration::ZERO);
-        let snapshot = climate::read(&options, mode).await.unwrap();
+        let snapshot = climate::read(
+            &subraumctl::influx::Client::new(options.clone()).unwrap(),
+            mode,
+        )
+        .await
+        .unwrap();
         assert_eq!(snapshot.mode, mode);
         let request = server.join().unwrap();
         let target = request
@@ -114,21 +119,27 @@ async fn http_json_query_errors_and_timeouts_are_bounded_and_redacted() {
         (200, "{\"results\":[{\"error\":\"PRIVATE\"}]}"),
     ] {
         let (options, server) = server(status, body.into(), Duration::ZERO);
-        let error = climate::read(&options, Mode::Average)
-            .await
-            .unwrap_err()
-            .to_string();
+        let error = climate::read(
+            &subraumctl::influx::Client::new(options.clone()).unwrap(),
+            Mode::Average,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
         assert!(!error.contains("PRIVATE"));
         server.join().unwrap();
     }
     let (mut options, server) = server(200, fixture().to_string(), Duration::from_millis(150));
     options.timeout = Duration::from_millis(30);
     assert!(
-        climate::read(&options, Mode::Average)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("timed out")
+        climate::read(
+            &subraumctl::influx::Client::new(options.clone()).unwrap(),
+            Mode::Average
+        )
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("timed out")
     );
     server.join().unwrap();
 }
@@ -138,10 +149,10 @@ fn cli_supports_live_json_modes_and_offline_dry_runs() {
     let (options, server) = server(200, fixture().to_string(), Duration::ZERO);
     let result = Command::new(env!("CARGO_BIN_EXE_subraumctl"))
         .args([
+            "climate",
             "--influx-url",
             &options.url,
             "--json",
-            "climate",
             "status",
             "--mode",
             "latest",
@@ -160,11 +171,11 @@ fn cli_supports_live_json_modes_and_offline_dry_runs() {
     for mode in ["average", "latest"] {
         let result = Command::new(env!("CARGO_BIN_EXE_subraumctl"))
             .args([
+                "climate",
                 "--influx-url",
                 "invalid://unused",
                 "--dry-run",
                 "--json",
-                "climate",
                 "status",
                 "--watch",
                 "--mode",
@@ -174,7 +185,8 @@ fn cli_supports_live_json_modes_and_offline_dry_runs() {
             .unwrap();
         assert!(result.status.success());
         let value: Value = serde_json::from_slice(&result.stdout).unwrap();
-        assert_eq!(value["mode"], mode);
+        let aggregate = if mode == "latest" { "last(" } else { "mean(" };
+        assert!(value["payload"]["q"].as_str().unwrap().contains(aggregate));
         assert_eq!(value["dry_run"], true);
     }
     for args in [vec!["--mode", "invalid"], vec!["--interval", "0"]] {
@@ -185,4 +197,40 @@ fn cli_supports_live_json_modes_and_offline_dry_runs() {
             .unwrap();
         assert!(!result.status.success());
     }
+}
+
+#[tokio::test]
+async fn one_client_sends_its_queries_on_one_connection() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    // Accepts a single connection: a second one would never be answered.
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let body = fixture().to_string();
+        for _ in 0..2 {
+            let mut request = Vec::new();
+            let mut buffer = [0; 1024];
+            while !request.windows(4).any(|bytes| bytes == b"\r\n\r\n") {
+                let n = stream.read(&mut buffer).unwrap();
+                assert_ne!(n, 0);
+                request.extend_from_slice(&buffer[..n]);
+            }
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+    });
+    let client = subraumctl::influx::Client::new(subraumctl::influx::Options {
+        url: format!("http://{address}/query"),
+        timeout: Duration::from_secs(2),
+    })
+    .unwrap();
+    for _ in 0..2 {
+        climate::read(&client, Mode::Average).await.unwrap();
+    }
+    server.join().unwrap();
 }

@@ -5,7 +5,8 @@ use std::time::{Duration, Instant};
 use crossterm::event::{KeyCode, KeyEvent};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
-use super::app::{App, Section, StatusKind};
+use super::app::{App, Popup, Section, StatusKind};
+use super::safe_mode::{ConfirmChoice, PendingCommand};
 use super::traffic::{TrafficDirection, TrafficEntry, now_hms};
 use crate::music::{self, Options, Outcome, PlaybackStatus, Request, STATIONS, StationId};
 
@@ -24,6 +25,10 @@ pub struct State {
     pub updated: Option<Instant>,
     pub last_poll: Option<Instant>,
     pub busy: bool,
+    /// The request in flight was issued by the user, not by the poll.
+    pub announced: bool,
+    /// The latest user command issued while busy.
+    pub queued: Option<Request>,
     pub error: Option<String>,
     pub message: String,
 }
@@ -40,8 +45,11 @@ pub fn spawn_worker(
     tx: UnboundedSender<Event>,
 ) {
     tokio::spawn(async move {
+        // Polls and commands share one MPD connection.
+        let mut client = music::Client::new(options);
         while let Some(request) = rx.recv().await {
-            let result = music::execute(&options, &request, dry_run)
+            let result = client
+                .execute(&request, dry_run)
                 .await
                 .map_err(|error| error.to_string());
             if tx.send(Event { request, result }).is_err() {
@@ -97,7 +105,16 @@ impl App {
                     else {
                         return;
                     };
-                    self.request_music(Request::Station(id), true);
+                    // Starting a station replaces the queue, so safe mode
+                    // confirms it; play/pause/next/previous stay immediate.
+                    if self.safe_mode {
+                        self.popup = Some(Popup::ConfirmCommand {
+                            pending: PendingCommand::Music(Request::Station(id)),
+                            selected: ConfirmChoice::Cancel,
+                        });
+                    } else {
+                        self.request_music(Request::Station(id), true);
+                    }
                 }
             },
             _ => {}
@@ -120,10 +137,21 @@ impl App {
         );
     }
 
+    /// `r`: read the MPD status now.
+    pub(super) fn refresh_music(&mut self) {
+        self.request_music(Request::Status, true);
+    }
+
+    pub(super) fn send_music(&mut self, request: Request) {
+        self.request_music(request, true);
+    }
+
     fn request_music(&mut self, request: Request, announce: bool) {
         if self.music.busy {
+            // A poll is skipped; a user command waits for the worker.
             if announce {
-                self.set_status("Music is busy", StatusKind::Info);
+                self.music.queued = Some(request);
+                self.announce_queued("Music");
             }
             return;
         }
@@ -142,8 +170,13 @@ impl App {
             self.set_status("Music worker stopped", StatusKind::Error);
             return;
         }
-        self.traffic.push(entry);
+        // Polls stay out of the traffic pane and the status bar unless they
+        // fail.
+        if announce {
+            self.traffic.push(entry);
+        }
         self.music.busy = true;
+        self.music.announced = announce;
         self.music.last_poll = Some(Instant::now());
         if announce {
             self.music.message = "Talking to MPD…".into();
@@ -155,11 +188,13 @@ impl App {
         self.music.busy = false;
         match event.result {
             Ok(Outcome::Status(status)) => {
-                self.traffic.push(self.music_traffic(
-                    &event.request,
-                    TrafficDirection::Rx,
-                    status.display_title(),
-                ));
+                if self.music.announced {
+                    self.traffic.push(self.music_traffic(
+                        &event.request,
+                        TrafficDirection::Rx,
+                        status.display_title(),
+                    ));
+                }
                 self.music.error = None;
                 self.music.updated = Some(Instant::now());
                 self.music.message =
@@ -174,12 +209,14 @@ impl App {
                 ));
                 self.music.error = None;
                 self.music.message = "Command sent".into();
-                self.set_status("music command sent", StatusKind::Success);
-                self.request_music(Request::Status, false);
+                self.set_status("Music command sent", StatusKind::Success);
+                if self.music.queued.is_none() {
+                    self.request_music(Request::Status, false);
+                }
             }
             Ok(Outcome::DryRun { command }) => {
                 self.music.message = format!("dry-run: {command}");
-                self.set_status(format!("dry-run: {command}"), StatusKind::Info);
+                self.set_status(format!("Dry-run: {command}"), StatusKind::Info);
             }
             Err(error) => {
                 self.traffic.push(self.music_traffic(
@@ -189,8 +226,11 @@ impl App {
                 ));
                 self.music.error = Some(error.clone());
                 self.music.message = error.clone();
-                self.set_status(format!("music error: {error}"), StatusKind::Error);
+                self.set_status(format!("Music error: {error}"), StatusKind::Error);
             }
+        }
+        if let Some(request) = self.music.queued.take() {
+            self.request_music(request, true);
         }
     }
 

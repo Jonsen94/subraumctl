@@ -10,7 +10,8 @@ subraumctl --dry-run tui --view heizung --no-connect
 
 Open **Heizung** from the sidebar or Overview, using the usual Tab, arrow and
 Enter navigation. The view lists all six rooms with their last reported target
-and remaining time. A snapshot age is shown; these are setpoints, not measured
+and remaining time, which counts down from the last reading. The age of that
+reading is shown; these are setpoints, not measured
 temperatures. Unknown readings are `?` and failures preserve the last snapshot
 with an error message.
 
@@ -24,15 +25,16 @@ Controls follow the other device views:
 - **Enter** on **Apply** uses the current room selection, target and duration.
   The standard safe-mode dialog previews the command, defaults to Cancel and
   accepts `y` to send. **S** controls safe mode as elsewhere.
-- **Enter** on **Refresh status** reads all rooms without confirmation.
+- **r**, or **Enter** on **Refresh status**, reads all rooms without
+  confirmation.
 - **Ctrl+T** opens the usual traffic pane, including heating requests/replies.
 
 Status is read on the first visit unless `--no-connect` is set. It is also
 refreshed after an acknowledged write. Requests run in a background worker,
 with one heating operation in flight at a time. A failed readback is shown
 separately from the acknowledged setting; settings are never automatically
-replayed. The MQTT `c/d/r` shortcuts retain their existing behavior. Heating
-uses its own AMQP connection, like Pizzamat.
+replayed. The MQTT connection is controlled from the **C** menu, as on every
+tab. Heating uses its own AMQP connection, like Pizzamat.
 
 TUI, CLI and MCP share the same room/temperature/duration validation and send
 only the existing service's `get` and `set` commands.
@@ -96,18 +98,20 @@ phases each use the configured timeout, followed by at most two seconds for
 cleanup. Requests are never retried automatically: a timeout after publishing
 can mean a setting was applied. Read status before retrying.
 
-`--dry-run` validates inputs and prints the command/arguments without connecting,
-including for status/watch. `--json` emits one object per operation (one per
+`--dry-run` validates inputs and prints the AMQP publish in the
+[common dry-run format](cli.md#dry-runs) without connecting, including for
+status/watch. `--json` emits one object per operation (one per
 room for the static catalogue); `--quiet` suppresses human output.
 
 ## MCP
 
-The `heizung` permission group defaults to `w`. Set `heizung = "r"` for reads
-only or `heizung = "x"` to hide and disable every heating tool.
+The `heizung` permission group defaults to `r` (reads only). Set
+`heizung = "w"` to allow `heizung_set`, or `heizung = "x"` to hide and disable every heating tool.
 
 - `heizung_rooms`: static room catalogue, no arguments.
-- `heizung_get`, `heizung_status`: `{"rooms":["hack","make"]}`; omitted/empty
-  `rooms` reads all six. One-shot only.
+- `heizung_status`: `{"rooms":["hack","make"]}`; omitted/empty
+  `rooms` reads all six. One-shot only. Unlike the CLI JSON it reports
+  `remaining_minutes`, the unit `heizung_set` takes.
 - `heizung_set`: `{"rooms":["hack"],"temperature":21.5,"duration_minutes":120}`
   or `{"all":true,"temperature":20}`. Omitted duration defaults to 180.
 

@@ -1,59 +1,22 @@
 use super::*;
 use crate::{
     cli::TuiView,
-    color::{Theme, ThemePreset},
-    mqtt::MqttOptions,
-    tui::TuiOptions,
+    tui::{
+        TuiOptions,
+        testing::{self, Harness, press},
+    },
 };
-use crossterm::event::KeyModifiers;
-use tokio::sync::mpsc;
 
 fn app() -> (App, UnboundedReceiver<Request>) {
-    let (mqtt, _) = mpsc::unbounded_channel();
-    let (http, _) = mpsc::unbounded_channel();
-    let (pizza, rx) = mpsc::unbounded_channel();
-    let (heizung, _) = mpsc::unbounded_channel();
-    (
-        App::new(
-            TuiOptions {
-                mqtt: MqttOptions::new("tcp://unused:1883"),
-                view: TuiView::Pizzamat,
-                connect: false,
-                safe_mode: true,
-                theme: Theme::preset(ThemePreset::Dark),
-                theme_preset: ThemePreset::Dark,
-                smoothie_url: String::new(),
-                influx: crate::influx::Options::default(),
-                soundboard: crate::soundboard::Options::default(),
-                graph_minutes: 60,
-                #[cfg(feature = "strichliste")]
-                strichliste: crate::strichliste::Options::default(),
-                graph_layout: crate::cli::GraphLayout::Table,
-                pizzamat: Options {
-                    user: "alice".into(),
-                    ..Options::default()
-                },
-                heizung: crate::heizung::Options {
-                    amqp_url: "invalid://unused".into(),
-                    timeout: std::time::Duration::from_secs(1),
-                },
-                music: crate::music::Options::default(),
-                verbose: 0,
-                dry_run: true,
-            },
-            mqtt,
-            http,
-            pizza,
-            heizung,
-            mpsc::unbounded_channel().0,
-            mpsc::unbounded_channel().0,
-        ),
-        rx,
-    )
-}
-
-fn press(app: &mut App, code: KeyCode) {
-    app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+    let Harness { app, pizzamat, .. } = testing::harness(TuiOptions {
+        pizzamat: Options {
+            user: "alice".into(),
+            ..Options::default()
+        },
+        dry_run: true,
+        ..testing::options(TuiView::Pizzamat)
+    });
+    (app, pizzamat)
 }
 
 fn choose(app: &mut App, operation: Operation) {
@@ -66,17 +29,7 @@ fn choose(app: &mut App, operation: Operation) {
 }
 
 fn screen(app: &mut App) -> String {
-    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
-    terminal
-        .draw(|frame| crate::tui::ui::draw(frame, app))
-        .unwrap();
-    terminal
-        .backend()
-        .buffer()
-        .content
-        .iter()
-        .map(|cell| cell.symbol())
-        .collect()
+    testing::screen(app, 80, 24)
 }
 
 #[test]
@@ -95,14 +48,17 @@ fn food_input_accepts_global_keys_and_submits_with_safe_mode_on() {
     assert_eq!(request.args, "Quattro q [S] ? cdr");
     assert_eq!(request.user, "alice");
     assert!(app.pizzamat.busy);
+    // A command issued while busy waits for the worker instead of vanishing.
     choose(&mut app, Operation::Clear);
     assert!(rx.try_recv().is_err());
+    assert!(screen(&mut app).contains("queued"));
     app.handle_pizzamat_event(Event {
         request,
         result: Ok("Your order".into()),
     });
-    assert!(!app.pizzamat.busy);
     assert_eq!(app.pizzamat.response, "Your order");
+    assert_eq!(rx.try_recv().unwrap().operation, Operation::Clear);
+    assert!(app.pizzamat.busy);
 }
 
 #[test]
@@ -134,7 +90,7 @@ fn live_requests_work_without_mqtt() {
 }
 
 #[test]
-fn every_pizzamat_operation_bypasses_safe_mode() {
+fn safe_mode_confirms_only_destructive_pizzamat_operations() {
     for safe_mode in [true, false] {
         for operation in Operation::ALL {
             let (mut app, mut rx) = app();
@@ -143,6 +99,13 @@ fn every_pizzamat_operation_bypasses_safe_mode() {
             for _ in operation.fields() {
                 press(&mut app, KeyCode::Char('x'));
                 press(&mut app, KeyCode::Enter);
+            }
+            let destructive = matches!(operation, Operation::Reset | Operation::ServiceRemove);
+            if safe_mode && destructive {
+                // Cancel is the default; nothing is sent until confirmed.
+                assert!(app.popup.is_some(), "{operation:?}");
+                assert!(rx.try_recv().is_err());
+                press(&mut app, KeyCode::Char('y'));
             }
             assert!(app.popup.is_none(), "{operation:?}");
             assert_eq!(rx.try_recv().unwrap().operation, operation);

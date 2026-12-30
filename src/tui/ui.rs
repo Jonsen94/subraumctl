@@ -12,14 +12,21 @@ use tui_logger::TuiLoggerSmartWidget;
 
 use crate::color::Theme;
 
-use super::app::{App, FocusZone, Popup, Section, StatusKind, TextInputMode, TextInputState};
+use super::app::{
+    App, ConnectionAction, FocusZone, Popup, Section, StatusKind, TextInputMode, TextInputState,
+};
+use super::display;
+use super::hits::{Hit, list_rows};
 use super::keymap::{self, KeyBinding};
 use super::safe_mode::ConfirmChoice;
 use super::views::{self, selection_style, truncate};
 
 pub fn draw(frame: &mut Frame, app: &mut App) {
     let area = frame.area();
-    if area.width < 80 || area.height < 24 {
+    // Mouse hit-testing uses exactly the areas this frame draws.
+    app.hits.clear();
+    app.too_small = area.width < 80 || area.height < 24;
+    if app.too_small {
         draw_too_small(frame, area);
         return;
     }
@@ -49,6 +56,11 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         ])
         .split(area);
 
+    app.hits.set(Hit::Header, chunks[0]);
+    app.hits.set(Hit::Traffic, chunks[2]);
+    if app.show_log {
+        app.hits.set(Hit::Log, chunks[3]);
+    }
     draw_header(frame, chunks[0], app);
     let body = Layout::default()
         .direction(Direction::Horizontal)
@@ -152,11 +164,11 @@ fn draw_sidebar(frame: &mut Frame, area: Rect, app: &App) {
         )
         .highlight_style(selection_style(&app.theme))
         .highlight_symbol("> ");
-    frame.render_stateful_widget(
-        list,
-        area,
-        &mut views::list_state(Some(app.section.index())),
-    );
+    let mut state = views::list_state(Some(app.section.index()));
+    frame.render_stateful_widget(list, area, &mut state);
+    app.hits.set(Hit::Sidebar, area);
+    app.hits
+        .set_rows(Hit::SidebarRows, list_rows(area), state.offset());
 }
 
 fn draw_content(frame: &mut Frame, area: Rect, app: &mut App) {
@@ -183,6 +195,7 @@ fn draw_content(frame: &mut Frame, area: Rect, app: &mut App) {
             content_area = chunks[1];
         }
     }
+    app.hits.set(Hit::Content, content_area);
     views::draw(frame, content_area, app);
 }
 
@@ -203,7 +216,7 @@ fn draw_traffic(frame: &mut Frame, area: Rect, app: &App) {
 
     if entries.is_empty() {
         frame.render_widget(
-            Paragraph::new("no messages for this section yet").block(block),
+            Paragraph::new(display::empty("messages for this section yet")).block(block),
             area,
         );
         return;
@@ -254,6 +267,8 @@ fn draw_traffic(frame: &mut Frame, area: Rect, app: &App) {
     let mut state = ListState::default();
     state.select(state_selected);
     frame.render_stateful_widget(list, area, &mut state);
+    // Only the visible slice is handed to the list, starting at `start`.
+    app.hits.set_rows(Hit::TrafficRows, list_rows(area), start);
 }
 
 fn draw_app_log(frame: &mut Frame, area: Rect, app: &mut App) {
@@ -281,7 +296,8 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
             (status.text.clone(), Style::default().fg(color))
         }
         None => (
-            "? help   Ctrl+L log   Ctrl+T traffic   S safe mode".to_string(),
+            "? help   C connection   r refresh   Ctrl+L log   Ctrl+T traffic   S safe mode"
+                .to_string(),
             Style::default().fg(app.theme.muted),
         ),
     };
@@ -289,31 +305,24 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
-    let first = bindings_line(keymap::global_bindings(), &app.theme);
-    #[cfg(feature = "strichliste")]
-    let first = if app.section == Section::Strichliste && app.zone == FocusZone::Content {
-        let mut bindings = keymap::global_bindings().to_vec();
-        for binding in &mut bindings {
-            if binding.keys == "c/d/r" {
-                binding.keys = "c/d";
-            }
-        }
-        bindings_line(&bindings, &app.theme)
-    } else {
-        first
-    };
     let context = if app.zone == FocusZone::Content {
         keymap::section_bindings(app.section)
     } else {
         keymap::zone_bindings(app.zone)
     };
-    let second = bindings_line(context, &app.theme);
-    frame.render_widget(Paragraph::new(vec![first, second]), area);
+    let lines: Vec<Line> = [keymap::global_bindings(), context]
+        .into_iter()
+        .map(|bindings| bindings_line(&keymap::footer_hints(bindings, area.width), &app.theme))
+        .collect();
+    frame.render_widget(Paragraph::new(lines), area);
 }
 
 fn bindings_line(bindings: &[KeyBinding], theme: &Theme) -> Line<'static> {
     let mut spans = Vec::new();
     for binding in bindings {
+        if !spans.is_empty() {
+            spans.push(Span::raw(" ".repeat(keymap::FOOTER_GAP)));
+        }
         spans.push(Span::styled(
             binding.keys,
             Style::default()
@@ -321,11 +330,7 @@ fn bindings_line(bindings: &[KeyBinding], theme: &Theme) -> Line<'static> {
                 .add_modifier(Modifier::BOLD),
         ));
         spans.push(Span::raw(" "));
-        spans.push(Span::styled(
-            binding.action,
-            Style::default().fg(theme.muted),
-        ));
-        spans.push(Span::raw("  "));
+        spans.push(Span::styled(binding.hint, Style::default().fg(theme.muted)));
     }
     Line::from(spans)
 }
@@ -334,48 +339,16 @@ fn draw_popups(frame: &mut Frame, area: Rect, app: &App) {
     let Some(popup) = &app.popup else {
         return;
     };
+    if let Some(confirm) = Confirm::of(popup) {
+        render_confirm(frame, area, app, confirm);
+        return;
+    }
     match popup {
-        Popup::Quit { selected } => {
-            let lines = vec![
-                Line::from("Close subraumctl?"),
-                Line::from(""),
-                button_line(&app.theme, *selected, "Quit"),
-                Line::from(""),
-                Line::from(Span::styled(
-                    "y confirm   n/Esc/q cancel   Q force quit",
-                    Style::default().fg(app.theme.muted),
-                )),
-            ];
-            render_popup(frame, area, "Quit", lines, 50, 30, &app.theme);
-        }
-        Popup::SafeModeOff { selected } => {
-            let lines = vec![
-                Line::from("Disable safe mode?"),
-                Line::from("Commands will be sent without confirmation."),
-                Line::from(""),
-                button_line(&app.theme, *selected, "Disable"),
-                Line::from(""),
-                Line::from(Span::styled(
-                    "y confirm   n/Esc/q cancel",
-                    Style::default().fg(app.theme.muted),
-                )),
-            ];
-            render_popup(frame, area, "Safe mode", lines, 58, 32, &app.theme);
-        }
-        Popup::ConfirmCommand { pending, selected } => {
-            let mut lines: Vec<Line<'static>> = pending
-                .preview_lines(4)
-                .into_iter()
-                .map(owned_line)
-                .collect();
-            lines.push(Line::from(""));
-            lines.push(button_line(&app.theme, *selected, "Send"));
-            lines.push(Line::from(Span::styled(
-                "y send   Enter activates the selected button   n/Esc/q cancel",
-                Style::default().fg(app.theme.muted),
-            )));
-            render_popup(frame, area, "Confirm command", lines, 80, 50, &app.theme);
-        }
+        // Drawn by `render_confirm` above.
+        Popup::Quit { .. }
+        | Popup::SafeModeOff { .. }
+        | Popup::ConfirmCommand { .. }
+        | Popup::ThemeReset { .. } => {}
         Popup::Help { scroll } => {
             let popup_area = centered_rect(80, 85, area);
             frame.render_widget(Clear, popup_area);
@@ -390,12 +363,14 @@ fn draw_popups(frame: &mut Frame, area: Rect, app: &App) {
                 );
             let inner = block.inner(popup_area);
             frame.render_widget(block, popup_area);
-            frame.render_widget(
-                Paragraph::new(keymap::help_text())
-                    .scroll((*scroll, 0))
-                    .wrap(Wrap { trim: false }),
-                inner,
-            );
+            let help = Paragraph::new(keymap::help_text()).wrap(Wrap { trim: false });
+            // Scrolling stops when the last line reaches the bottom.
+            let end = help
+                .line_count(inner.width)
+                .saturating_sub(usize::from(inner.height))
+                .min(usize::from(u16::MAX)) as u16;
+            app.help_max_scroll.set(end);
+            frame.render_widget(help.scroll(((*scroll).min(end), 0)), inner);
         }
         Popup::TrafficDetail { entry } => {
             let detail = entry.detail();
@@ -453,7 +428,7 @@ fn draw_popups(frame: &mut Frame, area: Rect, app: &App) {
                     transaction
                         .comment
                         .as_deref()
-                        .unwrap_or("(none)")
+                        .unwrap_or(display::NONE)
                         .escape_debug(),
                 ))
                 .wrap(Wrap { trim: false })
@@ -464,19 +439,36 @@ fn draw_popups(frame: &mut Frame, area: Rect, app: &App) {
         Popup::ColorPicker { picker } => {
             views::theme::draw_picker(frame, centered_rect(75, 80, area), picker, &app.theme);
         }
-        Popup::ThemeReset { selected } => {
-            let lines = vec![
-                Line::from("Reset the whole theme?"),
-                Line::from("Every role returns to the selected preset."),
+        Popup::Connection { selected } => {
+            let mut lines = vec![
+                Line::from(vec![
+                    Span::raw("State:  "),
+                    Span::styled(
+                        app.connection.label(Instant::now()),
+                        Style::default().fg(app.connection_color()),
+                    ),
+                ]),
+                Line::from(format!("Broker: {}", app.options.mqtt.broker)),
                 Line::from(""),
-                button_line(&app.theme, *selected, "Reset"),
-                Line::from(""),
-                Line::from(Span::styled(
-                    "y confirm   n/Esc/q cancel",
-                    Style::default().fg(app.theme.muted),
-                )),
             ];
-            render_popup(frame, area, "Reset theme", lines, 56, 32, &app.theme);
+            for (index, action) in ConnectionAction::ALL.into_iter().enumerate() {
+                let style = if index == *selected {
+                    selection_style(&app.theme)
+                } else {
+                    Style::default()
+                };
+                let marker = if index == *selected { "> " } else { "  " };
+                lines.push(Line::from(Span::styled(
+                    format!("{marker}{:<12} {}", action.label(), action.key()),
+                    style,
+                )));
+            }
+            lines.push(Line::from(""));
+            lines.push(Line::from(Span::styled(
+                "↑↓ choose   Enter run   Esc/q close",
+                Style::default().fg(app.theme.muted),
+            )));
+            render_popup(frame, area, "MQTT connection", lines, 60, 50, &app.theme);
         }
     }
 }
@@ -604,6 +596,126 @@ fn button_line(theme: &Theme, selected: ConfirmChoice, confirm_label: &str) -> L
     ])
 }
 
+/// What a confirmation popup shows. All of them share one layout, one set of
+/// keys and one hint line; only the question and the confirm button differ.
+struct Confirm {
+    title: &'static str,
+    /// The question, above the buttons.
+    question: Vec<Line<'static>>,
+    selected: ConfirmChoice,
+    confirm_label: &'static str,
+    /// Width in percent of the terminal.
+    percent_x: u16,
+}
+
+impl Confirm {
+    fn of(popup: &Popup) -> Option<Self> {
+        let selected = popup.confirm_choice()?;
+        let lines = |lines: &[&str]| -> Vec<Line<'static>> {
+            lines
+                .iter()
+                .map(|line| owned_line(line.to_string()))
+                .collect()
+        };
+        let (title, question, confirm_label, percent_x) = match popup {
+            Popup::Quit { .. } => ("Quit", lines(&["Close subraumctl?"]), "Quit", 60),
+            Popup::SafeModeOff { .. } => (
+                "Safe mode",
+                lines(&[
+                    "Disable safe mode?",
+                    "Commands will be sent without confirmation.",
+                ]),
+                "Disable",
+                60,
+            ),
+            Popup::ThemeReset { .. } => (
+                "Reset theme",
+                lines(&[
+                    "Reset the whole theme?",
+                    "Every role returns to the selected preset.",
+                ]),
+                "Reset",
+                60,
+            ),
+            Popup::ConfirmCommand { pending, .. } => (
+                "Confirm command",
+                pending
+                    .preview_lines(4)
+                    .into_iter()
+                    .map(owned_line)
+                    .collect(),
+                "Send",
+                80,
+            ),
+            _ => return None,
+        };
+        Some(Self {
+            title,
+            question,
+            selected,
+            confirm_label,
+            percent_x,
+        })
+    }
+}
+
+const CONFIRM_HINT: &str = "y confirm   n/Esc/q cancel   Tab+Enter choose";
+
+/// The one confirmation popup: the question, a `[ Cancel ]   [ <confirm> ]`
+/// button line and the key hints, as high as its wrapped content. The buttons
+/// are recorded where they are drawn, after any wrapping of the lines above.
+fn render_confirm(frame: &mut Frame, area: Rect, app: &App, confirm: Confirm) {
+    let mut before = confirm.question;
+    before.push(Line::from(""));
+    let mut lines = before.clone();
+    lines.push(button_line(
+        &app.theme,
+        confirm.selected,
+        confirm.confirm_label,
+    ));
+    lines.push(Line::from(""));
+    lines.push(Line::from(Span::styled(
+        CONFIRM_HINT,
+        Style::default().fg(app.theme.muted),
+    )));
+
+    let width = (area.width.saturating_mul(confirm.percent_x) / 100).min(area.width);
+    let inner_width = width.saturating_sub(2);
+    let height = Paragraph::new(lines.clone())
+        .wrap(Wrap { trim: false })
+        .line_count(inner_width)
+        .saturating_add(2)
+        .min(usize::from(area.height)) as u16;
+    let popup_area = Rect {
+        x: area.x + (area.width - width) / 2,
+        y: area.y + (area.height - height) / 2,
+        width,
+        height,
+    };
+    let inner = render_popup_in(frame, popup_area, confirm.title, lines, &app.theme);
+
+    let above = Paragraph::new(before)
+        .wrap(Wrap { trim: false })
+        .line_count(inner.width)
+        .min(u16::MAX as usize) as u16;
+    let row = Rect {
+        y: inner.y.saturating_add(above),
+        height: 1,
+        ..inner
+    }
+    .intersection(inner);
+    let buttons = Layout::horizontal([
+        Constraint::Length("[ Cancel ]".len() as u16),
+        Constraint::Length(3),
+        Constraint::Length(confirm.confirm_label.len() as u16 + 4),
+        Constraint::Min(0),
+    ])
+    .split(row);
+    app.hits.set(Hit::PopupCancel, buttons[0]);
+    app.hits.set(Hit::PopupConfirm, buttons[2]);
+}
+
+/// Draws the popup and returns the area inside its border.
 fn render_popup(
     frame: &mut Frame,
     area: Rect,
@@ -612,8 +724,19 @@ fn render_popup(
     percent_x: u16,
     percent_y: u16,
     theme: &Theme,
-) {
+) -> Rect {
     let popup_area = centered_rect(percent_x, percent_y, area);
+    render_popup_in(frame, popup_area, title, lines, theme)
+}
+
+/// Draws the popup into `popup_area` and returns the area inside its border.
+fn render_popup_in(
+    frame: &mut Frame,
+    popup_area: Rect,
+    title: &str,
+    lines: Vec<Line<'static>>,
+    theme: &Theme,
+) -> Rect {
     frame.render_widget(Clear, popup_area);
     let block = Block::default()
         .borders(Borders::ALL)
@@ -623,6 +746,7 @@ fn render_popup(
     let inner = block.inner(popup_area);
     frame.render_widget(block, popup_area);
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
+    inner
 }
 
 fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {

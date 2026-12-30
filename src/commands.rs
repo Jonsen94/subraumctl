@@ -5,22 +5,24 @@ use std::io::Write;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use clap::CommandFactory;
-use eyre::{Result, WrapErr, eyre};
+use clap::{CommandFactory, ValueEnum};
+use eyre::{Result, WrapErr, ensure, eyre};
+use serde_json::json;
+use tokio::time::Instant as Deadline;
 
 use crate::action::{
     Action, ControlCommand, SmoothieRelay, TOPIC_ALERT_CONDITION, TOPIC_SMOOTHIE_PREFIX,
     TOPIC_WHITE_LIGHT_STATUS_PREFIX,
 };
 use crate::cli::{
-    AlertCommand, Cli, CliCommand, CompletionsArgs, GlobalArgs, ManArgs, MonitorArgs, MonitorKind,
-    MusicCommand, PublishArgs, SmoothieCommand, SubscribeArgs, SystemCommand, TuiArgs,
+    AlertCommand, AudioCommand, Cli, CliCommand, CompletionsArgs, GlobalArgs, ManArgs, MonitorArgs,
+    MonitorKind, MusicCommand, PublishArgs, SmoothieCommand, SubscribeArgs, SystemCommand, TuiArgs,
     WhiteLightCommand,
 };
 use crate::color::{Theme, ThemeRole, parse_color};
 use crate::decode::{parse_alert, parse_bool};
-use crate::mqtt::{self, MqttOptions};
-use crate::output;
+use crate::mqtt::{self, MqttOptions, Session};
+use crate::output::{self, DryRun};
 use crate::smoothiesaur::{
     FLOW_TOPIC, LASER_TOPIC, RELAY_TOPIC_PREFIX, SAFETY_TOPIC, SmoothieStatus, TEMP_TOPICS,
 };
@@ -33,7 +35,7 @@ pub async fn run(cli: Cli) -> Result<()> {
         crate::logging::init_cli(cli.global.verbose, cli.global.quiet);
     }
 
-    let global = cli.global.clone();
+    let global = cli.resolved_global();
     match cli.command {
         #[cfg(feature = "strichliste")]
         CliCommand::Strichliste(args) => crate::strichliste::cli::run(&global, args.command).await,
@@ -70,6 +72,32 @@ pub async fn run(cli: Cli) -> Result<()> {
             };
             execute_command(&global, &command).await
         }
+        CliCommand::Audio(args) => {
+            let command = match args.command {
+                AudioCommand::Mute { room } => ControlCommand::AudioMute { room, muted: true },
+                AudioCommand::Unmute { room } => ControlCommand::AudioMute { room, muted: false },
+                AudioCommand::Attach { room } => ControlCommand::AudioDetach {
+                    room,
+                    detached: false,
+                },
+                AudioCommand::Detach { room } => ControlCommand::AudioDetach {
+                    room,
+                    detached: true,
+                },
+                AudioCommand::Volume {
+                    room,
+                    percent,
+                    raise_maximum,
+                } => {
+                    ensure!(
+                        percent <= 100 || raise_maximum,
+                        "volume above 100 percent needs --raise-maximum"
+                    );
+                    ControlCommand::AudioVolume { room, percent }
+                }
+            };
+            execute_command(&global, &command).await
+        }
         CliCommand::Alert(args) => match args.command {
             AlertCommand::Radiation { target } => {
                 execute_command(&global, &ControlCommand::Radiation { target }).await
@@ -77,7 +105,7 @@ pub async fn run(cli: Cli) -> Result<()> {
             AlertCommand::Sob { sound } => {
                 execute_command(&global, &ControlCommand::Sob { sound }).await
             }
-            AlertCommand::Led { watch } => alert_led(&global, watch).await,
+            AlertCommand::Status { watch } => alert_led(&global, watch).await,
         },
         CliCommand::System(args) => match args.command {
             SystemCommand::Telinit { state } => {
@@ -103,8 +131,10 @@ pub async fn run(cli: Cli) -> Result<()> {
             }
             SmoothieCommand::Status { watch } => smoothie_status(&global, watch).await,
         },
-        CliCommand::Status => status(&global),
+        CliCommand::Status => status(&global).await,
         CliCommand::Heizung(args) => heizung(&global, args.command).await,
+        CliCommand::Pizzamat(args) => pizzamat(&global, args.command).await,
+        CliCommand::Soundboard(args) => soundboard(&global, args.command).await,
         CliCommand::Climate(args) => climate(&global, args.command).await,
         CliCommand::Power(args) => power(&global, args.command).await,
         CliCommand::Music(args) => music(&global, args.command).await,
@@ -123,24 +153,18 @@ async fn climate(global: &GlobalArgs, command: crate::cli::ClimateCommand) -> Re
         watch,
         interval,
     } = command;
-    if global.dry_run {
-        let preview = crate::climate::preview(mode, crate::influx::now_ms()?);
-        if global.json {
-            println!("{preview}");
-        } else if !global.quiet {
-            println!(
-                "dry-run: InfluxDB climate {}",
-                preview["query"].as_str().unwrap()
-            );
-        }
-        return Ok(());
-    }
     let options = crate::influx::Options::from_global(global);
+    if global.dry_run {
+        let query = crate::climate::query(mode, crate::influx::now_ms()?);
+        return influx_dry_run(global, &options, crate::climate::DATABASE, &query);
+    }
+    // One client for the whole invocation: --watch reuses its connection.
+    let client = crate::influx::Client::new(options)?;
     let shutdown = tokio::signal::ctrl_c();
     tokio::pin!(shutdown);
     loop {
         let snapshot = tokio::select! {
-            result = crate::climate::read(&options, mode) => result?,
+            result = crate::climate::read(&client, mode) => result?,
             result = &mut shutdown => { result?; return Ok(()); }
         };
         if global.json {
@@ -180,30 +204,38 @@ async fn climate(global: &GlobalArgs, command: crate::cli::ClimateCommand) -> Re
     }
 }
 
+fn influx_dry_run(
+    global: &GlobalArgs,
+    options: &crate::influx::Options,
+    database: &str,
+    query: &str,
+) -> Result<()> {
+    DryRun::http(
+        "GET",
+        &options.url,
+        serde_json::json!({"db": database, "q": query, "epoch": "ms"}),
+    )
+    .print(global.json, global.quiet)
+}
+
 async fn power(global: &GlobalArgs, command: crate::cli::PowerCommand) -> Result<()> {
     let crate::cli::PowerCommand::Status {
         mode,
         watch,
         interval,
     } = command;
-    if global.dry_run {
-        let preview = crate::power::preview(mode, crate::influx::now_ms()?);
-        if global.json {
-            println!("{preview}");
-        } else if !global.quiet {
-            println!(
-                "dry-run: InfluxDB power {}",
-                preview["query"].as_str().unwrap()
-            );
-        }
-        return Ok(());
-    }
     let options = crate::influx::Options::from_global(global);
+    if global.dry_run {
+        let query = crate::power::query(mode, crate::influx::now_ms()?);
+        return influx_dry_run(global, &options, crate::power::DATABASE, &query);
+    }
+    // One client for the whole invocation: --watch reuses its connection.
+    let client = crate::influx::Client::new(options)?;
     let shutdown = tokio::signal::ctrl_c();
     tokio::pin!(shutdown);
     loop {
         let snapshot = tokio::select! {
-            result = crate::power::read(&options, mode) => result?,
+            result = crate::power::read(&client, mode) => result?,
             result = &mut shutdown => { result?; return Ok(()); }
         };
         if global.json {
@@ -259,24 +291,21 @@ async fn music(global: &GlobalArgs, command: MusicCommand) -> Result<()> {
         MusicCommand::Status { watch, interval } => {
             let shutdown = tokio::signal::ctrl_c();
             tokio::pin!(shutdown);
+            // --watch polls on one MPD connection.
+            let mut client = music::Client::new(options.clone());
             loop {
+                if global.dry_run {
+                    return DryRun::mpd(&options.address, &Request::Status.command_preview())
+                        .print(global.json, global.quiet);
+                }
                 let outcome = tokio::select! {
-                    result = music::execute(&options, &Request::Status, global.dry_run) => result?,
+                    result = client.execute(&Request::Status, false) => result?,
                     result = &mut shutdown => { result?; return Ok(()); }
                 };
-                match outcome {
-                    Outcome::Status(status) => {
-                        print_music_status(&status, global.json, global.quiet)?
-                    }
-                    other => {
-                        if global.json {
-                            println!("{}", serde_json::to_string(&other.json())?);
-                        } else if !global.quiet {
-                            println!("dry-run: {}", Request::Status.command_preview());
-                        }
-                    }
+                if let Outcome::Status(status) = outcome {
+                    print_music_status(&status, global.json, global.quiet)?;
                 }
-                if !watch || global.dry_run {
+                if !watch {
                     return Ok(());
                 }
                 tokio::select! {
@@ -294,14 +323,15 @@ async fn music(global: &GlobalArgs, command: MusicCommand) -> Result<()> {
                 MusicCommand::Station { station } => Request::Station(station),
                 MusicCommand::Status { .. } | MusicCommand::Stations => unreachable!(),
             };
-            let outcome = music::execute(&options, &request, global.dry_run).await?;
+            if global.dry_run {
+                return DryRun::mpd(&options.address, &request.command_preview())
+                    .print(global.json, global.quiet);
+            }
+            let outcome = music::execute(&options, &request, false).await?;
             if global.json {
                 println!("{}", serde_json::to_string(&outcome.json())?);
             } else if !global.quiet {
-                match outcome {
-                    Outcome::DryRun { command } => println!("dry-run: {command}"),
-                    _ => println!("music: {} sent", request.command_preview()),
-                }
+                println!("music: {} sent", request.command_preview());
             }
             Ok(())
         }
@@ -367,11 +397,20 @@ async fn heizung(global: &GlobalArgs, command: crate::cli::HeizungCommand) -> Re
             0,
         ),
     };
-    let options = Options::from_global(global);
+    if global.dry_run {
+        return DryRun::amqp(
+            "cmd",
+            "heizung",
+            serde_json::json!({"cmd": "heizung", "args": request.args(), "user": "subraumctl"}),
+        )
+        .print(global.json, global.quiet);
+    }
+    // Watching reuses one connection; it is only opened by the first request.
+    let client = transport::client(&Options::from_global(global));
     let shutdown = tokio::signal::ctrl_c();
     tokio::pin!(shutdown);
     loop {
-        let operation = transport::execute(&options, &request, global.dry_run);
+        let operation = transport::execute_with(&client, &request, false);
         tokio::pin!(operation);
         let result = if watch {
             tokio::select! {
@@ -380,6 +419,7 @@ async fn heizung(global: &GlobalArgs, command: crate::cli::HeizungCommand) -> Re
                     signal?;
                     // Finish the bounded exchange so its private queue is closed.
                     let _ = operation.await;
+                    client.close().await;
                     return Ok(());
                 }
             }
@@ -389,9 +429,7 @@ async fn heizung(global: &GlobalArgs, command: crate::cli::HeizungCommand) -> Re
         if global.json {
             println!("{result}");
         } else if !global.quiet {
-            if global.dry_run {
-                println!("dry-run: AMQP cmd/heizung {}", request.args());
-            } else if result["acknowledged"] == true {
+            if result["acknowledged"] == true {
                 println!("heizung: acknowledged {}", request.args());
             } else if let Some(rooms) = result["rooms"].as_array() {
                 for room in rooms {
@@ -407,14 +445,139 @@ async fn heizung(global: &GlobalArgs, command: crate::cli::HeizungCommand) -> Re
                 }
             }
         }
-        if !watch || global.dry_run {
+        if !watch {
+            client.close().await;
             return Ok(());
         }
         tokio::select! {
             _ = tokio::time::sleep(Duration::from_secs(interval)) => {},
-            result = &mut shutdown => { result?; return Ok(()); }
+            result = &mut shutdown => {
+                client.close().await;
+                result?;
+                return Ok(());
+            }
         }
     }
+}
+
+async fn pizzamat(global: &GlobalArgs, command: crate::cli::PizzamatCommand) -> Result<()> {
+    use crate::cli::PizzamatCommand as Command;
+    use crate::pizzamat::{Operation, Options, Request, transport};
+
+    let (operation, fields) = match command {
+        Command::Status => (Operation::List, vec![]),
+        Command::Services => (Operation::Services, vec![]),
+        Command::Start { service } => (Operation::Init, vec![service]),
+        Command::Join => (Operation::Join, vec![]),
+        Command::Add { food } => (Operation::Add, vec![food.join(" ")]),
+        Command::Remove { food } => (Operation::Remove, vec![food.join(" ")]),
+        Command::Clear => (Operation::Clear, vec![]),
+        Command::Commit => (Operation::Commit, vec![]),
+        Command::Lock => (Operation::Lock, vec![]),
+        Command::Unlock => (Operation::Unlock, vec![]),
+        Command::Reset => (Operation::Reset, vec![]),
+        Command::SetDefault { service, food } => {
+            (Operation::SetDefault, vec![service, food.join(" ")])
+        }
+        Command::ServiceAdd {
+            name,
+            display_name,
+            description,
+            order_url,
+            menu_url,
+        } => (
+            Operation::ServiceAdd,
+            vec![name, display_name, description, order_url, menu_url],
+        ),
+        Command::ServiceRemove { service } => (Operation::ServiceRemove, vec![service]),
+    };
+    let mut options = Options::from_global(global);
+    if options.user.trim().is_empty() {
+        // Reads are not tied to a person; orders are.
+        ensure!(
+            operation.read_only(),
+            "set your Pizzamat identity with --pizzamat-user or SUBRAUMCTL_PIZZAMAT_USER"
+        );
+        options.user = crate::APP_NAME.into();
+    }
+    let request = Request::new(operation, &options.user, &fields)?;
+    if global.dry_run {
+        let command = request.command(options.debug);
+        return DryRun::amqp(
+            "cmd",
+            &command,
+            json!({"cmd": command, "args": request.args, "user": request.user}),
+        )
+        .print(global.json, global.quiet);
+    }
+    let result = transport::execute(&options, &request, false).await?;
+    if global.json {
+        println!(
+            "{}",
+            json!({"command": result["command"], "message": result["message"]})
+        );
+    } else if !global.quiet {
+        println!(
+            "{}",
+            output::escape_control_lines(result["message"].as_str().unwrap_or_default())
+        );
+    }
+    Ok(())
+}
+
+fn soundboard_options(global: &GlobalArgs) -> crate::soundboard::Options {
+    crate::soundboard::Options {
+        amqp_url: global.services.soundboard.soundboard_amqp_url.clone(),
+        timeout: Duration::from_secs(global.services.soundboard.soundboard_timeout),
+    }
+}
+
+async fn soundboard(global: &GlobalArgs, command: crate::cli::SoundboardCommand) -> Result<()> {
+    use crate::cli::SoundboardCommand as Command;
+    use crate::soundboard::{Request, Response, transport};
+
+    let request = match command {
+        Command::Search { query } => Request::search(query)?,
+        Command::Play { sample } => Request::play(sample)?,
+    };
+    if global.dry_run {
+        return DryRun::amqp(
+            "cmd",
+            request.command(),
+            json!({"cmd": request.command(), "args": request.args(), "user": "subraumctl"}),
+        )
+        .print(global.json, global.quiet);
+    }
+    match transport::execute(&soundboard_options(global), &request, false).await? {
+        Response::Search { matches, truncated } => {
+            if global.json {
+                println!("{}", json!({"matches": matches, "truncated": truncated}));
+            } else if !global.quiet {
+                for sample in &matches {
+                    println!("{}", output::escape_control(sample));
+                }
+                if matches.is_empty() {
+                    println!("No matching samples.");
+                }
+                if truncated {
+                    println!("(more matches exist; narrow the search)");
+                }
+            }
+        }
+        // The broker accepted the command; the service sends no reply.
+        Response::PlayPublished => {
+            if global.json {
+                println!("{}", json!({"published": true, "sample": request.args()}));
+            } else if !global.quiet {
+                println!(
+                    "soundboard: sent {} (playback is not confirmed)",
+                    output::escape_control(request.args())
+                );
+            }
+        }
+        Response::DryRun { .. } => {}
+    }
+    Ok(())
 }
 
 fn options_from_global(global: &GlobalArgs) -> MqttOptions {
@@ -424,26 +587,24 @@ fn options_from_global(global: &GlobalArgs) -> MqttOptions {
     }
     options.username = global.username.clone();
     options.password = global.password.clone();
-    options.keep_alive = Duration::from_secs(global.keep_alive.max(1));
-    options.connect_timeout = Duration::from_secs(global.connect_timeout.max(1));
+    options.keep_alive = Duration::from_secs(global.keep_alive);
+    options.connect_timeout = Duration::from_secs(global.connect_timeout);
     options.clean_session = !global.no_clean_session;
     options
 }
 
-fn wait_deadline(seconds: u64) -> Option<Instant> {
-    if seconds == 0 {
-        None
-    } else {
-        Some(Instant::now() + Duration::from_secs(seconds))
-    }
+fn wait_deadline(seconds: u64) -> Deadline {
+    // The CLI range-checks --wait, so this neither overflows nor means
+    // "forever": one-shot reads always end.
+    Deadline::now() + Duration::from_secs(seconds.clamp(1, 86400))
 }
 
 async fn execute_command(global: &GlobalArgs, command: &ControlCommand) -> Result<()> {
-    let actions = command.expand(&global.smoothiesaur_url)?;
+    let actions = command.expand(&global.services.smoothiesaur.smoothiesaur_url)?;
 
     if global.dry_run {
         for action in &actions {
-            output::print_action(action, global.json, global.quiet)?;
+            DryRun::action(action).print(global.json, global.quiet)?;
         }
         return Ok(());
     }
@@ -465,29 +626,19 @@ async fn execute_command(global: &GlobalArgs, command: &ControlCommand) -> Resul
         let options = options_from_global(global);
         let json = global.json;
         let quiet = global.quiet;
-        tokio::task::spawn_blocking(move || -> Result<()> {
-            let client = mqtt::connect_once(&options)?;
-            let mut result: Result<()> = Ok(());
-            for (topic, payload, retain) in mqtt_actions {
-                match mqtt::publish(&client, &topic, &payload, retain) {
-                    Ok(()) => {
-                        if let Err(err) =
-                            output::print_published(&topic, &payload, retain, json, quiet)
-                        {
-                            result = Err(err);
-                            break;
-                        }
-                    }
-                    Err(err) => {
-                        result = Err(err.into());
-                        break;
-                    }
-                }
+        let session = Session::connect(&options).await?;
+        let mut result: Result<()> = Ok(());
+        for (topic, payload, retain) in mqtt_actions {
+            result = match session.publish(&topic, &payload, retain).await {
+                Ok(()) => output::print_published(&topic, &payload, retain, json, quiet),
+                Err(err) => Err(err.into()),
+            };
+            if result.is_err() {
+                break;
             }
-            mqtt::disconnect(&client);
-            result
-        })
-        .await??;
+        }
+        session.disconnect().await;
+        result?;
     }
 
     if !http_actions.is_empty() {
@@ -500,12 +651,12 @@ async fn execute_command(global: &GlobalArgs, command: &ControlCommand) -> Resul
                 .header("Content-Type", "text/plain; charset=utf-8")
                 .body(body.clone())
                 .send()
-                .await?;
+                .await
+                .map_err(|error| output::http_failure("smoothiesaur", &url, &error))?;
             if !response.status().is_success() {
-                return Err(eyre!(
-                    "HTTP request to {url} failed with status {}",
-                    response.status()
-                ));
+                let reason = format!("HTTP {}", response.status().as_u16());
+                output::log_failed_url("smoothiesaur", &url, &reason);
+                return Err(eyre!("smoothiesaur returned {reason}"));
             }
             output::print_http_sent(&url, &body, global.json, global.quiet)?;
         }
@@ -514,76 +665,73 @@ async fn execute_command(global: &GlobalArgs, command: &ControlCommand) -> Resul
     Ok(())
 }
 
-fn stream_messages<F>(
+/// Print or collect messages until the deadline, `max_count` messages or an
+/// interrupt. A lost connection is an error.
+async fn stream_messages<F>(
     options: &MqttOptions,
     topics: &[String],
-    deadline: Option<Instant>,
+    deadline: Option<Deadline>,
     max_count: Option<usize>,
     mut on_message: F,
+) -> Result<usize>
+where
+    F: FnMut(&str, &str) -> Result<()>,
+{
+    let mut session = Session::open(options, topics).await?;
+    let mut seen = 0usize;
+    let result = async {
+        while max_count.is_none_or(|max| seen < max) {
+            let Some(message) = session.next(deadline).await? else {
+                break;
+            };
+            on_message(message.topic(), &message.payload_str())?;
+            seen += 1;
+        }
+        Ok(seen)
+    }
+    .await;
+    session.disconnect().await;
+    result
+}
+
+/// Stream until the deadline or an interrupt; the message count is irrelevant.
+async fn watch_messages<F>(
+    options: &MqttOptions,
+    topics: &[String],
+    deadline: Option<Deadline>,
+    on_message: F,
 ) -> Result<()>
 where
     F: FnMut(&str, &str) -> Result<()>,
 {
-    let client = mqtt::connect_once(options)?;
-    for topic in topics {
-        mqtt::subscribe(&client, topic)?;
-    }
-    let receiver = client.start_consuming();
-    let mut seen = 0usize;
-
-    loop {
-        if let Some(max) = max_count {
-            if seen >= max {
-                break;
-            }
-        }
-        let timeout = match deadline {
-            Some(deadline) => {
-                let remaining = deadline.saturating_duration_since(Instant::now());
-                if remaining.is_zero() {
-                    break;
-                }
-                remaining
-            }
-            None => Duration::from_millis(250),
-        };
-
-        match receiver.recv_timeout(timeout) {
-            Ok(Some(message)) => {
-                let topic = message.topic().to_string();
-                let payload = String::from_utf8_lossy(message.payload()).into_owned();
-                on_message(&topic, &payload)?;
-                seen += 1;
-            }
-            Ok(None) => break,
-            Err(_) => {
-                if deadline.is_some() || !client.is_connected() {
-                    break;
-                }
-            }
-        }
-    }
-
-    mqtt::disconnect(&client);
-    Ok(())
+    stream_messages(options, topics, deadline, None, on_message)
+        .await
+        .map(drop)
 }
 
-fn collect_messages(
+/// A one-shot read of retained status: it returns once all `expected` topics
+/// arrived or the broker has nothing more to send, at the latest after
+/// `--wait`.
+async fn collect_messages(
     options: &MqttOptions,
     topics: &[String],
-    deadline: Option<Instant>,
-    max_count: Option<usize>,
+    expected: &[String],
+    wait: u64,
 ) -> Result<Vec<(String, String)>> {
-    let mut messages = Vec::new();
-    stream_messages(options, topics, deadline, max_count, |topic, payload| {
-        messages.push((topic.to_string(), payload.to_string()));
-        Ok(())
-    })?;
-    Ok(messages)
+    let messages = mqtt::read(options, topics, expected, wait_deadline(wait)).await?;
+    Ok(messages
+        .iter()
+        .map(|message| {
+            (
+                message.topic().to_string(),
+                message.payload_str().into_owned(),
+            )
+        })
+        .collect())
 }
 
 async fn subscribe_command(global: &GlobalArgs, args: SubscribeArgs) -> Result<()> {
-    let deadline = wait_deadline(global.wait);
+    let deadline = Some(wait_deadline(global.wait));
     let max_count = if args.count == 0 {
         None
     } else {
@@ -591,23 +739,19 @@ async fn subscribe_command(global: &GlobalArgs, args: SubscribeArgs) -> Result<(
     };
 
     if global.dry_run {
-        return output::print_info(
-            &format!("dry-run: subscribe {}", args.topic),
-            global.json,
-            global.quiet,
-        );
+        return DryRun::mqtt_subscribe(&args.topic).print(global.json, global.quiet);
     }
 
     let options = options_from_global(global);
+    let wait = global.wait;
     let topic = args.topic;
     let json = global.json;
     let quiet = global.quiet;
-    tokio::task::spawn_blocking(move || -> Result<()> {
-        stream_messages(&options, &[topic], deadline, max_count, |topic, payload| {
-            output::print_message(topic, payload, json, quiet)
-        })
+    let seen = stream_messages(&options, &[topic], deadline, max_count, |topic, payload| {
+        output::print_message(topic, payload, json, quiet)
     })
-    .await??;
+    .await?;
+    ensure!(seen > 0, "no message received within {wait} s");
     Ok(())
 }
 
@@ -631,42 +775,61 @@ fn print_cells(json: bool, quiet: bool) -> Result<()> {
     Ok(())
 }
 
+/// One decoded status message: typed fields for `--json`, a sentence otherwise.
+struct Event {
+    json: serde_json::Value,
+    text: String,
+}
+
+impl Event {
+    fn print(&self, kind: Option<&str>, json: bool, quiet: bool) -> Result<()> {
+        if json {
+            let mut value = self.json.clone();
+            if let Some(kind) = kind {
+                value["kind"] = json!(kind);
+            }
+            println!("{value}");
+        } else if !quiet {
+            println!("{}", self.text);
+        }
+        Ok(())
+    }
+}
+
+fn alert_event(payload: &str) -> Event {
+    let state = parse_alert(payload);
+    Event {
+        json: json!({"alert": state.condition.name(), "dim": state.dim}),
+        text: format!("alert {}", state.condition.label()),
+    }
+}
+
+fn white_light_event(id: &str, on: Option<bool>) -> Event {
+    Event {
+        json: json!({"cell": id, "on": on}),
+        text: format!("white-light {id} = {}", bool_text(on)),
+    }
+}
+
 async fn alert_led(global: &GlobalArgs, watch: bool) -> Result<()> {
     let topic = TOPIC_ALERT_CONDITION.to_string();
     if global.dry_run {
-        return output::print_info(
-            &format!("dry-run: subscribe {topic}"),
-            global.json,
-            global.quiet,
-        );
+        return DryRun::mqtt_subscribe(&topic).print(global.json, global.quiet);
     }
     let options = options_from_global(global);
     let json = global.json;
     let quiet = global.quiet;
 
     if watch {
-        tokio::task::spawn_blocking(move || -> Result<()> {
-            stream_messages(&options, &[topic], None, None, |topic, payload| {
-                let state = parse_alert(payload);
-                output::print_decoded(
-                    topic,
-                    &format!("alert {}", state.condition.label()),
-                    json,
-                    quiet,
-                )
-            })
+        watch_messages(&options, &[topic], None, |_, payload| {
+            alert_event(payload).print(None, json, quiet)
         })
-        .await??;
+        .await?;
     } else {
-        let messages = collect_messages(&options, &[topic], wait_deadline(global.wait), Some(1))?;
-        if let Some((topic, payload)) = messages.first() {
-            let state = parse_alert(payload);
-            output::print_decoded(
-                topic,
-                &format!("alert {}", state.condition.label()),
-                json,
-                quiet,
-            )?;
+        let expected = [topic.clone()];
+        let messages = collect_messages(&options, &[topic], &expected, global.wait).await?;
+        if let Some((_, payload)) = messages.first() {
+            alert_event(payload).print(None, json, quiet)?;
         } else {
             return Err(eyre!("no alert condition received within the timeout"));
         }
@@ -677,51 +840,43 @@ async fn alert_led(global: &GlobalArgs, watch: bool) -> Result<()> {
 async fn white_light_status(global: &GlobalArgs, watch: bool) -> Result<()> {
     let topic = format!("{TOPIC_WHITE_LIGHT_STATUS_PREFIX}#");
     if global.dry_run {
-        return output::print_info(
-            &format!("dry-run: subscribe {topic}"),
-            global.json,
-            global.quiet,
-        );
+        return DryRun::mqtt_subscribe(&topic).print(global.json, global.quiet);
     }
     let options = options_from_global(global);
     let json = global.json;
     let quiet = global.quiet;
 
     if watch {
-        tokio::task::spawn_blocking(move || -> Result<()> {
-            stream_messages(&options, &[topic], None, None, |topic, payload| {
-                let id = topic
-                    .strip_prefix(TOPIC_WHITE_LIGHT_STATUS_PREFIX)
-                    .unwrap_or(topic);
-                let state = if parse_bool(payload) { "on" } else { "off" };
-                output::print_decoded(topic, &format!("white-light {id} = {state}"), json, quiet)
-            })
+        watch_messages(&options, &[topic], None, |topic, payload| {
+            let id = topic
+                .strip_prefix(TOPIC_WHITE_LIGHT_STATUS_PREFIX)
+                .unwrap_or(topic);
+            white_light_event(id, Some(parse_bool(payload))).print(None, json, quiet)
         })
-        .await??;
+        .await?;
     } else {
-        let messages = collect_messages(&options, &[topic], wait_deadline(global.wait), None)?;
-        let mut states: HashMap<String, String> = HashMap::new();
+        let expected = white_light::status_topics();
+        let messages = collect_messages(&options, &[topic], &expected, global.wait).await?;
+        ensure!(
+            !messages.is_empty(),
+            "no white-light status received within {} s",
+            global.wait
+        );
+        let mut states: HashMap<String, bool> = HashMap::new();
         for (topic, payload) in messages {
             let id = topic
                 .strip_prefix(TOPIC_WHITE_LIGHT_STATUS_PREFIX)
                 .unwrap_or(topic.as_str())
                 .to_string();
-            let state = if parse_bool(&payload) { "on" } else { "off" };
-            states.insert(id, state.to_string());
+            states.insert(id, parse_bool(&payload));
         }
         for cell in white_light::CELLS {
-            let state = states.remove(cell.id).unwrap_or_else(|| "?".to_string());
-            output::print_decoded(
-                cell.id,
-                &format!("white-light {} = {state}", cell.id),
-                json,
-                quiet,
-            )?;
+            white_light_event(cell.id, states.remove(cell.id)).print(None, json, quiet)?;
         }
         let mut extras: Vec<_> = states.into_iter().collect();
         extras.sort_by(|left, right| left.0.cmp(&right.0));
-        for (id, state) in extras {
-            output::print_decoded(&id, &format!("white-light {id} = {state}"), json, quiet)?;
+        for (id, on) in extras {
+            white_light_event(&id, Some(on)).print(None, json, quiet)?;
         }
     }
     Ok(())
@@ -730,57 +885,116 @@ async fn white_light_status(global: &GlobalArgs, watch: bool) -> Result<()> {
 async fn smoothie_status(global: &GlobalArgs, watch: bool) -> Result<()> {
     let topic = format!("{TOPIC_SMOOTHIE_PREFIX}#");
     if global.dry_run {
-        return output::print_info(
-            &format!("dry-run: subscribe {topic}"),
-            global.json,
-            global.quiet,
-        );
+        return DryRun::mqtt_subscribe(&topic).print(global.json, global.quiet);
     }
     let options = options_from_global(global);
     let json = global.json;
     let quiet = global.quiet;
 
     if watch {
-        tokio::task::spawn_blocking(move || -> Result<()> {
-            let mut status = SmoothieStatus::default();
-            stream_messages(&options, &[topic], None, None, |topic, payload| {
-                print_smoothie_message(&mut status, topic, payload, json, quiet)
-            })
+        let mut status = SmoothieStatus::default();
+        watch_messages(&options, &[topic], None, |topic, payload| {
+            smoothie_event(&mut status, topic, payload).print(None, json, quiet)
         })
-        .await??;
+        .await?;
     } else {
-        let messages = collect_messages(&options, &[topic], wait_deadline(global.wait), None)?;
+        let expected = crate::smoothiesaur::status_topics();
+        let messages = collect_messages(&options, &[topic], &expected, global.wait).await?;
+        ensure!(
+            !messages.is_empty(),
+            "no smoothiesaur status received within {} s",
+            global.wait
+        );
         let mut status = SmoothieStatus::default();
         for (topic, payload) in &messages {
             status.apply(topic, payload, Instant::now());
         }
-        print_smoothie_summary(&status, json, quiet)?;
+        // The rate is the change between spaced samples. A one-shot read sees
+        // one retained counter value, which says nothing about the rate.
+        status.flow_rate = None;
+        smoothie_summary(&status).print(None, json, quiet)?;
     }
     Ok(())
 }
 
-fn print_smoothie_message(
-    status: &mut SmoothieStatus,
-    topic: &str,
-    payload: &str,
-    json: bool,
-    quiet: bool,
-) -> Result<()> {
+/// The relay's command line name, as accepted by `smoothiesaur relay`.
+fn relay_name(relay: SmoothieRelay) -> String {
+    relay
+        .to_possible_value()
+        .map(|value| value.get_name().to_string())
+        .unwrap_or_default()
+}
+
+fn flow_text(status: &SmoothieStatus) -> String {
+    format!(
+        "smoothie flow raw={} rate={}",
+        opt_i64(status.flow_raw),
+        opt_f64(status.flow_rate)
+    )
+}
+
+fn flow_json(status: &SmoothieStatus) -> serde_json::Value {
+    json!({"raw": status.flow_raw, "rate": status.flow_rate})
+}
+
+fn laser_text(status: &SmoothieStatus) -> String {
+    format!(
+        "smoothie laser 8bit={} 16bit={} voltage={}",
+        opt_percent(status.laser.control_8),
+        opt_percent(status.laser.control_16),
+        opt_volts(status.laser.volts)
+    )
+}
+
+fn laser_json(status: &SmoothieStatus) -> serde_json::Value {
+    json!({
+        "control_8bit_percent": status.laser.control_8,
+        "control_16bit_percent": status.laser.control_16,
+        "volts": status.laser.volts,
+    })
+}
+
+/// Safety switches by label; all `null` until the first reading.
+fn safety_json(status: &SmoothieStatus) -> serde_json::Value {
+    let known = status.safety.is_some();
+    status
+        .safety_bits()
+        .into_iter()
+        .map(|(_, label, on)| (label.to_string(), json!(known.then_some(on))))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
+}
+
+fn safety_text(status: &SmoothieStatus) -> String {
+    let known = status.safety.is_some();
+    status
+        .safety_bits()
+        .into_iter()
+        .map(|(_, label, on)| {
+            format!(
+                "smoothie safety {label} = {}",
+                bool_text(known.then_some(on))
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Apply one `smoothie/#` message and describe what it changed.
+fn smoothie_event(status: &mut SmoothieStatus, topic: &str, payload: &str) -> Event {
     status.apply(topic, payload, Instant::now());
 
     if let Some(name) = topic.strip_prefix(RELAY_TOPIC_PREFIX) {
         let relay = SmoothieRelay::from_topic_name(name);
-        let label = match relay {
-            Some(relay) => relay.label(),
-            None => name,
+        // A relay this build does not know still has a readable payload.
+        let (name, label, on) = match relay {
+            Some(relay) => (relay_name(relay), relay.label(), status.relay(relay)),
+            None => (name.to_string(), name, Some(parse_bool(payload))),
         };
-        let state = relay.and_then(|relay| status.relay(relay));
-        return output::print_decoded(
-            topic,
-            &format!("smoothie relay {label} = {}", bool_text(state)),
-            json,
-            quiet,
-        );
+        return Event {
+            text: format!("smoothie relay {label} = {}", bool_text(on)),
+            json: json!({"relay": name, "on": on}),
+        };
     }
 
     if let Some(index) = TEMP_TOPICS
@@ -788,115 +1002,69 @@ fn print_smoothie_message(
         .position(|(temp_topic, _)| *temp_topic == topic)
     {
         let label = TEMP_TOPICS[index].1;
-        return output::print_decoded(
-            topic,
-            &format!("smoothie {label} = {}", temp_text(status.temps[index])),
-            json,
-            quiet,
-        );
+        return Event {
+            text: format!("smoothie {label} = {}", temp_text(status.temps[index])),
+            json: json!({"temperature": topic, "celsius": status.temps[index]}),
+        };
     }
 
     if topic == FLOW_TOPIC {
-        output::print_decoded(
-            topic,
-            &format!(
-                "smoothie flow raw={} rate={}",
-                opt_i64(status.flow_raw),
-                opt_f64(status.flow_rate)
-            ),
-            json,
-            quiet,
-        )
-    } else if topic == SAFETY_TOPIC {
-        let safety = status.safety;
-        for (_, label, on) in status.safety_bits() {
-            let state = if safety.is_some() {
-                bool_text(Some(on))
-            } else {
-                "?"
-            };
-            output::print_decoded(
-                topic,
-                &format!("smoothie safety {label} = {state}"),
-                json,
-                quiet,
-            )?;
+        Event {
+            text: flow_text(status),
+            json: json!({"flow": flow_json(status)}),
         }
-        Ok(())
+    } else if topic == SAFETY_TOPIC {
+        Event {
+            text: safety_text(status),
+            json: json!({"safety": safety_json(status)}),
+        }
     } else if topic == LASER_TOPIC {
-        output::print_decoded(
-            topic,
-            &format!(
-                "smoothie laser 8bit={} 16bit={} voltage={}",
-                opt_percent(status.laser.control_8),
-                opt_percent(status.laser.control_16),
-                opt_volts(status.laser.volts)
-            ),
-            json,
-            quiet,
-        )
+        Event {
+            text: laser_text(status),
+            json: json!({"laser": laser_json(status)}),
+        }
     } else {
-        output::print_decoded(topic, &format!("smoothie {topic} = {payload}"), json, quiet)
+        Event {
+            text: format!("smoothie {topic} = {payload}"),
+            json: json!({"topic": topic, "payload": payload}),
+        }
     }
 }
 
-fn print_smoothie_summary(status: &SmoothieStatus, json: bool, quiet: bool) -> Result<()> {
+/// Everything known after a one-shot read, as one object.
+fn smoothie_summary(status: &SmoothieStatus) -> Event {
+    let mut lines = Vec::new();
+    let mut relays = serde_json::Map::new();
     for relay in SmoothieRelay::ALL {
-        output::print_decoded(
-            "smoothie/relay",
-            &format!(
-                "smoothie relay {} = {}",
-                relay.label(),
-                bool_text(status.relay(relay))
-            ),
-            json,
-            quiet,
-        )?;
+        let on = status.relay(relay);
+        lines.push(format!(
+            "smoothie relay {} = {}",
+            relay.label(),
+            bool_text(on)
+        ));
+        relays.insert(relay_name(relay), json!(on));
     }
-    for (index, (_, label)) in TEMP_TOPICS.iter().enumerate() {
-        output::print_decoded(
-            "smoothie/temp",
-            &format!("smoothie {label} = {}", temp_text(status.temps[index])),
-            json,
-            quiet,
-        )?;
+    let mut temperatures = serde_json::Map::new();
+    for (index, (topic, label)) in TEMP_TOPICS.iter().enumerate() {
+        lines.push(format!(
+            "smoothie {label} = {}",
+            temp_text(status.temps[index])
+        ));
+        temperatures.insert(topic.to_string(), json!(status.temps[index]));
     }
-    output::print_decoded(
-        "smoothie/flow",
-        &format!(
-            "smoothie flow raw={} rate={}",
-            opt_i64(status.flow_raw),
-            opt_f64(status.flow_rate)
-        ),
-        json,
-        quiet,
-    )?;
-    let safety = status.safety;
-    for (_, label, on) in status.safety_bits() {
-        let state = if safety.is_some() {
-            bool_text(Some(on))
-        } else {
-            "?"
-        };
-        output::print_decoded(
-            "smoothie/safety",
-            &format!("smoothie safety {label} = {state}"),
-            json,
-            quiet,
-        )?;
+    lines.push(flow_text(status));
+    lines.push(safety_text(status));
+    lines.push(laser_text(status));
+    Event {
+        text: lines.join("\n"),
+        json: json!({
+            "relays": relays,
+            "temperatures_celsius": temperatures,
+            "flow": flow_json(status),
+            "safety": safety_json(status),
+            "laser": laser_json(status),
+        }),
     }
-    output::print_decoded(
-        "smoothie/laser",
-        &format!(
-            "smoothie laser 8bit={} 16bit={} voltage={}",
-            opt_percent(status.laser.control_8),
-            opt_percent(status.laser.control_16),
-            opt_volts(status.laser.volts)
-        ),
-        json,
-        quiet,
-    )?;
-    Ok(())
 }
 
 async fn monitor(global: &GlobalArgs, args: MonitorArgs) -> Result<()> {
@@ -915,100 +1083,62 @@ async fn monitor(global: &GlobalArgs, args: MonitorArgs) -> Result<()> {
     }
 
     if global.dry_run {
-        return output::print_info(
-            &format!("dry-run: subscribe {}", topics.join(", ")),
-            global.json,
-            global.quiet,
-        );
+        for topic in &topics {
+            DryRun::mqtt_subscribe(topic).print(global.json, global.quiet)?;
+        }
+        return Ok(());
     }
 
     let deadline = args.duration.and_then(|seconds| {
         if seconds == 0 {
             None
         } else {
-            Some(Instant::now() + Duration::from_secs(seconds))
+            Some(Deadline::now() + Duration::from_secs(seconds))
         }
     });
     let options = options_from_global(global);
     let json = global.json;
     let quiet = global.quiet;
 
-    tokio::task::spawn_blocking(move || -> Result<()> {
-        let mut smoothie = SmoothieStatus::default();
-        stream_messages(&options, &topics, deadline, None, |topic, payload| {
-            if topic.starts_with(TOPIC_SMOOTHIE_PREFIX) {
-                print_smoothie_message(&mut smoothie, topic, payload, json, quiet)
-            } else if let Some(id) = topic.strip_prefix(TOPIC_WHITE_LIGHT_STATUS_PREFIX) {
-                let state = if parse_bool(payload) { "on" } else { "off" };
-                output::print_decoded(topic, &format!("white-light {id} = {state}"), json, quiet)
-            } else if topic == TOPIC_ALERT_CONDITION {
-                let state = parse_alert(payload);
-                output::print_decoded(
-                    topic,
-                    &format!("alert {}", state.condition.label()),
-                    json,
-                    quiet,
-                )
-            } else {
-                output::print_message(topic, payload, json, quiet)
-            }
-        })
+    let mut smoothie = SmoothieStatus::default();
+    watch_messages(&options, &topics, deadline, |topic, payload| {
+        if topic.starts_with(TOPIC_SMOOTHIE_PREFIX) {
+            smoothie_event(&mut smoothie, topic, payload).print(Some("smoothiesaur"), json, quiet)
+        } else if let Some(id) = topic.strip_prefix(TOPIC_WHITE_LIGHT_STATUS_PREFIX) {
+            white_light_event(id, Some(parse_bool(payload))).print(Some("white-light"), json, quiet)
+        } else if topic == TOPIC_ALERT_CONDITION {
+            alert_event(payload).print(Some("alert"), json, quiet)
+        } else {
+            output::print_message(topic, payload, json, quiet)
+        }
     })
-    .await??;
-    Ok(())
+    .await
 }
 
-fn status(global: &GlobalArgs) -> Result<()> {
+async fn status(global: &GlobalArgs) -> Result<()> {
     if global.dry_run {
-        return output::print_info(
-            &format!(
-                "dry-run: broker {} client-id {}",
-                global.broker,
-                global.client_id.as_deref().unwrap_or("<generated>")
-            ),
-            global.json,
-            global.quiet,
-        );
+        return DryRun::mqtt_subscribe(TOPIC_ALERT_CONDITION).print(global.json, global.quiet);
     }
 
     let options = options_from_global(global);
-    let messages = collect_messages(
-        &options,
-        &[TOPIC_ALERT_CONDITION.to_string()],
-        wait_deadline(global.wait),
-        Some(1),
-    )?;
-
-    output::print_decoded(
-        "status",
-        &format!("broker: {}", global.broker),
-        global.json,
-        global.quiet,
-    )?;
-    output::print_decoded(
-        "status",
-        &format!("client-id: {}", options.client_id),
-        global.json,
-        global.quiet,
-    )?;
-    output::print_decoded("status", "connection: ok", global.json, global.quiet)?;
-    if let Some((topic, payload)) = messages.first() {
-        let state = parse_alert(payload);
-        output::print_decoded(
-            topic,
-            &format!("alert: {}", state.condition.label()),
-            global.json,
-            global.quiet,
-        )?;
-    } else {
-        output::print_decoded(
-            "status",
-            "alert: (none received)",
-            global.json,
-            global.quiet,
-        )?;
+    let topic = [TOPIC_ALERT_CONDITION.to_string()];
+    let messages = collect_messages(&options, &topic, &topic, global.wait).await?;
+    let alert = messages.first().map(|(_, payload)| parse_alert(payload));
+    Event {
+        json: json!({
+            "broker": global.broker,
+            "client_id": options.client_id,
+            "connected": true,
+            "alert": alert.map(|state| state.condition.name()),
+        }),
+        text: format!(
+            "broker: {}\nclient-id: {}\nconnection: ok\nalert: {}",
+            global.broker,
+            options.client_id,
+            alert.map_or("(none received)", |state| state.condition.label())
+        ),
     }
-    Ok(())
+    .print(None, global.json, global.quiet)
 }
 
 async fn publish(global: &GlobalArgs, args: PublishArgs) -> Result<()> {
@@ -1030,7 +1160,13 @@ async fn publish(global: &GlobalArgs, args: PublishArgs) -> Result<()> {
 }
 
 async fn run_tui(global: GlobalArgs, args: TuiArgs) -> Result<()> {
-    let mut theme = Theme::preset(args.theme);
+    // Precedence: preset < saved theme file < the color flags below.
+    let theme_file = crate::theme_file::default_path();
+    let resolved = match &theme_file {
+        Some(path) => crate::theme_file::resolve(args.theme, crate::theme_file::load(path), path),
+        None => crate::theme_file::resolve(args.theme, Ok(None), std::path::Path::new("")),
+    };
+    let mut theme = resolved.theme;
     apply_theme_color(
         &mut theme,
         ThemeRole::Background,
@@ -1098,17 +1234,16 @@ async fn run_tui(global: GlobalArgs, args: TuiArgs) -> Result<()> {
         connect: !args.no_connect,
         safe_mode: !args.no_safe_mode,
         theme,
-        theme_preset: args.theme,
-        smoothie_url: global.smoothiesaur_url.clone(),
+        theme_preset: resolved.preset,
+        theme_file,
+        theme_notice: resolved.notice,
+        smoothie_url: global.services.smoothiesaur.smoothiesaur_url.clone(),
         pizzamat: crate::pizzamat::Options::from_global(&global),
         heizung: crate::heizung::Options::from_global(&global),
         music: crate::music::Options::from_global(&global),
         #[cfg(feature = "strichliste")]
         strichliste: crate::strichliste::Options::from_global(&global),
-        soundboard: crate::soundboard::Options {
-            amqp_url: global.soundboard_amqp_url.clone(),
-            timeout: Duration::from_secs(global.soundboard_timeout),
-        },
+        soundboard: soundboard_options(&global),
         influx: crate::influx::Options::from_global(&global),
         graph_minutes: args.graph_minutes,
         graph_layout: args.graph_layout,
@@ -1135,12 +1270,17 @@ fn apply_theme_color(
 }
 
 fn render_man(args: ManArgs) -> Result<()> {
-    let command = Cli::command();
+    // `build` propagates the global options into every subcommand's page.
+    let mut command = Cli::command();
+    command.build();
 
     if let Some(name) = args.name {
         let subcommand = command
             .get_subcommands()
-            .find(|subcommand| subcommand.get_name() == name.as_str())
+            .find(|subcommand| {
+                subcommand.get_name() == name.as_str()
+                    || subcommand.get_all_aliases().any(|alias| alias == name)
+            })
             .ok_or_else(|| eyre!("unknown subcommand '{name}'"))?;
         let buffer = render_man_page(subcommand)?;
         if let Some(directory) = args.output_dir {

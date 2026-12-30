@@ -1,7 +1,8 @@
 # Pizzamat
 
-Pizzamat is available in the default TUI build and in MCP-enabled builds. It
-talks directly to EDI over AMQP. Orders remain on the Pizzamat service.
+Pizzamat is available on the command line, in the TUI and in MCP-enabled
+builds. It talks directly to EDI over AMQP. Orders remain on the Pizzamat
+service.
 
 ## Setup
 
@@ -33,7 +34,8 @@ The TUI's first action edits identity.
 
 Commands use the production `pizza-*` names regardless of how subraumctl was
 built. Use `--pizzamat-debug` for a debug Pizzamat server using `puzza-*` names.
-`--pizzamat-timeout` defaults to 15 seconds per connection/reply phase (1–120),
+`--pizzamat-timeout` (or `SUBRAUMCTL_PIZZAMAT_TIMEOUT`) defaults to 15 seconds
+per connection/reply phase (1–120),
 allowing time for the order-start announcements. No requests are retried
 automatically: a timeout can happen after an order change, so check the list
 before repeating a write. The EDI `cmd` and `msg` exchanges must already exist.
@@ -41,20 +43,70 @@ before repeating a write. The EDI `cmd` and `msg` exchanges must already exist.
 To preview commands without sending them:
 
 ```sh
-subraumctl --dry-run --pizzamat-user alice tui --view pizzamat --no-connect
+subraumctl --dry-run tui --pizzamat-user alice --view pizzamat --no-connect
 ```
 
 The existing `--no-connect` flag starts MQTT disconnected. Pizzamat opens its
 own AMQP connection per request and also works with MQTT disconnected.
+
+## CLI
+
+```sh
+export SUBRAUMCTL_PIZZAMAT_USER='joni'
+subraumctl pizzamat status                 # current orders; `get` is an alias
+subraumctl pizzamat services
+subraumctl pizzamat start pizza-place
+subraumctl pizzamat add Pizza Margherita   # words are joined with spaces
+subraumctl pizzamat add default            # your usual order
+subraumctl pizzamat remove Margherita      # case-sensitive substring
+subraumctl pizzamat commit
+subraumctl pizzamat lock
+```
+
+| Command | EDI command | Arguments |
+|---|---|---|
+| `status` (`get`) | `pizza-list` | none |
+| `services` | `pizza-services` | none |
+| `start <service>` | `pizza-init` | delivery service |
+| `join`, `clear`, `commit` | `pizza-join`, `pizza-clear`, `pizza-commit` | none |
+| `add <food…>` | `pizza-add` | food, or `default` |
+| `remove <food…>` | `pizza-rm` | substring of the food to remove |
+| `lock`, `unlock` | `pizza-lock`, `pizza-unlock` | none |
+| `reset` | `pizza-reset` | none; deletes everyone's orders |
+| `set-default <service> <food…>` | `pizza-set-default` | one-word service, food |
+| `service-add <name>` | `pizza-service-add` | `--display-name`, `--description`, `--order-url`, `--menu-url` (each defaults to `-`, meaning none) |
+| `service-remove <service>` | `pizza-service-rm` | delivery service |
+
+`pizza` is an alias of `pizzamat`. The Pizzamat options (`--pizzamat-user`,
+`--pizzamat-amqp-url`, `--pizzamat-debug`, `--pizzamat-timeout`) follow the
+command name: `subraumctl pizzamat --pizzamat-user alice add Funghi`.
+`status` and `services` work without an identity and then ask as `subraumctl`;
+every other command needs `--pizzamat-user` or `SUBRAUMCTL_PIZZAMAT_USER`.
+
+The service's reply is printed as it is. With `--json` the output is
+`{"command":"pizza-add","message":"…"}`. A reply means the command arrived,
+not that Pizzamat accepted it: read the message.
+
+No command asks for confirmation, including `reset` and `service-remove`.
+Preview any of them with `--dry-run`, which prints the command in the
+[common dry-run format](cli.md#dry-runs) and does not connect:
+
+```console
+$ subraumctl --dry-run pizzamat --pizzamat-user alice reset
+dry-run: amqp publish cmd/pizza-reset {"args":"","cmd":"pizza-reset","user":"alice"}
+```
 
 ## TUI
 
 Select an action with Up/Down and press Enter. Enter advances through text
 fields; Escape cancels. All characters, including `q`/`Q`, are accepted in text
 fields; Ctrl+C still quits. PgUp/PgDn scroll the response; Home returns to its
-top. Pizzamat actions run immediately, including when safe mode is on. For
-actions with fields, the final Enter submits the command; Escape cancels the
-unfinished form. The TUI's MQTT connect/disconnect controls do not affect
+top. **r** shows the current orders. Ordinary actions run immediately,
+including when safe mode is on. The two
+destructive ones, **Reset everyone's orders** and **Remove delivery service**,
+show the standard safe-mode confirmation first (Cancel is the default, `y`
+sends); with safe mode off they run immediately as well. For actions with
+fields, the final Enter submits the command; Escape cancels the unfinished form. The TUI's MQTT connect/disconnect controls do not affect
 Pizzamat requests.
 
 The typical sequence is **Show delivery services → Start order → Add food to my
@@ -75,8 +127,8 @@ does not itself mean the requested change was accepted; read the response.
 
 ## MCP
 
-The `pizzamat` permission group defaults to `w`; `r` exposes only list/services,
-and `x` hides and rejects all Pizzamat tools. The read tools expose participant
+The `pizzamat` permission group defaults to `r`, which exposes only
+list/services; `pizzamat = "w"` enables the order tools, and `x` hides and rejects all Pizzamat tools. The read tools expose participant
 names and food choices, as returned by Pizzamat.
 
 | Tool | Arguments |
@@ -102,7 +154,7 @@ connecting. No broker address or credentials are included in tool results.
 Open the TUI and select **Show orders** for a read-only round trip:
 
 ```sh
-subraumctl --pizzamat-user joni tui --view pizzamat --no-connect
+subraumctl tui --pizzamat-user joni --view pizzamat --no-connect
 ```
 
 - **Connection failed/timed out:** check DNS, access to port 5672, the AMQP

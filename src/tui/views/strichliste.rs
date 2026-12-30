@@ -7,10 +7,12 @@ use ratatui::{
 };
 
 use super::super::app::{App, FocusZone};
+use super::super::display;
+use super::super::hits::{Hit, list_rows};
 use super::super::strichliste::{ACTIONS, Step};
 use super::{focused_border, list_state, panel, selection_style};
 
-pub(crate) fn areas(area: Rect) -> std::rc::Rc<[Rect]> {
+fn areas(area: Rect) -> std::rc::Rc<[Rect]> {
     Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -22,7 +24,7 @@ pub(crate) fn areas(area: Rect) -> std::rc::Rc<[Rect]> {
         .split(area)
 }
 
-pub(crate) fn search_areas(area: Rect) -> std::rc::Rc<[Rect]> {
+fn search_areas(area: Rect) -> std::rc::Rc<[Rect]> {
     Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(3), Constraint::Min(3)])
@@ -33,7 +35,6 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
     let rows = areas(area);
     let state = &mut app.strichliste;
     let focused = app.zone == FocusZone::Content;
-    let stale = |yes| if yes { " (previous)" } else { "" };
     let balance = state
         .balance
         .map(|value| {
@@ -44,16 +45,16 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
                 format!("{} EUR", if rounded == "-0.00" { "0.00" } else { &rounded })
             }
         })
-        .unwrap_or_else(|| "not read".into());
+        .unwrap_or_else(|| display::UNKNOWN.into());
     let rank = state
         .rank
         .map(|(rank, score)| format!("{rank} (weighted purchases: {score})"))
-        .unwrap_or_else(|| "not read".into());
+        .unwrap_or_else(|| display::UNKNOWN.into());
     frame.render_widget(
         Paragraph::new(format!(
             "Balance: {balance}{}\nRank: {rank}{}",
-            stale(state.balance_stale),
-            stale(state.rank_stale),
+            display::stale_suffix(state.balance_stale),
+            display::stale_suffix(state.rank_stale),
         ))
         .block(panel(if state.full_precision {
             "Strichliste · full precision (p: round)"
@@ -63,7 +64,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
         rows[0],
     );
     let message = if state.busy {
-        format!("Busy: {}", state.message)
+        super::busy_label(&format!("Busy: {}", state.message), state.queued.is_some())
     } else if let Some(error) = &state.error {
         format!("Error: {error}")
     } else if state.message.is_empty() {
@@ -102,6 +103,9 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
                 frame.render_widget(
                     Paragraph::new(match form.step {
                         Step::Loading => "Loading recipients… You can type while waiting.",
+                        Step::Search if app.options.dry_run => {
+                            "Dry-run: recipients are not loaded. Type a name; Enter continues."
+                        }
                         Step::Search => "Recipients not loaded. Enter retries; Esc cancels.",
                         _ => "No matching recipients. Edit the search or / to clear.",
                     })
@@ -116,6 +120,11 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
                         .highlight_style(selection_style(&app.theme)),
                     parts[1],
                     &mut form.selection,
+                );
+                app.hits.set_rows(
+                    Hit::StrichlisteList,
+                    list_rows(parts[1]),
+                    form.selection.offset(),
                 );
             }
         } else {
@@ -136,6 +145,11 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
                 .recipient
                 .as_ref()
                 .map(|user| format!(" to {} (id {})", user.name.escape_debug(), user.id))
+                .or_else(|| {
+                    form.preview_recipient
+                        .as_ref()
+                        .map(|name| format!(" to {}", name.escape_debug()))
+                })
                 .unwrap_or_default();
             let amount = form
                 .amount
@@ -153,14 +167,10 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
         let total = state
             .transaction_total
             .map(|total| total.to_string())
-            .unwrap_or_else(|| "?".into());
+            .unwrap_or_else(|| display::UNKNOWN.into());
         let title = format!(
             "Recent transactions{} · {}-{}/{total}",
-            if state.transactions_stale {
-                " (previous)"
-            } else {
-                ""
-            },
+            display::stale_suffix(state.transactions_stale),
             if count == 0 {
                 0
             } else {
@@ -196,13 +206,18 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
                     rows[2],
                     &mut state.transaction_selection,
                 );
+                app.hits.set_rows(
+                    Hit::StrichlisteList,
+                    list_rows(rows[2]),
+                    state.transaction_selection.offset(),
+                );
             }
             transactions => {
                 frame.render_widget(
                     Paragraph::new(if transactions.is_some() {
-                        "No recent transactions."
+                        display::empty("recent transactions")
                     } else {
-                        "Transactions not read. Press r to refresh."
+                        display::unread("transactions")
                     })
                     .wrap(Wrap { trim: false })
                     .block(panel(&title)),
@@ -219,6 +234,9 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
             rows[2],
             &mut list_state(Some(state.focus)),
         );
+        // All actions always fit, so the list never scrolls.
+        app.hits
+            .set_rows(Hit::StrichlisteList, list_rows(rows[2]), 0);
     }
     frame.render_widget(
         Paragraph::new(if state.show_transactions {

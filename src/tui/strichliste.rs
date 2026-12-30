@@ -18,11 +18,17 @@ use crate::strichliste::{
 
 pub const ACTIONS: [&str; 4] = ["Pay", "Add credit", "Send to another user", "Transactions"];
 pub const REFRESH_INTERVAL: Duration = Duration::from_secs(10);
+/// The purchase rank pages through every user, so background polls read it
+/// only this often. A manual refresh or an own booking reads it at once.
+pub const RANK_INTERVAL: Duration = Duration::from_secs(5 * 60);
 
 #[derive(Clone, Debug)]
 pub enum Command {
     Refresh,
     RefreshAt(usize),
+    /// Background refresh at a transaction offset: balance and transactions,
+    /// and the rank only once it is due (see [`RANK_INTERVAL`]).
+    Poll(usize),
     Transactions(usize),
     LoadRecipients,
     Book {
@@ -34,6 +40,13 @@ pub enum Command {
         amount: f64,
         comment: String,
     },
+    /// Dry-run only: recipients are never loaded there, so the transfer is
+    /// previewed with the name as typed.
+    SendPreview {
+        recipient: String,
+        amount: f64,
+        comment: String,
+    },
 }
 
 impl Command {
@@ -42,10 +55,14 @@ impl Command {
             Self::Book { request, .. } => {
                 ensure!(request.value()?.is_some(), "expected pay or add")
             }
-            Self::Send { amount, .. } => {
+            Self::Send { amount, .. } | Self::SendPreview { amount, .. } => {
                 validate_amount(*amount)?;
             }
-            Self::LoadRecipients | Self::Refresh | Self::RefreshAt(_) | Self::Transactions(_) => {}
+            Self::LoadRecipients
+            | Self::Refresh
+            | Self::RefreshAt(_)
+            | Self::Poll(_)
+            | Self::Transactions(_) => {}
         }
         Ok(())
     }
@@ -55,6 +72,7 @@ impl Command {
             Self::Refresh | Self::RefreshAt(_) => {
                 vec!["Read your balance, purchase rank and recent transactions".into()]
             }
+            Self::Poll(_) => vec!["Read your balance and recent transactions".into()],
             Self::Transactions(offset) => vec![format!(
                 "Read {TRANSACTION_PAGE_SIZE} transactions at offset {offset}"
             )],
@@ -79,16 +97,48 @@ impl Command {
                 ),
                 format!("Comment: {}", comment.escape_debug()),
             ],
+            Self::SendPreview {
+                recipient,
+                amount,
+                comment,
+            } => vec![
+                format!(
+                    "Send {amount} EUR to {} (not looked up in dry-run)",
+                    recipient.escape_debug()
+                ),
+                format!("Comment: {}", comment.escape_debug()),
+            ],
         }
     }
+
+    /// A payment, top-up or transfer, as opposed to a read.
+    fn is_booking(&self) -> bool {
+        matches!(
+            self,
+            Self::Book { .. } | Self::Send { .. } | Self::SendPreview { .. }
+        )
+    }
+
+    /// Both are the same read, so the answer to `self` serves `other` too.
+    fn same_read(&self, other: &Self) -> bool {
+        match (self, other) {
+            // A poll may skip the rank, which a refresh the user asked for reads.
+            (Self::Poll(_), _) => false,
+            (Self::Transactions(a), Self::Transactions(b)) => a == b,
+            (Self::LoadRecipients, Self::LoadRecipients) => true,
+            _ => self.is_refresh() && other.is_refresh(),
+        }
+    }
+
     fn is_refresh(&self) -> bool {
-        matches!(self, Self::Refresh | Self::RefreshAt(_))
+        matches!(self, Self::Refresh | Self::RefreshAt(_) | Self::Poll(_))
     }
 }
 
 pub enum Response {
     Account {
         balance: Result<f64, String>,
+        /// From this refresh, or the last known rank where a poll skipped it.
         rank: Result<(u64, f64), String>,
         transactions: Result<TransactionPage, String>,
     },
@@ -125,23 +175,26 @@ pub struct Form {
     pub input: Input,
     pub amount: Option<f64>,
     pub recipient: Option<User>,
+    /// Recipient name typed in dry-run, where no recipients are loaded.
+    pub preview_recipient: Option<String>,
     pub all_recipients: Vec<User>,
     pub recipients: Vec<User>,
     pub selection: ListState,
 }
 
 impl Form {
-    fn new(kind: Kind) -> Self {
+    fn new(kind: Kind, dry_run: bool) -> Self {
         Self {
             kind,
-            step: if kind == Kind::Send {
-                Step::Loading
-            } else {
-                Step::Amount
+            step: match kind {
+                Kind::Send if dry_run => Step::Search,
+                Kind::Send => Step::Loading,
+                _ => Step::Amount,
             },
             input: Input::default(),
             amount: None,
             recipient: None,
+            preview_recipient: None,
             all_recipients: Vec::new(),
             recipients: Vec::new(),
             selection: ListState::default(),
@@ -161,12 +214,51 @@ impl Form {
             .select((!self.recipients.is_empty()).then_some(0));
     }
 
+    /// The booking this form describes once amount and comment are entered.
+    fn command(&self) -> Option<Command> {
+        let amount = self.amount?;
+        let comment = self.input.value().to_owned();
+        Some(match self.kind {
+            Kind::Pay => Command::Book {
+                request: Request::Pay(amount),
+                comment,
+            },
+            Kind::Add => Command::Book {
+                request: Request::Add(amount),
+                comment,
+            },
+            Kind::Send => match (&self.recipient, &self.preview_recipient) {
+                (Some(recipient), _) => Command::Send {
+                    recipient: recipient.clone(),
+                    amount,
+                    comment,
+                },
+                (None, Some(recipient)) => Command::SendPreview {
+                    recipient: recipient.clone(),
+                    amount,
+                    comment,
+                },
+                (None, None) => return None,
+            },
+        })
+    }
+
     pub fn title(&self) -> &'static str {
         match self.kind {
             Kind::Pay => "Pay",
             Kind::Add => "Add credit",
             Kind::Send => "Send",
         }
+    }
+}
+
+impl State {
+    /// A booking is with the worker or waiting for it.
+    fn booking_pending(&self) -> bool {
+        [&self.in_flight, &self.queued]
+            .into_iter()
+            .flatten()
+            .any(Command::is_booking)
     }
 }
 
@@ -187,6 +279,12 @@ pub struct State {
     pub transaction_next: Option<usize>,
     pub transaction_previous: Vec<usize>,
     pub busy: bool,
+    /// The latest user command issued while busy.
+    pub queued: Option<Command>,
+    /// What the worker is working on.
+    pub in_flight: Option<Command>,
+    /// The request in flight was issued by the user, not by the poll.
+    pub announced: bool,
     pub last_refresh: Option<Instant>,
     pub full_precision: bool,
     pub message: String,
@@ -194,77 +292,129 @@ pub struct State {
     pub form: Option<Form>,
 }
 
-async fn execute(options: Options, command: &Command, dry_run: bool) -> Result<Response> {
-    command.validate()?;
-    if dry_run {
-        return Ok(Response::DryRun);
+/// What the worker keeps between commands: one HTTP client, so that every
+/// request reuses its connection, and the last purchase rank.
+struct Worker {
+    options: Options,
+    dry_run: bool,
+    client: Option<Client>,
+    /// Last rank read and when; cleared when it has to be read again.
+    rank: Option<((u64, f64), Instant)>,
+    rank_interval: Duration,
+}
+
+impl Worker {
+    fn new(options: Options, dry_run: bool) -> Self {
+        Self {
+            options,
+            dry_run,
+            client: None,
+            rank: None,
+            rank_interval: RANK_INTERVAL,
+        }
     }
-    let client = Client::new(options)?;
-    match command {
-        Command::Refresh | Command::RefreshAt(_) => {
-            let offset = match command {
-                Command::RefreshAt(offset) => *offset,
-                _ => 0,
-            };
-            let (balance, transactions) = match client.account_snapshot_at(offset).await {
-                Ok(account) => (
-                    account.balance.map_err(|error| error.to_string()),
-                    account.transactions.map_err(|error| error.to_string()),
-                ),
-                Err(error) => (Err(error.to_string()), Err(error.to_string())),
-            };
-            let rank = client
-                .execute(&Request::Rank, "")
-                .await
-                .and_then(|value| {
-                    Ok((
-                        value["rank"]
-                            .as_u64()
-                            .ok_or_else(|| eyre!("missing rank"))?,
-                        value["weighted_count_of_purchases"]
-                            .as_f64()
-                            .ok_or_else(|| eyre!("missing purchase score"))?,
-                    ))
+
+    async fn execute(&mut self, command: &Command) -> Result<Response> {
+        command.validate()?;
+        if self.dry_run {
+            return Ok(Response::DryRun);
+        }
+        let client = match &self.client {
+            Some(client) => client,
+            // Fails while no user is configured; nothing is kept then.
+            None => self.client.insert(Client::new(self.options.clone())?),
+        };
+        match command {
+            Command::Refresh | Command::RefreshAt(_) | Command::Poll(_) => {
+                let offset = match command {
+                    Command::RefreshAt(offset) | Command::Poll(offset) => *offset,
+                    _ => 0,
+                };
+                let (balance, transactions) = match client.account_snapshot_at(offset).await {
+                    Ok(account) => (
+                        account.balance.map_err(|error| error.to_string()),
+                        account.transactions.map_err(|error| error.to_string()),
+                    ),
+                    Err(error) => (Err(error.to_string()), Err(error.to_string())),
+                };
+                let known = self
+                    .rank
+                    .filter(|(_, at)| {
+                        matches!(command, Command::Poll(_)) && at.elapsed() < self.rank_interval
+                    })
+                    .map(|(rank, _)| rank);
+                let rank = match known {
+                    Some(rank) => Ok(rank),
+                    None => {
+                        let rank = read_rank(client).await;
+                        // A failed read is tried again with the next refresh.
+                        self.rank = rank.as_ref().ok().map(|rank| (*rank, Instant::now()));
+                        rank.map_err(|error| error.to_string())
+                    }
+                };
+                Ok(Response::Account {
+                    balance,
+                    rank,
+                    transactions,
                 })
-                .map_err(|error| error.to_string());
-            Ok(Response::Account {
-                balance,
-                rank,
-                transactions,
-            })
-        }
-        Command::Transactions(offset) => Ok(Response::Transactions(
-            client.transactions(TRANSACTION_PAGE_SIZE, *offset).await?,
-        )),
-        Command::LoadRecipients => {
-            let current = client.current_user().await?;
-            let mut users: Vec<_> = client
-                .users()
-                .await?
-                .into_iter()
-                .filter(|user| user.id != current.id)
-                .collect();
-            users.sort_by(|a, b| {
-                a.name
-                    .to_lowercase()
-                    .cmp(&b.name.to_lowercase())
-                    .then(a.id.cmp(&b.id))
-            });
-            Ok(Response::Recipients(users))
-        }
-        Command::Book { request, comment } => {
-            client.execute(request, comment).await?;
-            Ok(Response::Submitted)
-        }
-        Command::Send {
-            recipient,
-            amount,
-            comment,
-        } => {
-            client.transfer(recipient, *amount, comment).await?;
-            Ok(Response::Submitted)
+            }
+            Command::Transactions(offset) => Ok(Response::Transactions(
+                client.transactions(TRANSACTION_PAGE_SIZE, *offset).await?,
+            )),
+            Command::LoadRecipients => {
+                let current = client.current_user().await?;
+                let mut users: Vec<_> = client
+                    .users()
+                    .await?
+                    .into_iter()
+                    .filter(|user| user.id != current.id)
+                    .collect();
+                users.sort_by(|a, b| {
+                    a.name
+                        .to_lowercase()
+                        .cmp(&b.name.to_lowercase())
+                        .then(a.id.cmp(&b.id))
+                });
+                Ok(Response::Recipients(users))
+            }
+            Command::Book { request, comment } => {
+                // Whatever the outcome, the booking may have moved the rank.
+                self.rank = None;
+                client.execute(request, comment).await?;
+                Ok(Response::Submitted)
+            }
+            Command::Send {
+                recipient,
+                amount,
+                comment,
+            } => {
+                self.rank = None;
+                client.transfer(recipient, *amount, comment).await?;
+                Ok(Response::Submitted)
+            }
+            Command::SendPreview { .. } => {
+                Err(eyre!("transfer preview is only available in dry-run"))
+            }
         }
     }
+}
+
+/// One command on a worker of its own.
+#[cfg(test)]
+async fn execute(options: Options, command: &Command, dry_run: bool) -> Result<Response> {
+    Worker::new(options, dry_run).execute(command).await
+}
+
+async fn read_rank(client: &Client) -> Result<(u64, f64)> {
+    let value = client.execute(&Request::Rank, "").await?;
+    Ok((
+        value["rank"]
+            .as_u64()
+            .ok_or_else(|| eyre!("missing rank"))?,
+        value["weighted_count_of_purchases"]
+            .as_f64()
+            .ok_or_else(|| eyre!("missing purchase score"))?,
+    ))
 }
 
 pub fn spawn_worker(
@@ -274,10 +424,9 @@ pub fn spawn_worker(
     tx: UnboundedSender<Event>,
 ) {
     tokio::spawn(async move {
+        let mut worker = Worker::new(options, dry_run);
         while let Some(command) = rx.recv().await {
-            let result = execute(options.clone(), &command, dry_run)
-                .await
-                .map_err(|e| e.to_string());
+            let result = worker.execute(&command).await.map_err(|e| e.to_string());
             if tx.send(Event { command, result }).is_err() {
                 break;
             }
@@ -297,8 +446,13 @@ impl App {
                 .last_refresh
                 .is_none_or(|at| at.elapsed() >= REFRESH_INTERVAL)
         {
-            self.send_strichliste(Command::Refresh);
+            self.dispatch_strichliste(Command::Poll(self.strichliste.transaction_offset), false);
         }
+    }
+
+    /// `r`: read balance, rank and transactions now.
+    pub(super) fn refresh_strichliste(&mut self) {
+        self.send_strichliste(Command::Refresh);
     }
 
     pub(super) fn handle_strichliste_key(&mut self, key: KeyEvent) {
@@ -330,7 +484,6 @@ impl App {
                 .select((count > 0).then_some(index));
             match key.code {
                 KeyCode::Esc | KeyCode::Char('q') => self.strichliste.show_transactions = false,
-                KeyCode::Char('r') => self.send_strichliste(Command::Refresh),
                 KeyCode::Char('n') => {
                     if let Some(offset) = self.strichliste.transaction_next {
                         self.send_strichliste(Command::Transactions(offset));
@@ -381,11 +534,10 @@ impl App {
             KeyCode::Down => self.strichliste.focus = (self.strichliste.focus + 1) % ACTIONS.len(),
             KeyCode::Home => self.strichliste.focus = 0,
             KeyCode::End => self.strichliste.focus = ACTIONS.len() - 1,
-            KeyCode::Char('r') => self.send_strichliste(Command::Refresh),
             KeyCode::Char('p') => {
                 self.strichliste.full_precision = !self.strichliste.full_precision
             }
-            KeyCode::Enter if !self.strichliste.busy => {
+            KeyCode::Enter => {
                 if self.strichliste.focus == 3 {
                     self.strichliste.show_transactions = true;
                     return;
@@ -395,9 +547,11 @@ impl App {
                     1 => Kind::Add,
                     _ => Kind::Send,
                 };
-                self.strichliste.form = Some(Form::new(kind));
+                // A new action starts clean, without the previous outcome.
                 self.strichliste.error = None;
-                if kind == Kind::Send {
+                self.strichliste.message.clear();
+                self.strichliste.form = Some(Form::new(kind, self.options.dry_run));
+                if kind == Kind::Send && !self.options.dry_run {
                     self.send_strichliste(Command::LoadRecipients);
                 }
             }
@@ -450,6 +604,17 @@ impl App {
                 }
             }
             _ if key.code == KeyCode::Enter => match form.step {
+                Step::Search if self.options.dry_run => {
+                    let name = form.input.value().trim().to_owned();
+                    if name.is_empty() {
+                        self.strichliste.error = Some("enter a recipient name".into());
+                    } else {
+                        form.preview_recipient = Some(name);
+                        form.input = Input::default();
+                        form.step = Step::Amount;
+                        self.strichliste.error = None;
+                    }
+                }
                 Step::Search => {
                     form.step = Step::Loading;
                     self.strichliste.form = Some(form);
@@ -466,35 +631,28 @@ impl App {
                     Err(error) => self.strichliste.error = Some(error),
                 },
                 Step::Comment => {
-                    let Some(amount) = form.amount else { return };
-                    let comment = form.input.value().to_owned();
-                    let command = match form.kind {
-                        Kind::Pay => Command::Book {
-                            request: Request::Pay(amount),
-                            comment,
-                        },
-                        Kind::Add => Command::Book {
-                            request: Request::Add(amount),
-                            comment,
-                        },
-                        Kind::Send => {
-                            let Some(recipient) = form.recipient else {
-                                return;
-                            };
-                            Command::Send {
-                                recipient,
-                                amount,
-                                comment,
-                            }
+                    // The form stays until the booking succeeded, so a
+                    // cancelled confirmation or a server error loses nothing.
+                    let command = form.command();
+                    self.strichliste.form = Some(form);
+                    // Enter on a form whose booking is already on its way
+                    // must not book a second time.
+                    if self.strichliste.booking_pending() {
+                        self.set_status(
+                            "This booking is already being submitted",
+                            StatusKind::Info,
+                        );
+                        return;
+                    }
+                    match command {
+                        Some(command) if self.safe_mode => {
+                            self.popup = Some(Popup::ConfirmCommand {
+                                pending: PendingCommand::Strichliste(command),
+                                selected: ConfirmChoice::Cancel,
+                            });
                         }
-                    };
-                    if self.safe_mode {
-                        self.popup = Some(Popup::ConfirmCommand {
-                            pending: PendingCommand::Strichliste(command),
-                            selected: ConfirmChoice::Cancel,
-                        });
-                    } else {
-                        self.send_strichliste(command);
+                        Some(command) => self.send_strichliste(command),
+                        None => {}
                     }
                     return;
                 }
@@ -508,8 +666,48 @@ impl App {
     }
 
     pub(super) fn send_strichliste(&mut self, command: Command) {
+        self.dispatch_strichliste(command, true);
+    }
+
+    /// Polls (`announced == false`) stay out of the traffic pane and the
+    /// status bar unless they fail, and are skipped while busy.
+    fn dispatch_strichliste(&mut self, command: Command, announced: bool) {
+        if self.strichliste.busy && !announced {
+            return;
+        }
         if self.strichliste.busy {
-            self.set_status("Strichliste is busy", StatusKind::Info);
+            // The read in flight already answers the same read.
+            if self
+                .strichliste
+                .in_flight
+                .as_ref()
+                .is_some_and(|in_flight| in_flight.same_read(&command))
+            {
+                self.strichliste.announced = true;
+                self.set_status("Strichliste is already reading that", StatusKind::Info);
+                return;
+            }
+            // The latest command wins, except that nothing displaces a
+            // booking the user already submitted.
+            if self
+                .strichliste
+                .queued
+                .as_ref()
+                .is_some_and(Command::is_booking)
+            {
+                if let Some(form) = &mut self.strichliste.form {
+                    if form.step == Step::Loading {
+                        form.step = Step::Search;
+                    }
+                }
+                self.set_status(
+                    "Strichliste is busy — the queued booking is sent first",
+                    StatusKind::Info,
+                );
+            } else {
+                self.strichliste.queued = Some(command);
+                self.announce_queued("Strichliste");
+            }
             return;
         }
         let command =
@@ -541,26 +739,31 @@ impl App {
             self.set_status(error, StatusKind::Error);
             return;
         }
-        if !self.options.dry_run && matches!(command, Command::Book { .. } | Command::Send { .. }) {
+        if !self.options.dry_run && command.is_booking() {
             self.strichliste.balance_stale = true;
             self.strichliste.rank_stale = true;
             self.strichliste.transactions_stale = true;
         }
         self.strichliste.busy = true;
+        self.strichliste.in_flight = Some(command);
+        self.strichliste.announced = announced;
         self.strichliste.error = None;
         self.strichliste.message = message.clone();
-        self.traffic.push(traffic(
-            if self.options.dry_run {
-                TrafficDirection::Dry
-            } else {
-                TrafficDirection::Tx
-            },
-            message,
-        ));
+        if announced {
+            self.traffic.push(traffic(
+                if self.options.dry_run {
+                    TrafficDirection::Dry
+                } else {
+                    TrafficDirection::Tx
+                },
+                message,
+            ));
+        }
     }
 
     pub(super) fn handle_strichliste_event(&mut self, event: Event) {
         self.strichliste.busy = false;
+        self.strichliste.in_flight = None;
         if event.command.is_refresh() {
             self.strichliste.last_refresh = Some(Instant::now());
         }
@@ -611,9 +814,13 @@ impl App {
             }
             Ok(Response::Submitted) => {
                 refresh = true;
+                self.strichliste.form = None;
                 "Transaction submitted".into()
             }
             Ok(Response::DryRun) => {
+                if event.command.is_booking() {
+                    self.strichliste.form = None;
+                }
                 if let Some(form) = &mut self.strichliste.form {
                     if form.step == Step::Loading {
                         form.step = Step::Search;
@@ -622,9 +829,7 @@ impl App {
                 format!("dry-run: {}", event.command.preview_lines().join(" | "))
             }
             Err(error) => {
-                if matches!(event.command, Command::Book { .. } | Command::Send { .. })
-                    && self.popup.is_none()
-                {
+                if event.command.is_booking() && self.popup.is_none() {
                     self.popup = Some(Popup::StrichlisteError {
                         message: error.clone(),
                     });
@@ -647,26 +852,36 @@ impl App {
             }
         };
         self.strichliste.message = message.clone();
-        self.traffic.push(traffic(
-            if self.strichliste.error.is_some() {
-                TrafficDirection::Error
-            } else {
-                TrafficDirection::Rx
-            },
-            message.clone(),
-        ));
-        self.set_status(
-            message,
-            if self.strichliste.error.is_some() {
-                StatusKind::Error
-            } else {
-                StatusKind::Info
-            },
-        );
+        let failed = self.strichliste.error.is_some();
+        if self.strichliste.announced || failed {
+            self.traffic.push(traffic(
+                if failed {
+                    TrafficDirection::Error
+                } else {
+                    TrafficDirection::Rx
+                },
+                message.clone(),
+            ));
+            self.set_status(
+                message,
+                if failed {
+                    StatusKind::Error
+                } else {
+                    StatusKind::Info
+                },
+            );
+        }
         if refresh {
             self.strichliste.transaction_offset = 0;
             self.strichliste.transaction_previous.clear();
             self.send_strichliste(Command::Refresh);
+        }
+        // After a booking the follow-up read goes first; the queued command
+        // is sent when that read returns.
+        if !self.strichliste.busy {
+            if let Some(command) = self.strichliste.queued.take() {
+                self.send_strichliste(command);
+            }
         }
     }
 
@@ -715,21 +930,16 @@ impl App {
     pub(super) fn handle_strichliste_click(
         &mut self,
         mouse: crossterm::event::MouseEvent,
-        area: ratatui::layout::Rect,
         double_click: bool,
     ) {
-        let rows = super::views::strichliste::areas(area);
-        let list = if self.strichliste.form.is_some() {
-            super::views::strichliste::search_areas(rows[2])[1]
-        } else {
-            rows[2]
-        };
-        if mouse.row <= list.y || mouse.row >= list.bottom().saturating_sub(1) {
+        // Whichever list was drawn: transactions, recipients or actions.
+        let Some(index) = self
+            .hits
+            .row(super::hits::Hit::StrichlisteList, mouse.column, mouse.row)
+        else {
             return;
-        }
-        let row = mouse.row.saturating_sub(list.y + 1) as usize;
+        };
         if self.strichliste.show_transactions {
-            let index = self.strichliste.transaction_selection.offset() + row;
             let count = self.strichliste.transactions.as_ref().map_or(0, Vec::len)
                 + usize::from(self.strichliste.transaction_next.is_some())
                 + usize::from(!self.strichliste.transaction_previous.is_empty());
@@ -742,19 +952,15 @@ impl App {
             return;
         }
         if let Some(form) = &mut self.strichliste.form {
-            if form.step != Step::Recipients {
-                return;
-            }
-            let index = form.selection.offset() + row;
-            if index >= form.recipients.len() {
+            if form.step != Step::Recipients || index >= form.recipients.len() {
                 return;
             }
             form.selection.select(Some(index));
             if double_click {
                 self.handle_strichliste_input(KeyEvent::from(KeyCode::Enter));
             }
-        } else if row < ACTIONS.len() {
-            self.strichliste.focus = row;
+        } else if index < ACTIONS.len() {
+            self.strichliste.focus = index;
             if double_click {
                 self.handle_strichliste_key(KeyEvent::from(KeyCode::Enter));
             }

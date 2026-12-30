@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use eyre::{Result, ensure, eyre};
 use serde_json::{Value, json};
 
-use crate::influx::{self, Mode, Options, WINDOW_MS};
+use crate::influx::{self, Client, Mode, WINDOW_MS};
 
 pub const DATABASE: &str = "climate";
 
@@ -53,9 +53,9 @@ pub fn preview(mode: Mode, now: u64) -> Value {
     json!({"dry_run": true, "database": DATABASE, "mode": mode.name(), "query": query(mode, now)})
 }
 
-pub async fn read(options: &Options, mode: Mode) -> Result<Snapshot> {
+pub async fn read(client: &Client, mode: Mode) -> Result<Snapshot> {
     let now = influx::now_ms()?;
-    let response = influx::query(options, DATABASE, &query(mode, now)).await?;
+    let response = client.query(DATABASE, &query(mode, now)).await?;
     decode(&response, mode, now)
 }
 

@@ -101,7 +101,12 @@ fn malformed_partial_and_unexpected_results_fail() {
 async fn http_query_encodes_unicode_database_and_fields_for_both_modes() {
     for mode in [Mode::Average, Mode::Latest] {
         let (options, server) = server(200, fixture().to_string(), Duration::ZERO);
-        let snapshot = power::read(&options, mode).await.unwrap();
+        let snapshot = power::read(
+            &subraumctl::influx::Client::new(options.clone()).unwrap(),
+            mode,
+        )
+        .await
+        .unwrap();
         assert_eq!(snapshot.total_watts, Some(3501.25));
         let request = server.join().unwrap();
         assert!(request.starts_with("GET /query?"));
@@ -138,21 +143,27 @@ async fn reader_handles_http_json_query_errors_and_timeout() {
         (200, "{\"results\":[{\"error\":\"PRIVATE\"}]}"),
     ] {
         let (options, server) = server(status, body.into(), Duration::ZERO);
-        let error = power::read(&options, Mode::Average)
-            .await
-            .unwrap_err()
-            .to_string();
+        let error = power::read(
+            &subraumctl::influx::Client::new(options.clone()).unwrap(),
+            Mode::Average,
+        )
+        .await
+        .unwrap_err()
+        .to_string();
         assert!(!error.contains("PRIVATE"));
         server.join().unwrap();
     }
     let (mut options, server) = server(200, fixture().to_string(), Duration::from_millis(150));
     options.timeout = Duration::from_millis(30);
     assert!(
-        power::read(&options, Mode::Average)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("timed out")
+        power::read(
+            &subraumctl::influx::Client::new(options.clone()).unwrap(),
+            Mode::Average
+        )
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("timed out")
     );
     server.join().unwrap();
 }
@@ -162,14 +173,11 @@ fn cli_live_reads_and_offline_previews_support_modes_and_quiet() {
     for json in [true, false] {
         let (options, server) = server(200, fixture().to_string(), Duration::ZERO);
         let mut command = Command::new(env!("CARGO_BIN_EXE_subraumctl"));
-        command.args(["--influx-url", &options.url]);
+        command.args(["power", "--influx-url", &options.url]);
         if json {
             command.arg("--json");
         }
-        let result = command
-            .args(["power", "get", "--mode", "latest"])
-            .output()
-            .unwrap();
+        let result = command.args(["get", "--mode", "latest"]).output().unwrap();
         assert!(
             result.status.success(),
             "{}",
@@ -193,11 +201,11 @@ fn cli_live_reads_and_offline_previews_support_modes_and_quiet() {
     for mode in ["average", "latest"] {
         let result = Command::new(env!("CARGO_BIN_EXE_subraumctl"))
             .args([
+                "power",
                 "--influx-url",
                 "invalid://unused",
                 "--dry-run",
                 "--json",
-                "power",
                 "status",
                 "--watch",
                 "--mode",
@@ -207,8 +215,10 @@ fn cli_live_reads_and_offline_previews_support_modes_and_quiet() {
             .unwrap();
         assert!(result.status.success());
         let value: Value = serde_json::from_slice(&result.stdout).unwrap();
-        assert_eq!(value["mode"], mode);
-        assert_eq!(value["database"], "subraum-stromzähler");
+        let latest = value["payload"]["q"].as_str().unwrap().contains("LIMIT 1");
+        assert_eq!(latest, mode == "latest");
+        assert_eq!(value["payload"]["db"], "subraum-stromzähler");
+        assert_eq!(value["transport"], "http");
         assert_eq!(value["dry_run"], true);
     }
     let result = Command::new(env!("CARGO_BIN_EXE_subraumctl"))

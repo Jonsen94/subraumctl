@@ -12,9 +12,12 @@ pub(super) struct Choice<T>(pub T);
 impl<'de, T: ValueEnum> Deserialize<'de> for Choice<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let name = String::deserialize(deserializer)?;
-        T::from_str(&name, false)
-            .map(Self)
-            .map_err(|_| serde::de::Error::custom("unknown choice"))
+        T::from_str(&name, false).map(Self).map_err(|_| {
+            serde::de::Error::custom(format!(
+                "unknown value {name:?}; valid values: {}",
+                names::<T>().join(", ")
+            ))
+        })
     }
 }
 
@@ -28,16 +31,19 @@ impl<T: ValueEnum + 'static> JsonSchema for Choice<T> {
     }
 
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
-        let names: Vec<_> = T::value_variants()
-            .iter()
-            .filter_map(|value| {
-                value
-                    .to_possible_value()
-                    .map(|value| value.get_name().to_string())
-            })
-            .collect();
-        json!({"type": "string", "enum": names})
+        json!({"type": "string", "enum": names::<T>()})
             .try_into()
             .expect("valid enum schema")
     }
+}
+
+fn names<T: ValueEnum>() -> Vec<String> {
+    T::value_variants()
+        .iter()
+        .filter_map(|value| {
+            value
+                .to_possible_value()
+                .map(|value| value.get_name().to_string())
+        })
+        .collect()
 }

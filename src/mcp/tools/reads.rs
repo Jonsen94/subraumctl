@@ -21,7 +21,7 @@ pub(super) fn register<B: Backend>(server: &mut McpServer, backend: Arc<B>) -> R
         ),
         (
             "smoothiesaur_status",
-            "Read selected Smoothiesaur telemetry once; missing or invalid values are null.",
+            "Read selected Smoothiesaur telemetry once: temperatures in degrees Celsius, laser control in percent and volts, flow_counter as a raw count. Missing or invalid values are null.",
             Group::Smoothiesaur,
             Snapshot::Smoothiesaur,
         ),

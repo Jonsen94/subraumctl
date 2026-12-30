@@ -140,6 +140,10 @@ impl Client {
         assert_eq!(response["result"]["protocolVersion"], "2025-11-25");
         assert!(response["result"]["capabilities"]["tools"].is_object());
         assert!(response["result"]["capabilities"]["resources"].is_null());
+        let instructions = response["result"]["instructions"].as_str().unwrap();
+        assert!(
+            instructions.contains("read-only (the default)") && instructions.contains("dry_run")
+        );
         self.send(json!({"jsonrpc": "2.0", "method": "notifications/initialized"}))
             .await;
     }
@@ -190,6 +194,11 @@ async fn catalogue_tools_return_structured_data_and_reject_extra_arguments() {
             )
             .await;
         assert_eq!(invalid["result"]["isError"], true);
+        // Success and failure share one shape, and errors say what to fix.
+        assert_eq!(cells["result"]["structuredContent"]["dry_run"], false);
+        let error = &invalid["result"]["structuredContent"];
+        assert_eq!(error["dry_run"], false);
+        assert!(error["error"].as_str().unwrap().contains("`topic`"));
         drop(client);
         task.await.unwrap();
     })
@@ -210,12 +219,7 @@ async fn heating_validates_before_io_and_enforces_permissions() {
             client.initialize().await;
             let listed = client.request("tools/list", json!({})).await;
             let tools = listed["result"]["tools"].as_array().unwrap();
-            for name in [
-                "heizung_get",
-                "heizung_status",
-                "heizung_rooms",
-                "heizung_set",
-            ] {
+            for name in ["heizung_status", "heizung_rooms", "heizung_set"] {
                 let enabled = if name == "heizung_set" {
                     permission == "w"
                 } else {
@@ -231,7 +235,8 @@ async fn heating_validates_before_io_and_enforces_permissions() {
                 }
             }
             if permission != "x" {
-                for name in ["heizung_get", "heizung_status"] {
+                {
+                    let name = "heizung_status";
                     for args in [
                         json!({"rooms": ["unknown"]}),
                         json!({"rooms": ["hack", "hack"]}),
@@ -266,7 +271,7 @@ async fn heating_validates_before_io_and_enforces_permissions() {
             assert!(backend.1.lock().unwrap().is_empty());
             if permission != "x" {
                 for (name, args) in [
-                    ("heizung_get", json!({"rooms": ["hack", "make"]})),
+                    ("heizung_status", json!({"rooms": ["hack", "make"]})),
                     ("heizung_status", json!({})),
                 ] {
                     let result = client
@@ -313,14 +318,14 @@ async fn climate_modes_permissions_and_dry_runs() {
         for permission in ["r", "w", "x"] {
             let mut global = crate::cli::Cli::try_parse_from([
                 "subraumctl",
-                "--influx-url",
-                "invalid://PRIVATE",
                 "--dry-run",
                 "climate",
+                "--influx-url",
+                "invalid://PRIVATE",
                 "status",
             ])
             .unwrap()
-            .global;
+            .resolved_global();
             let mut server = McpServer::new(
                 toml::from_str(&format!("[tools]\nclimate = '{permission}'")).unwrap(),
             );
@@ -408,14 +413,14 @@ async fn power_modes_permissions_and_dry_runs() {
         for permission in ["r", "w", "x"] {
             let mut global = crate::cli::Cli::try_parse_from([
                 "subraumctl",
-                "--influx-url",
-                "invalid://PRIVATE",
                 "--dry-run",
                 "power",
+                "--influx-url",
+                "invalid://PRIVATE",
                 "status",
             ])
             .unwrap()
-            .global;
+            .resolved_global();
             let mut server = McpServer::new(
                 toml::from_str(&format!("[tools]\npower = '{permission}'")).unwrap(),
             );
@@ -504,16 +509,16 @@ async fn heating_dry_run_and_connection_errors_hide_endpoint_credentials() {
     tokio::time::timeout(Duration::from_secs(5), async {
         let mut global = crate::cli::Cli::try_parse_from([
             "subraumctl",
+            "heizung",
             "--heizung-amqp-url",
             "invalid://PRIVATE_CREDENTIAL@invalid",
-            "heizung",
             "status",
         ])
         .unwrap()
-        .global;
+        .resolved_global();
         for dry_run in [true, false] {
             global.dry_run = dry_run;
-            let mut server = McpServer::new(Config::default());
+            let mut server = McpServer::new(Config::all_writes());
             tools::register(
                 &mut server,
                 Arc::new(backend::DeviceBackend::new(&global).unwrap()),
@@ -535,8 +540,8 @@ async fn heating_dry_run_and_connection_errors_hide_endpoint_credentials() {
                 } else {
                     assert_eq!(result["result"]["isError"], true);
                     assert_eq!(
-                        result["result"]["content"][0]["text"],
-                        "heizung AMQP connection failed"
+                        result["result"]["structuredContent"],
+                        json!({"dry_run": false, "error": "heizung AMQP connection failed; command was not published"})
                     );
                 }
             }
@@ -552,7 +557,7 @@ async fn heating_dry_run_and_connection_errors_hide_endpoint_credentials() {
 async fn lighting_validates_before_device_io() {
     tokio::time::timeout(Duration::from_secs(5), async {
         let backend = Arc::new(RecordingBackend::default());
-        let mut server = McpServer::new(Config::default());
+        let mut server = McpServer::new(Config::all_writes());
         tools::register(&mut server, backend.clone()).unwrap();
         let (mut client, task) = start(server);
         client.initialize().await;
@@ -580,6 +585,13 @@ async fn lighting_validates_before_device_io() {
                 .request("tools/call", json!({"name": name, "arguments": arguments}))
                 .await;
             assert_eq!(response["result"]["isError"], true, "{response}");
+            let error = response["result"]["structuredContent"]["error"]
+                .as_str()
+                .unwrap();
+            if arguments["group"] == "#" {
+                assert!(error.starts_with("invalid argument `group`: unknown value \"#\""));
+                assert!(error.contains("valid values: ") && error.contains("subraum.all"));
+            }
         }
         assert!(backend.0.lock().unwrap().is_empty());
         for (name, arguments) in [
@@ -614,7 +626,7 @@ async fn lighting_validates_before_device_io() {
 async fn control_writes_use_domain_commands_and_respect_read_only_groups() {
     tokio::time::timeout(Duration::from_secs(5), async {
         let backend = Arc::new(RecordingBackend::default());
-        let config = toml::from_str("[tools]\ndmx = 'r'\nsystem = 'x'").unwrap();
+        let config = toml::from_str("[tools]\ndmx = 'r'\nsystem = 'x'\nalert = 'w'").unwrap();
         let mut server = McpServer::new(config);
         tools::register(&mut server, backend.clone()).unwrap();
         let (mut client, task) = start(server);
@@ -748,7 +760,7 @@ async fn read_only_groups_expose_bounded_reads_without_topic_or_watch_arguments(
         let names: Vec<_> = listed["result"]["tools"].as_array().unwrap().iter()
             .map(|tool| tool["name"].as_str().unwrap()).collect();
         assert_eq!(names, [
-            "alert_led", "climate_history", "climate_status", "heizung_get", "heizung_rooms",
+            "alert_led", "climate_history", "climate_status", "heizung_rooms",
             "heizung_status", "music_stations", "music_status", "power_history", "power_status",
             "smoothiesaur_status", "status",
             #[cfg(feature = "strichliste")]
@@ -763,7 +775,7 @@ async fn read_only_groups_expose_bounded_reads_without_topic_or_watch_arguments(
             let invalid = client.request("tools/call", json!({"name": name, "arguments": {"topic": "#", "watch": true}})).await;
             assert_eq!(invalid["result"]["isError"], true);
         }
-        for name in ["subscribe", "monitor", "smoothiesaur_laser", "white_light_apply", "alert_sob", "heizung_set"] {
+        for name in ["subscribe", "monitor", "smoothiesaur_laser", "white_light_apply", "alert_sob", "heizung_set", "heizung_get"] {
             let result = client.request("tools/call", json!({"name": name})).await;
             assert_eq!(result["error"]["code"], -32601);
         }
@@ -789,7 +801,7 @@ async fn dry_run_skips_io_and_backend_errors_do_not_expose_connection_details() 
         global.no_clean_session = false;
         for dry_run in [true, false] {
             global.dry_run = dry_run;
-            let mut server = McpServer::new(Config::default());
+            let mut server = McpServer::new(Config::all_writes());
             tools::register(
                 &mut server,
                 Arc::new(backend::DeviceBackend::new(&global).unwrap()),
@@ -813,7 +825,7 @@ async fn dry_run_skips_io_and_backend_errors_do_not_expose_connection_details() 
                 } else {
                     assert_eq!(response["result"]["isError"], true);
                     assert_eq!(
-                        response["result"]["content"][0]["text"],
+                        response["result"]["structuredContent"]["error"],
                         "MQTT connection failed"
                     );
                 }
@@ -851,8 +863,10 @@ async fn foundation_negotiates_lists_no_tools_and_rejects_calls() {
 #[tokio::test]
 async fn listing_and_calls_enforce_the_same_permissions() {
     tokio::time::timeout(Duration::from_secs(5), async {
-        let config: Config =
-            toml::from_str("[tools]\nmusic = 'r'\ndmx = 'r'\nalert = 'x'").unwrap();
+        let config: Config = toml::from_str(
+            "[tools]\nmusic = 'r'\ndmx = 'r'\nalert = 'x'\nwhite_light = 'w'\nsmoothiesaur = 'x'",
+        )
+        .unwrap();
         let mut server = McpServer::new(config);
         let calls = Arc::new(AtomicUsize::new(0));
         for (name, group, access) in [
@@ -918,4 +932,48 @@ async fn listing_and_calls_enforce_the_same_permissions() {
     })
     .await
     .expect("MCP permission test timed out");
+}
+
+#[tokio::test]
+async fn shutdown_waits_for_a_running_write() {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let mut server = McpServer::new(Config::all_writes());
+        let started = Arc::new(tokio::sync::Notify::new());
+        let done = Arc::new(AtomicUsize::new(0));
+        {
+            let (started, done) = (started.clone(), done.clone());
+            let definition = Tool::new("dmx", "slow test fixture", serde_json::Map::new());
+            server
+                .register(definition, Group::Dmx, Access::Write, move |_, _| {
+                    let (started, done) = (started.clone(), done.clone());
+                    async move {
+                        started.notify_one();
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                        done.fetch_add(1, Ordering::SeqCst);
+                        Ok(CallToolResult::success(vec![]).into())
+                    }
+                })
+                .unwrap();
+        }
+        let writes = server.writes.clone();
+        let (mut client, task) = start(server);
+        client.initialize().await;
+        client
+            .send(json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": {"name": "dmx", "arguments": {}}}))
+            .await;
+        started.notified().await;
+        assert!(
+            finish_writes(writes.clone(), Duration::from_millis(10))
+                .await
+                .is_none()
+        );
+        let closed = finish_writes(writes, Duration::from_secs(3)).await;
+        assert!(closed.is_some());
+        assert_eq!(done.load(Ordering::SeqCst), 1);
+        drop(client);
+        task.await.unwrap();
+    })
+    .await
+    .unwrap();
 }

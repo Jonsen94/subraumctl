@@ -38,8 +38,8 @@ pub fn spawn_input_thread(tx: UnboundedSender<Event>) {
                         {
                             let _ = tx.send(Event::Mouse(mouse));
                         }
-                        // Resizes need no handling: the TUI redraws on its
-                        // tick and ratatui re-reads the terminal size then.
+                        // Resizes need no handling: the event loop compares
+                        // the terminal size on its tick and redraws then.
                         Ok(_) => {}
                         Err(_) => break,
                     },
@@ -68,8 +68,8 @@ pub fn spawn_input_thread(tx: UnboundedSender<crossterm::event::KeyEvent>) {
                         {
                             let _ = tx.send(key);
                         }
-                        // Resizes need no handling: the TUI redraws on its
-                        // tick and ratatui re-reads the terminal size then.
+                        // Resizes need no handling: the event loop compares
+                        // the terminal size on its tick and redraws then.
                         Ok(_) => {}
                         Err(_) => break,
                     },

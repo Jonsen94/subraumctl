@@ -6,6 +6,7 @@ use ratatui::{
 };
 
 use super::super::app::{App, FocusZone};
+use super::super::display;
 use super::{focused_border, panel};
 use crate::{influx::WINDOW_MS, power::format_watts};
 
@@ -16,10 +17,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     }
     let state = &app.power;
     let areas = Layout::vertical([Constraint::Length(5), Constraint::Min(3)]).split(area);
-    let refreshed = state.updated.map_or_else(
-        || "not yet read".into(),
-        |at| format!("refreshed {}s ago", at.elapsed().as_secs()),
-    );
+    let refreshed = display::refreshed(state.updated);
     let sample_age = state
         .snapshot
         .as_ref()
@@ -29,21 +27,21 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
                     .unwrap_or(snapshot.queried_at_ms)
                     .saturating_sub(time);
                 format!(
-                    " | sample {}s old{}",
-                    age / 1000,
+                    " | sample {} old{}",
+                    display::duration(age / 1000),
                     if age > WINDOW_MS { " (>15m)" } else { "" }
                 )
             })
         })
         .unwrap_or_default();
     let status = if let Some(error) = &state.error {
-        format!("STALE / refresh failed: {error}")
+        display::stale(error)
     } else if state.busy {
-        "Reading…".into()
+        super::busy_label("Reading…", state.queued)
     } else if app.options.dry_run {
         "Dry-run: no HTTP requests".into()
     } else {
-        "m: mode   Enter: refresh   g: graphs".into()
+        "m: mode   r: refresh   g: graphs".into()
     };
     frame.render_widget(
         Paragraph::new(format!(
@@ -62,7 +60,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     );
     let Some(snapshot) = &state.snapshot else {
         frame.render_widget(
-            Paragraph::new("No power snapshot. Press Enter to read.").block(panel("Meter")),
+            Paragraph::new(display::unread("power snapshot")).block(panel("Meter")),
             areas[1],
         );
         return;

@@ -2,7 +2,8 @@ use crossterm::event::{KeyCode, KeyEvent};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tui_input::Input;
 
-use super::app::{App, Section, StatusKind, TextInputMode, TextInputState};
+use super::app::{App, Popup, Section, StatusKind, TextInputMode, TextInputState};
+use super::safe_mode::{ConfirmChoice, PendingCommand};
 use super::traffic::{TrafficDirection, TrafficEntry, now_hms};
 use crate::pizzamat::{Operation, Options, Request, transport};
 
@@ -11,6 +12,8 @@ pub struct State {
     pub focus: usize,
     pub scroll: u16,
     pub busy: bool,
+    /// The latest user command issued while busy.
+    pub queued: Option<Request>,
     pub response: String,
 }
 
@@ -26,16 +29,18 @@ pub fn spawn_worker(
     tx: UnboundedSender<Event>,
 ) {
     tokio::spawn(async move {
+        // One connection for the session, opened by the first request.
+        let client = transport::client(&options);
         while let Some(request) = rx.recv().await {
             let result = async {
-                let reply = transport::execute(&options, &request, dry_run).await?;
+                let reply = transport::execute_with(&client, &options, &request, dry_run).await?;
                 let mut text = reply["message"]
                     .as_str()
                     .map(str::to_string)
                     .unwrap_or_else(|| reply.to_string());
                 if !request.operation.read_only() && !dry_run {
                     let list = Request::new(Operation::List, &request.user, &[])?;
-                    match transport::execute(&options, &list, false).await {
+                    match transport::execute_with(&client, &options, &list, false).await {
                         Ok(orders) => {
                             text.push_str("\n\nCurrent orders:\n");
                             text.push_str(orders["message"].as_str().unwrap_or_default());
@@ -73,7 +78,7 @@ impl App {
                 )
             }
             KeyCode::Home => self.pizzamat.scroll = 0,
-            KeyCode::Enter if !self.pizzamat.busy => {
+            KeyCode::Enter => {
                 if self.pizzamat.focus == 0 {
                     self.text_input = Some(TextInputState {
                         mode: TextInputMode::Pizza {
@@ -92,7 +97,7 @@ impl App {
                     );
                 } else if operation.fields().is_empty() {
                     match Request::new(operation, &self.options.pizzamat.user, &[]) {
-                        Ok(request) => self.send_pizzamat(request),
+                        Ok(request) => self.request_pizzamat(request),
                         Err(error) => self.set_status(error.to_string(), StatusKind::Error),
                     }
                 } else {
@@ -109,8 +114,43 @@ impl App {
         }
     }
 
+    /// `r`: show the current orders.
+    pub(super) fn refresh_pizzamat(&mut self) {
+        if self.options.pizzamat.user.trim().is_empty() {
+            self.set_status(
+                "Set your Pizzamat identity first (select User and press Enter)",
+                StatusKind::Error,
+            );
+            return;
+        }
+        match Request::new(Operation::List, &self.options.pizzamat.user, &[]) {
+            Ok(request) => self.send_pizzamat(request),
+            Err(error) => self.set_status(error.to_string(), StatusKind::Error),
+        }
+    }
+
+    /// Send a request; in safe mode the destructive ones (resetting everyone's
+    /// orders, removing a delivery service) ask for confirmation first.
+    /// Ordinary orders stay immediate.
+    pub(super) fn request_pizzamat(&mut self, request: Request) {
+        let destructive = matches!(
+            request.operation,
+            Operation::Reset | Operation::ServiceRemove
+        );
+        if self.safe_mode && destructive {
+            self.popup = Some(Popup::ConfirmCommand {
+                pending: PendingCommand::Pizzamat(request),
+                selected: ConfirmChoice::Cancel,
+            });
+        } else {
+            self.send_pizzamat(request);
+        }
+    }
+
     pub(super) fn send_pizzamat(&mut self, request: Request) {
         if self.pizzamat.busy {
+            self.pizzamat.queued = Some(request);
+            self.announce_queued("Pizzamat");
             return;
         }
         let entry = self.pizzamat_traffic(
@@ -149,6 +189,9 @@ impl App {
             },
             kind,
         );
+        if let Some(request) = self.pizzamat.queued.take() {
+            self.send_pizzamat(request);
+        }
     }
 
     fn pizzamat_traffic(

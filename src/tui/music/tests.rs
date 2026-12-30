@@ -1,70 +1,26 @@
 use super::*;
 use crate::{
     cli::TuiView,
-    color::{Theme, ThemePreset},
-    mqtt::MqttOptions,
-    tui::TuiOptions,
+    tui::{
+        TuiOptions,
+        testing::{self, press, screen},
+    },
 };
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::KeyCode;
 use tokio::sync::mpsc;
 
 fn app(connect: bool) -> (App, UnboundedReceiver<Request>) {
     let (tx, rx) = mpsc::unbounded_channel();
-    let mut app = App::new(
-        TuiOptions {
-            mqtt: MqttOptions::new("tcp://unused:1883"),
-            view: TuiView::Music,
-            connect,
-            safe_mode: true,
-            theme: Theme::preset(ThemePreset::Dark),
-            theme_preset: ThemePreset::Dark,
-            smoothie_url: String::new(),
-            pizzamat: crate::pizzamat::Options::default(),
-            heizung: crate::heizung::Options {
-                amqp_url: "invalid://unused".into(),
-                timeout: Duration::from_secs(1),
-            },
-            music: crate::music::Options {
-                address: "127.0.0.1:1".into(),
-                ..crate::music::Options::default()
-            },
-            influx: crate::influx::Options::default(),
-            soundboard: crate::soundboard::Options::default(),
-            graph_minutes: 60,
-            #[cfg(feature = "strichliste")]
-            strichliste: crate::strichliste::Options::default(),
-            graph_layout: crate::cli::GraphLayout::Table,
-            verbose: 0,
-            dry_run: false,
+    let mut app = testing::app(TuiOptions {
+        connect,
+        music: crate::music::Options {
+            address: "127.0.0.1:1".into(),
+            ..crate::music::Options::default()
         },
-        mpsc::unbounded_channel().0,
-        mpsc::unbounded_channel().0,
-        mpsc::unbounded_channel().0,
-        mpsc::unbounded_channel().0,
-        mpsc::unbounded_channel().0,
-        mpsc::unbounded_channel().0,
-    );
+        ..testing::options(TuiView::Music)
+    });
     app.music_tx = Some(tx);
     (app, rx)
-}
-
-fn press(app: &mut App, code: KeyCode) {
-    app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
-}
-
-fn screen(app: &mut App, width: u16, height: u16) -> String {
-    let mut terminal =
-        ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
-    terminal
-        .draw(|frame| crate::tui::ui::draw(frame, app))
-        .unwrap();
-    terminal
-        .backend()
-        .buffer()
-        .content()
-        .iter()
-        .map(|cell| cell.symbol())
-        .collect()
 }
 
 #[test]
@@ -78,7 +34,11 @@ fn controls_and_stations_send_explicit_requests() {
     app.music.busy = false;
     press(&mut app, KeyCode::End);
     assert_eq!(app.music.focus, STATIONS_START + STATIONS.len() - 1);
+    // Replacing the queue is confirmed in safe mode; Cancel is the default.
     press(&mut app, KeyCode::Enter);
+    assert!(app.safe_mode && app.popup.is_some());
+    assert!(rx.try_recv().is_err());
+    press(&mut app, KeyCode::Char('y'));
     let Request::Station(station) = rx.try_recv().unwrap() else {
         panic!("expected station request");
     };
@@ -153,4 +113,29 @@ fn completed_status_updates_state_and_errors_are_visible() {
         result: Err("MPD connection failed".into()),
     });
     assert_eq!(app.music.error.as_deref(), Some("MPD connection failed"));
+}
+
+#[test]
+fn a_command_during_a_request_is_queued_latest_wins_and_polls_are_skipped() {
+    let (mut app, mut rx) = app(true);
+    app.on_tick();
+    assert_eq!(rx.try_recv().unwrap(), Request::Status);
+
+    // The poll is in flight: user commands wait, the latest one wins.
+    press(&mut app, KeyCode::Char('p'));
+    press(&mut app, KeyCode::Char('n'));
+    assert!(rx.try_recv().is_err());
+    assert!(screen(&mut app, 80, 24).contains("queued"));
+    // Another poll is simply skipped.
+    app.music.last_poll = None;
+    app.on_tick();
+    assert!(rx.try_recv().is_err());
+
+    app.handle_music_event(Event {
+        request: Request::Status,
+        result: Ok(Outcome::Status(PlaybackStatus::default())),
+    });
+    assert_eq!(rx.try_recv().unwrap(), Request::Next);
+    assert!(rx.try_recv().is_err());
+    assert!(app.music.queued.is_none());
 }

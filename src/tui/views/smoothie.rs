@@ -7,6 +7,8 @@ use ratatui::widgets::{Cell, Gauge, Paragraph, Row, Table, TableState};
 use crate::action::SmoothieRelay;
 use crate::smoothiesaur::TEMP_TOPICS;
 use crate::tui::app::{App, FocusZone};
+use crate::tui::display;
+use crate::tui::hits::{Hit, table_rows};
 
 use super::{focused_border, panel, selection_style, status_style, status_text};
 
@@ -71,23 +73,30 @@ fn draw_relays(frame: &mut Frame, area: Rect, app: &App) {
         Cell::from("Choice"),
     ]);
     let selected = (app.smoothie.focus < 7).then_some(app.smoothie.focus);
-    let table = Table::new(
-        rows,
-        [
-            Constraint::Min(16),
-            Constraint::Length(7),
-            Constraint::Length(8),
-        ],
-    )
-    .header(header)
-    .block(panel("Relays").border_style(focused_border(
-        &app.theme,
-        app.zone == FocusZone::Content && app.smoothie.focus < 7,
-    )))
-    .row_highlight_style(selection_style(&app.theme));
+    let widths = [
+        Constraint::Min(16),
+        Constraint::Length(7),
+        Constraint::Length(8),
+    ];
+    let table = Table::new(rows, widths)
+        .header(header)
+        .block(panel("Relays").border_style(focused_border(
+            &app.theme,
+            app.zone == FocusZone::Content && app.smoothie.focus < 7,
+        )))
+        .row_highlight_style(selection_style(&app.theme));
     let mut state = TableState::default();
     state.select(selected);
     frame.render_stateful_widget(table, area, &mut state);
+
+    // The table lays its columns out exactly like this; the choice cell
+    // reads "on off".
+    let rows = table_rows(area);
+    let choice = Layout::horizontal(widths).spacing(1).split(rows)[2];
+    let halves = Layout::horizontal([Constraint::Length(3), Constraint::Min(0)]).split(choice);
+    app.hits.set_rows(Hit::SmoothieRelays, rows, state.offset());
+    app.hits.set(Hit::SmoothieRelayOn, halves[0]);
+    app.hits.set(Hit::SmoothieRelayOff, halves[1]);
 }
 
 fn draw_laser(frame: &mut Frame, area: Rect, app: &App) {
@@ -95,6 +104,21 @@ fn draw_laser(frame: &mut Frame, area: Rect, app: &App) {
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(3), Constraint::Min(2)])
         .split(area);
+    // "[ Apply ]  [ Zero ]" on the first line below the gauge.
+    let buttons = Layout::horizontal([
+        Constraint::Length(9),
+        Constraint::Length(2),
+        Constraint::Length(8),
+        Constraint::Min(0),
+    ])
+    .split(Rect {
+        height: 1,
+        ..chunks[1]
+    });
+    app.hits.set(Hit::SmoothieLaserPanel, area);
+    app.hits.set(Hit::SmoothieLaser, chunks[0]);
+    app.hits.set(Hit::SmoothieApply, buttons[0]);
+    app.hits.set(Hit::SmoothieZero, buttons[2]);
     let gauge = Gauge::default()
         .block(panel("Laser power").border_style(focused_border(
             &app.theme,
@@ -180,7 +204,7 @@ fn draw_flow_and_laser(frame: &mut Frame, area: Rect, app: &App) {
         )),
         Line::from(format!(
             "last HTTP: {}",
-            app.smoothie.last_http.as_deref().unwrap_or("(none)")
+            app.smoothie.last_http.as_deref().unwrap_or(display::NONE)
         )),
     ];
     frame.render_widget(
@@ -197,7 +221,11 @@ fn draw_safety(frame: &mut Frame, area: Rect, app: &App) {
     for chunk in bits.chunks(2) {
         let mut cells = Vec::new();
         for (_, label, on) in chunk {
-            let state = if known { status_text(Some(*on)) } else { "?" };
+            let state = if known {
+                status_text(Some(*on))
+            } else {
+                display::UNKNOWN
+            };
             cells.push(Cell::from(format!("{}: {state}", *label)));
         }
         while cells.len() < 2 {
@@ -216,34 +244,34 @@ fn draw_safety(frame: &mut Frame, area: Rect, app: &App) {
 fn temp_text(value: Option<f64>) -> String {
     match value {
         Some(value) => format!("{value:.2} °C"),
-        None => "?".to_string(),
+        None => display::UNKNOWN.to_string(),
     }
 }
 
 fn opt_f64(value: Option<f64>) -> String {
     match value {
         Some(value) => format!("{value:.2}"),
-        None => "?".to_string(),
+        None => display::UNKNOWN.to_string(),
     }
 }
 
 fn opt_i64(value: Option<i64>) -> String {
     match value {
         Some(value) => value.to_string(),
-        None => "?".to_string(),
+        None => display::UNKNOWN.to_string(),
     }
 }
 
 fn opt_percent(value: Option<f64>) -> String {
     match value {
         Some(value) => format!("{value:.2}%"),
-        None => "?".to_string(),
+        None => display::UNKNOWN.to_string(),
     }
 }
 
 fn opt_volts(value: Option<f64>) -> String {
     match value {
         Some(value) => format!("{value:.4} V"),
-        None => "?".to_string(),
+        None => display::UNKNOWN.to_string(),
     }
 }

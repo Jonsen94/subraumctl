@@ -2,11 +2,12 @@ use super::*;
 use crate::{
     cli::{Cli, CliCommand, TuiView},
     color::{Theme, ThemePreset},
-    mqtt::MqttOptions,
-    tui::TuiOptions,
+    tui::{
+        TuiOptions,
+        testing::{self, press},
+    },
 };
 use clap::Parser;
-use crossterm::event::KeyModifiers;
 use ratatui::{Terminal, backend::TestBackend};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -21,15 +22,13 @@ fn fixture() -> Value {
 }
 
 #[test]
-fn history_scales_power_preserves_gaps_and_authoritative_total() {
+fn history_scales_power_skips_nulls_and_keeps_the_authoritative_total() {
     let history = history::decode(&fixture(), Domain::Power, 1, 60_000).unwrap();
     let total = history.series.iter().find(|s| s.name == "Total").unwrap();
+    // Samples 100-200 ms apart are this series' cadence, not gaps.
+    assert_eq!(total.segments.iter().map(Vec::len).collect::<Vec<_>>(), [4]);
     assert_eq!(
-        total.segments.iter().map(Vec::len).collect::<Vec<_>>(),
-        [2, 1, 1]
-    );
-    assert_eq!(
-        total.segments[0],
+        total.segments[0][..2],
         [(-1.0, 5.0), (-59_900.0 / 60_000.0, 6.0)]
     );
     assert!(
@@ -66,8 +65,32 @@ fn climate_matches_statements_and_columns_and_keeps_metrics_separate() {
     assert!(!h.series[0].humidity);
     assert_eq!(h.series[0].segments[0][0].1, 20.5);
     assert!(h.series[1].humidity);
-    assert_eq!(h.series[1].segments.len(), 2);
-    assert_eq!(h.series[1].segments[1][0].1, 42.0);
+    assert_eq!(h.series[1].segments.len(), 1);
+    assert_eq!(h.series[1].segments[0][1].1, 42.0);
+}
+
+#[test]
+fn gaps_follow_each_series_own_cadence() {
+    let lengths = |times: &[u64]| -> Vec<usize> {
+        // 100 ms buckets; buckets without a sample are null, as InfluxDB fills them.
+        let samples: Vec<_> = (0..=times.last().unwrap() / 100)
+            .map(|bucket| crate::history::Sample {
+                time_ms: bucket * 100,
+                value: times.contains(&(bucket * 100)).then_some(1.0),
+            })
+            .collect();
+        history::segments(&samples, 10_000, 100)
+            .iter()
+            .map(Vec::len)
+            .collect()
+    };
+    // A sensor reporting every third bucket is one line, not dots.
+    assert_eq!(lengths(&[0, 300, 600, 900, 1200]), [5]);
+    // One missed report is bridged, a longer silence is a gap.
+    assert_eq!(lengths(&[0, 300, 900, 1200]), [4]);
+    assert_eq!(lengths(&[0, 300, 600, 1500, 1800, 2100]), [3, 3]);
+    // The same outage in a fast series.
+    assert_eq!(lengths(&[0, 100, 200, 300, 800, 900, 1000]), [4, 3]);
 }
 
 #[test]
@@ -100,7 +123,7 @@ fn history_rejects_partial_malformed_and_unbounded_data() {
 #[test]
 fn queries_bound_history_and_align_buckets_to_window_start() {
     let query = history::query(Domain::Climate, 1, 1_000_051).unwrap();
-    assert!(query.contains("time >= 940051ms AND time <= 1000051ms"));
+    assert!(query.contains("time >= 940051ms AND time < 1000051ms"));
     assert_eq!(
         query
             .matches("GROUP BY time(100ms, 51ms), \"location\" fill(null)")
@@ -115,43 +138,14 @@ fn queries_bound_history_and_align_buckets_to_window_start() {
 
 fn app(connect: bool) -> (App, UnboundedReceiver<Request>) {
     let (tx, rx) = mpsc::unbounded_channel();
-    let mut app = App::new(
-        TuiOptions {
-            mqtt: MqttOptions::new("tcp://unused:1883"),
-            view: TuiView::Power,
-            connect,
-            safe_mode: true,
-            theme: Theme::preset(ThemePreset::Dark),
-            theme_preset: ThemePreset::Dark,
-            smoothie_url: String::new(),
-            pizzamat: crate::pizzamat::Options::default(),
-            heizung: crate::heizung::Options {
-                amqp_url: "invalid://unused".into(),
-                timeout: Duration::from_secs(1),
-            },
-            influx: Options::default(),
-            soundboard: crate::soundboard::Options::default(),
-            graph_minutes: 1,
-            #[cfg(feature = "strichliste")]
-            strichliste: crate::strichliste::Options::default(),
-            graph_layout: GraphLayout::Overlay,
-            music: crate::music::Options::default(),
-            verbose: 0,
-            dry_run: false,
-        },
-        mpsc::unbounded_channel().0,
-        mpsc::unbounded_channel().0,
-        mpsc::unbounded_channel().0,
-        mpsc::unbounded_channel().0,
-        mpsc::unbounded_channel().0,
-        mpsc::unbounded_channel().0,
-    );
+    let mut app = testing::app(TuiOptions {
+        connect,
+        graph_minutes: 1,
+        graph_layout: GraphLayout::Overlay,
+        ..testing::options(TuiView::Power)
+    });
     app.graphs.tx = Some(tx);
     (app, rx)
-}
-
-fn press(app: &mut App, code: KeyCode) {
-    app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
 }
 
 #[test]
@@ -383,7 +377,7 @@ fn cached_plots_ignore_ticks_but_follow_view_and_snapshot_changes() {
         .iter()
         .map(|c| c.symbol())
         .collect();
-    assert!(text.contains("No history returned"));
+    assert!(text.contains("No history for this metric"));
 
     // A replacement snapshot invalidates even if its timestamp is identical.
     app.graphs.power.history = Some(history::decode(&fixture(), Domain::Power, 1, 60_000).unwrap());

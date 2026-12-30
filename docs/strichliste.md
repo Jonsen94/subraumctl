@@ -25,7 +25,9 @@ export SUBRAUMCTL_STRICHLISTE_USER_ID=27
 # export SUBRAUMCTL_STRICHLISTE_URL='https://your-server/strich-api'
 ```
 
-Equivalent global flags are `--strichliste-url` and `--strichliste-user-id`.
+Equivalent flags are `--strichliste-url` and `--strichliste-user-id`. They
+belong to the `strichliste`, `tui` and `mcp` commands and follow the command
+name: `subraumctl strichliste --strichliste-user-id 27 balance`.
 Account selection is by numeric id only. The former username flag and
 `SUBRAUMCTL_STRICHLISTE_USER` environment variable are no longer supported.
 HTTP requests time out after five seconds; override with `--strichliste-timeout`
@@ -63,7 +65,9 @@ operation instead of producing an incomplete rank.
 
 `--json` emits a JSON result; `--quiet` suppresses human results. Interactive
 prompts go to stderr. `--dry-run` performs no HTTP requests, including no user
-lookup: it previews values/comments, with recipient selection left unresolved.
+lookup: it previews the HTTP request in the
+[common dry-run format](cli.md#dry-runs), with recipient selection left
+unresolved and an unset user id shown as `:id`.
 
 `transactions` loads **50 entries by default** from
 `/user/<id>/transaction?limit=50&offset=0`, newest transaction id first.
@@ -90,8 +94,10 @@ cargo build
 Choose **Strichliste** in the sidebar or start directly with `--view strichliste`.
 The tab shows your balance in euros and your rank by weighted purchase count.
 It refreshes automatically every 10 seconds while the tab is visible and idle;
-`--no-connect` disables automatic reads. **r** refreshes immediately, independently
-of MQTT, when the content panel is focused. Editing forms, pending confirmations,
+`--no-connect` disables automatic reads. The rank needs the complete user list,
+so automatic refreshes read it only every 5 minutes and show the last known
+rank in between. **r** refreshes everything immediately, independently
+of MQTT, as on every tab. Editing forms, pending confirmations,
 and in-flight requests defer automatic refreshes.
 
 Balances default to two decimal places (for example `-2.42 EUR`), labelled
@@ -111,7 +117,7 @@ balance or any transaction amounts. JSON/MCP results retain full precision.
   actions. **p** also toggles the history list's amount precision.
   History shares the 10-second account refresh and **r** refresh, keeping the
   current page. A successful write returns history to the newest page.
-  Failed reads retain the last history labelled `(previous)`.
+  Failed reads retain the last history labelled `(STALE)`.
 - Pay/add prompt for a positive euro amount and an optional comment.
 - Send loads recipients once when opened, then filters names live as you type
   (case-insensitive). You can type while the list loads. Select a match with
@@ -126,8 +132,9 @@ balance or any transaction amounts. JSON/MCP results retain full precision.
 
 Requests run in the background; repeated activation while busy does not enqueue
 duplicate payments. Successful writes refresh balance and rank. Failed reads
-keep previous values labelled `(previous)`. Unconfirmed writes are never retried.
-Transaction HTTP errors include the endpoint and status code.
+keep previous values labelled `(STALE)`. Unconfirmed writes are never retried.
+Transaction HTTP errors include the status code and, for 4xx rejections, the
+server's own message; they never include the URL.
 Failed transactions open a persistent error dialog; **Enter** or **Esc** closes it.
 `--dry-run` previews operations without HTTP or invented balances/search results.
 
@@ -154,7 +161,7 @@ strichliste = "w"
 ```
 
 ```sh
-subraumctl --strichliste-mcp-writes mcp --config permissions.toml
+subraumctl mcp --strichliste-mcp-writes --config permissions.toml
 # Environment alternative: SUBRAUMCTL_STRICHLISTE_MCP_WRITES=true
 ```
 

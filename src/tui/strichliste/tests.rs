@@ -1,9 +1,8 @@
 use super::*;
 use crate::{
-    cli::{GraphLayout, TuiView},
-    color::{Theme, ThemePreset},
-    mqtt::{MqttCommand, MqttOptions},
-    tui::TuiOptions,
+    cli::TuiView,
+    mqtt::MqttCommand,
+    tui::testing::{self, Harness, press},
 };
 use crossterm::event::KeyModifiers;
 use serde_json::{Value, json};
@@ -18,43 +17,9 @@ fn app() -> (
     UnboundedReceiver<MqttCommand>,
 ) {
     let (tx, rx) = mpsc::unbounded_channel();
-    let (mqtt_tx, mqtt_rx) = mpsc::unbounded_channel();
-    let mut app = App::new(
-        TuiOptions {
-            mqtt: MqttOptions::new("tcp://unused:1883"),
-            view: TuiView::Strichliste,
-            connect: false,
-            safe_mode: true,
-            theme: Theme::preset(ThemePreset::Dark),
-            theme_preset: ThemePreset::Dark,
-            smoothie_url: String::new(),
-            pizzamat: crate::pizzamat::Options::default(),
-            heizung: crate::heizung::Options {
-                amqp_url: String::new(),
-                timeout: Duration::from_secs(1),
-            },
-            music: crate::music::Options::default(),
-            soundboard: crate::soundboard::Options::default(),
-            strichliste: Options::default(),
-            influx: crate::influx::Options::default(),
-            graph_minutes: 60,
-            graph_layout: GraphLayout::Table,
-            verbose: 0,
-            dry_run: false,
-        },
-        mqtt_tx,
-        mpsc::unbounded_channel().0,
-        mpsc::unbounded_channel().0,
-        mpsc::unbounded_channel().0,
-        mpsc::unbounded_channel().0,
-        mpsc::unbounded_channel().0,
-    );
+    let Harness { mut app, mqtt, .. } = testing::harness(testing::options(TuiView::Strichliste));
     app.strichliste.tx = Some(tx);
-    (app, rx, mqtt_rx)
-}
-
-fn press(app: &mut App, code: KeyCode) {
-    app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+    (app, rx, mqtt)
 }
 
 fn type_text(app: &mut App, text: &str) {
@@ -73,17 +38,7 @@ fn book_form(app: &mut App, focus: usize, amount: &str, comment: &str) {
 }
 
 fn screen(app: &mut App) -> String {
-    let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 24)).unwrap();
-    terminal
-        .draw(|frame| crate::tui::ui::draw(frame, app))
-        .unwrap();
-    terminal
-        .backend()
-        .buffer()
-        .content()
-        .iter()
-        .map(|cell| cell.symbol())
-        .collect()
+    testing::screen(app, 80, 24)
 }
 
 fn options(url: String) -> Options {
@@ -109,7 +64,7 @@ fn transactions_menu_can_be_opened_offline_and_empty_history_is_distinct() {
     press(&mut app, KeyCode::End);
     press(&mut app, KeyCode::Enter);
     assert!(app.strichliste.show_transactions);
-    assert!(screen(&mut app).contains("Transactions not read"));
+    assert!(screen(&mut app).contains("No transactions yet"));
     press(&mut app, KeyCode::Enter);
     assert!(app.popup.is_none());
     press(&mut app, KeyCode::Char('r'));
@@ -194,11 +149,11 @@ async fn transaction_history_refreshes_preserves_selection_and_opens_full_detail
     });
     assert_eq!(app.strichliste.transactions.as_ref().unwrap().len(), 5);
     assert!(app.strichliste.transactions_stale);
-    assert!(screen(&mut app).contains("(previous)"));
+    assert!(screen(&mut app).contains("(STALE)"));
     app.options.connect = true;
     app.strichliste.last_refresh = Some(Instant::now() - Duration::from_secs(11));
     app.on_tick();
-    assert!(matches!(rx.try_recv().unwrap(), Command::Refresh));
+    assert!(matches!(rx.try_recv().unwrap(), Command::Poll(0)));
     assert!(mqtt.try_recv().is_err());
 }
 
@@ -332,8 +287,13 @@ fn payment_forms_own_text_keys_validate_amounts_and_obey_safe_mode() {
         assert!(rx.try_recv().is_err());
         press(&mut app, KeyCode::Enter); // Cancel is the default.
         assert!(rx.try_recv().is_err());
+        // Cancelling keeps what was typed; Enter submits it again.
+        assert_eq!(
+            app.strichliste.form.as_ref().unwrap().input.value(),
+            "qQcdr?S[]"
+        );
 
-        book_form(&mut app, focus, "0.001", "qQcdr?S[]");
+        press(&mut app, KeyCode::Enter);
         press(&mut app, KeyCode::Char('y'));
         let Command::Book { request, comment } = rx.try_recv().unwrap() else {
             panic!("booking expected")
@@ -454,6 +414,32 @@ async fn recipient_search_excludes_self_then_transfers_once_with_the_supplied_co
 }
 
 #[test]
+fn dry_run_send_previews_a_typed_recipient_without_loading_any() {
+    let (mut app, mut rx, _) = app();
+    app.options.dry_run = true;
+    app.safe_mode = false;
+    app.strichliste.focus = 2;
+    press(&mut app, KeyCode::Enter);
+    assert!(rx.try_recv().is_err());
+    for text in ["Other", "1.5", "thanks"] {
+        type_text(&mut app, text);
+        press(&mut app, KeyCode::Enter);
+    }
+    let command = rx.try_recv().unwrap();
+    assert!(matches!(command, Command::SendPreview { .. }));
+    app.handle_strichliste_event(Event {
+        command,
+        result: Ok(Response::DryRun),
+    });
+    assert!(app.strichliste.form.is_none());
+    assert!(
+        app.strichliste
+            .message
+            .starts_with("dry-run: Send 1.5 EUR to Other")
+    );
+}
+
+#[test]
 fn cancelled_search_does_not_reopen_the_form_or_send_and_global_navigation_recovers() {
     let (mut app, mut rx, _) = app();
     app.strichliste.focus = 2;
@@ -514,6 +500,8 @@ async fn failed_pay_and_add_show_a_persistent_status_dialog_without_retrying() {
         press(&mut app, KeyCode::Enter);
         assert!(app.popup.is_none());
         assert!(rx.try_recv().is_err());
+        // The failed booking is still in the form, ready to be sent again.
+        assert_eq!(app.strichliste.form.as_ref().unwrap().amount, Some(0.01));
         assert_eq!(http.join().unwrap().len(), 2);
     }
 }
@@ -595,7 +583,7 @@ fn reads_respect_no_connect_refresh_after_submission_and_preserve_stale_values_o
     assert_eq!(app.strichliste.balance, Some(12.345));
     assert_eq!(app.strichliste.rank, Some((2, 10.5)));
     assert!(app.strichliste.balance_stale && app.strichliste.rank_stale);
-    assert!(screen(&mut app).contains("(previous)"));
+    assert!(screen(&mut app).contains("(STALE)"));
     app.handle_strichliste_event(Event {
         command: Command::Book {
             request: Request::Pay(0.01),
@@ -670,23 +658,80 @@ async fn background_worker_reads_balance_rank_and_dry_run_never_connects() {
     assert!(replies.recv().await.is_none());
 }
 
+#[tokio::test]
+async fn polls_reuse_the_last_rank_until_it_is_due_or_a_booking_was_sent() {
+    let (url, http) = fixture::server(vec![
+        (200, fixture::user()),
+        (200, fixture::transactions()),
+        (200, fixture::users()),
+        (200, fixture::user()),
+        (200, fixture::transactions()),
+        (200, fixture::user()),
+        (200, json!({})),
+        (200, fixture::user()),
+        (200, fixture::transactions()),
+        (200, fixture::users()),
+    ]);
+    let mut worker = Worker::new(options(url), false);
+    let book = Command::Book {
+        request: Request::Pay(0.01),
+        comment: "TUI".into(),
+    };
+    for command in [Command::Refresh, Command::Poll(0), book, Command::Poll(0)] {
+        let response = worker.execute(&command).await.unwrap();
+        assert!(matches!(
+            response,
+            Response::Submitted
+                | Response::Account {
+                    rank: Ok((2, 10.5)),
+                    ..
+                }
+        ));
+    }
+    // The user list was paged for the manual refresh and after the booking only.
+    let lists: Vec<_> = http
+        .join()
+        .unwrap()
+        .iter()
+        .map(|request| request.starts_with("GET /strich-api/user HTTP"))
+        .collect();
+    assert_eq!(
+        lists,
+        [
+            false, false, true, false, false, false, false, false, false, true
+        ]
+    );
+    // Once the rank is due, a poll reads it again (here: from a stopped server).
+    worker.rank_interval = Duration::ZERO;
+    assert!(matches!(
+        worker.execute(&Command::Poll(0)).await,
+        Ok(Response::Account { rank: Err(_), .. })
+    ));
+}
+
 #[test]
 fn auto_refresh_runs_every_ten_seconds_only_when_the_tab_is_idle_and_visible() {
     let (mut app, mut rx, mut mqtt) = app();
     app.options.connect = true;
     app.on_tick();
-    assert!(matches!(rx.try_recv().unwrap(), Command::Refresh));
+    assert!(matches!(rx.try_recv().unwrap(), Command::Poll(0)));
     app.on_tick();
     press(&mut app, KeyCode::Char('r'));
-    assert!(rx.try_recv().is_err()); // An in-flight read is never queued twice.
-    app.handle_strichliste_event(Event {
-        command: Command::Refresh,
-        result: Ok(Response::Account {
-            balance: Ok(1.0),
-            rank: Ok((1, 1.0)),
-            transactions: Ok(page(vec![])),
-        }),
-    });
+    // The poll may skip the rank, so the full refresh waits behind it; a
+    // second `r` does not queue another one.
+    press(&mut app, KeyCode::Char('r'));
+    assert!(rx.try_recv().is_err());
+    for (answered, follow_up) in [(Command::Poll(0), true), (Command::Refresh, false)] {
+        app.handle_strichliste_event(Event {
+            command: answered,
+            result: Ok(Response::Account {
+                balance: Ok(1.0),
+                rank: Ok((1, 1.0)),
+                transactions: Ok(page(vec![])),
+            }),
+        });
+        assert_eq!(matches!(rx.try_recv(), Ok(Command::Refresh)), follow_up);
+    }
     app.strichliste.last_refresh = Some(Instant::now() - Duration::from_secs(9));
     app.on_tick();
     assert!(rx.try_recv().is_err());
@@ -706,7 +751,7 @@ fn auto_refresh_runs_every_ten_seconds_only_when_the_tab_is_idle_and_visible() {
     assert!(rx.try_recv().is_err());
     press(&mut app, KeyCode::Esc);
     app.on_tick();
-    assert!(matches!(rx.try_recv().unwrap(), Command::Refresh));
+    assert!(matches!(rx.try_recv().unwrap(), Command::Poll(0)));
     app.handle_strichliste_event(Event {
         command: Command::Refresh,
         result: Err("offline".into()),
@@ -756,15 +801,13 @@ fn mouse_payment_confirmation_uses_the_same_guarded_dispatch() {
     use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
     let (mut app, mut rx, _) = app();
     book_form(&mut app, 1, "1", "cash");
-    app.handle_mouse(
-        MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column: 25,
-            row: 14,
-            modifiers: KeyModifiers::NONE,
-        },
-        ratatui::layout::Rect::new(0, 0, 100, 40),
-    );
+    let (column, row) = testing::locate(&mut app, 100, 40, "[ Send ]");
+    app.handle_mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column,
+        row,
+        modifiers: KeyModifiers::NONE,
+    });
     assert!(matches!(
         rx.try_recv().unwrap(),
         Command::Book {

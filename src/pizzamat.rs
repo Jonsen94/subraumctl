@@ -29,10 +29,15 @@ impl Default for Options {
 impl Options {
     pub fn from_global(global: &crate::cli::GlobalArgs) -> Self {
         Self {
-            amqp_url: global.pizzamat_amqp_url.clone(),
-            user: global.pizzamat_user.clone().unwrap_or_default(),
-            debug: global.pizzamat_debug,
-            timeout: Duration::from_secs(global.pizzamat_timeout),
+            amqp_url: global.services.pizzamat.pizzamat_amqp_url.clone(),
+            user: global
+                .services
+                .pizzamat
+                .pizzamat_user
+                .clone()
+                .unwrap_or_default(),
+            debug: global.services.pizzamat.pizzamat_debug,
+            timeout: Duration::from_secs(global.services.pizzamat.pizzamat_timeout),
         }
     }
 }

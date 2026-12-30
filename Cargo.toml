@@ -3,15 +3,16 @@ name = "subraumctl"
 version = "0.1.0"
 edition = "2021"
 description = "MQTT CLI and TUI for the subraum"
-license = "MIT OR Apache-2.0"
+license = "WTFPL"
 
 [features]
 default = ["strichliste"]
-mcp = ["dep:rmcp", "dep:serde", "dep:toml"]
+mcp = ["dep:rmcp"]
 strichliste = []
 tui-mouse = []
 
 [dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive", "env"] }
 clap_complete = "4"
 clap_mangen = "0.3"
@@ -25,13 +26,17 @@ paho-mqtt = { version = "0.14", features = ["bundled", "ssl"] }
 ratatui = { version = "0.30", features = ["unstable-rendered-line-info"] }
 reqwest = "0.13"
 rmcp = { version = "3.9", optional = true, default-features = false, features = ["server", "transport-io"] }
-serde = { version = "1", optional = true, features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 throbber-widgets-tui = "0.11"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal"] }
-toml = { version = "1", optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal", "net", "io-util"] }
+toml = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "tracing-log"] }
 tui-input = "0.15"
 tui-logger = { version = "0.18", features = ["tracing-support"] }
+
+[dev-dependencies]
+# Paused time for the event loop's redraw policy test.
+tokio = { version = "1", features = ["test-util"] }

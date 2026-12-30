@@ -6,6 +6,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Block, Borders, ListState};
 
 use super::app::{App, Section};
+use super::display::UNKNOWN;
 use crate::color::Theme;
 
 pub mod alerts;
@@ -73,7 +74,7 @@ pub(crate) fn status_text(state: Option<bool>) -> &'static str {
     match state {
         Some(true) => "on",
         Some(false) => "off",
-        None => "?",
+        None => UNKNOWN,
     }
 }
 
@@ -82,6 +83,16 @@ pub(crate) fn status_style(theme: &Theme, state: Option<bool>) -> Style {
         Some(true) => Style::default().fg(theme.success),
         Some(false) => Style::default().fg(theme.error),
         None => Style::default().fg(theme.muted),
+    }
+}
+
+/// What a tab shows while its worker is busy; says so when a user command is
+/// waiting for the worker.
+pub(crate) fn busy_label(text: &str, queued: bool) -> String {
+    if queued {
+        format!("{text} (next command queued)")
+    } else {
+        text.to_string()
     }
 }
 

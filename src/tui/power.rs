@@ -21,6 +21,12 @@ pub struct State {
     pub updated: Option<Instant>,
     pub attempted: Option<Instant>,
     pub busy: bool,
+    /// The mode of the read in flight.
+    pub reading: Mode,
+    /// The read in flight was asked for by the user, not by the poll.
+    pub announced: bool,
+    /// The mode was changed during a read; the new mode is read next.
+    pub queued: bool,
     pub error: Option<String>,
 }
 
@@ -36,14 +42,19 @@ pub fn spawn_worker(
     tx: UnboundedSender<Event>,
 ) {
     tokio::spawn(async move {
+        // One client for the lifetime of the worker: polls reuse its connection.
+        let client = crate::influx::Client::new(options).map_err(|e| e.to_string());
         while let Some(mode) = rx.recv().await {
             let result = if dry_run {
                 Ok(None)
             } else {
-                crate::power::read(&options, mode)
-                    .await
-                    .map(Some)
-                    .map_err(|e| e.to_string())
+                match &client {
+                    Ok(client) => crate::power::read(client, mode)
+                        .await
+                        .map(Some)
+                        .map_err(|e| e.to_string()),
+                    Err(error) => Err(error.clone()),
+                }
             };
             if tx.send(Event { mode, result }).is_err() {
                 break;
@@ -68,11 +79,30 @@ impl App {
                 .attempted
                 .is_none_or(|at| at.elapsed() >= Duration::from_secs(30))
         {
-            self.refresh_power();
+            self.read_power(false);
         }
     }
 
+    /// A read the user asked for. During a read of another mode it is queued;
+    /// a read of the same mode already answers it.
     fn refresh_power(&mut self) {
+        if self.power.busy {
+            if self.power.reading == self.power.mode {
+                self.power.queued = false;
+                self.power.announced = true;
+                self.set_status("Power is already reading", StatusKind::Info);
+            } else {
+                self.power.queued = true;
+                self.announce_queued("Power");
+            }
+            return;
+        }
+        self.read_power(true);
+    }
+
+    /// Polls (`announced == false`) stay out of the traffic pane and the
+    /// status bar unless they fail.
+    fn read_power(&mut self, announced: bool) {
         if self.power.busy {
             return;
         }
@@ -83,14 +113,27 @@ impl App {
             return;
         }
         self.power.busy = true;
-        self.traffic.push(traffic(
-            if self.options.dry_run {
-                TrafficDirection::Dry
-            } else {
-                TrafficDirection::Tx
-            },
-            format!("power {}", self.power.mode.name()),
-        ));
+        self.power.reading = self.power.mode;
+        self.power.announced = announced;
+        if announced {
+            self.traffic.push(traffic(
+                if self.options.dry_run {
+                    TrafficDirection::Dry
+                } else {
+                    TrafficDirection::Tx
+                },
+                format!("power {}", self.power.mode.name()),
+            ));
+        }
+    }
+
+    /// `r`: re-read the table or the graphs, whichever is shown.
+    pub(super) fn refresh_power_view(&mut self) {
+        if self.graphs.power.layout == crate::cli::GraphLayout::Table {
+            self.refresh_power();
+        } else {
+            self.refresh_graph(super::graphs::Domain::Power, true);
+        }
     }
 
     pub(super) fn handle_power_key(&mut self, key: KeyEvent) {
@@ -109,22 +152,28 @@ impl App {
 
     pub(super) fn handle_power_event(&mut self, event: Event) {
         self.power.busy = false;
+        self.power.queued = false;
         if event.mode != self.power.mode {
-            self.refresh_power();
+            self.read_power(true);
             return;
         }
+        let announced = self.power.announced;
         self.power.attempted = Some(Instant::now());
         match event.result {
             Ok(snapshot) => {
                 self.power.error = None;
                 if let Some(snapshot) = snapshot {
-                    self.traffic
-                        .push(traffic(TrafficDirection::Rx, snapshot.json().to_string()));
+                    if announced {
+                        self.traffic
+                            .push(traffic(TrafficDirection::Rx, snapshot.json().to_string()));
+                    }
                     self.power.snapshot = Some(snapshot);
                     self.power.updated = Some(Instant::now());
-                    self.set_status("Power refreshed", StatusKind::Success);
-                } else {
-                    self.set_status("dry-run: power read", StatusKind::Info);
+                    if announced {
+                        self.set_status("Power refreshed", StatusKind::Success);
+                    }
+                } else if announced {
+                    self.set_status("Dry-run: power read", StatusKind::Info);
                 }
             }
             Err(error) => {
@@ -154,52 +203,23 @@ mod tests {
     use super::*;
     use crate::{
         cli::TuiView,
-        color::{Theme, ThemePreset},
-        mqtt::{MqttCommand, MqttOptions},
-        tui::{TuiOptions, app::FocusZone},
+        mqtt::MqttCommand,
+        tui::{
+            TuiOptions,
+            app::FocusZone,
+            testing::{self, Harness, press},
+        },
     };
-    use crossterm::event::KeyModifiers;
     use tokio::sync::mpsc;
 
     fn app(connect: bool) -> (App, UnboundedReceiver<Mode>, UnboundedReceiver<MqttCommand>) {
-        let (tx, rx) = mpsc::unbounded_channel();
-        let (mqtt_tx, mqtt_rx) = mpsc::unbounded_channel();
-        let app = App::new(
-            TuiOptions {
-                mqtt: MqttOptions::new("tcp://unused:1883"),
-                view: TuiView::Power,
-                connect,
-                safe_mode: true,
-                theme: Theme::preset(ThemePreset::Dark),
-                theme_preset: ThemePreset::Dark,
-                smoothie_url: String::new(),
-                pizzamat: crate::pizzamat::Options::default(),
-                heizung: crate::heizung::Options {
-                    amqp_url: "invalid://unused".into(),
-                    timeout: Duration::from_secs(1),
-                },
-                influx: Options::default(),
-                soundboard: crate::soundboard::Options::default(),
-                graph_minutes: 60,
-                #[cfg(feature = "strichliste")]
-                strichliste: crate::strichliste::Options::default(),
-                graph_layout: crate::cli::GraphLayout::Table,
-                music: crate::music::Options::default(),
-                verbose: 0,
-                dry_run: false,
-            },
-            mqtt_tx,
-            mpsc::unbounded_channel().0,
-            mpsc::unbounded_channel().0,
-            mpsc::unbounded_channel().0,
-            mpsc::unbounded_channel().0,
-            tx,
-        );
-        (app, rx, mqtt_rx)
-    }
-
-    fn press(app: &mut App, code: KeyCode) {
-        app.handle_key(KeyEvent::new(code, KeyModifiers::NONE));
+        let Harness {
+            app, power, mqtt, ..
+        } = testing::harness(TuiOptions {
+            connect,
+            ..testing::options(TuiView::Power)
+        });
+        (app, power, mqtt)
     }
 
     fn snapshot(mode: Mode) -> Snapshot {
@@ -241,8 +261,11 @@ mod tests {
         });
         assert_eq!(app.power.snapshot.as_ref().unwrap().mode, Mode::Latest);
         assert!(app.popup.is_none());
+        // The connection menu is the only place that talks to the supervisor.
         for (key, expected) in [('c', "connect"), ('d', "disconnect"), ('r', "reconnect")] {
+            press(&mut app, KeyCode::Char('C'));
             press(&mut app, KeyCode::Char(key));
+            assert!(app.popup.is_none());
             assert!(matches!(
                 (expected, mqtt_rx.try_recv().unwrap()),
                 ("connect", MqttCommand::Connect)
@@ -251,6 +274,12 @@ mod tests {
             ));
             assert!(rx.try_recv().is_err());
         }
+        // Outside the menu `r` refreshes the tab and `c`/`d` do nothing.
+        for key in ['c', 'd', 'r'] {
+            press(&mut app, KeyCode::Char(key));
+        }
+        assert!(mqtt_rx.try_recv().is_err());
+        assert_eq!(rx.try_recv().unwrap(), Mode::Latest);
         press(&mut app, KeyCode::Char('['));
         assert_eq!(app.section, Section::Climate);
         press(&mut app, KeyCode::Char(']'));

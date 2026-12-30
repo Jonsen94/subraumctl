@@ -1,12 +1,13 @@
 //! TUI state, key precedence and message handling.
 
+use std::cell::Cell;
 use std::time::{Duration, Instant};
 
 use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 #[cfg(feature = "tui-mouse")]
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 #[cfg(feature = "tui-mouse")]
-use ratatui::layout::{Constraint, Direction, Layout, Position, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::Color;
 use throbber_widgets_tui::ThrobberState;
 use tokio::sync::mpsc::UnboundedSender;
@@ -30,6 +31,10 @@ use crate::decode::{
 use crate::mqtt::{MqttCommand, MqttEvent};
 use crate::smoothiesaur::{HttpCommand, HttpEvent, SmoothieStatus};
 use crate::tui::TuiOptions;
+use crate::tui::display;
+#[cfg(feature = "tui-mouse")]
+use crate::tui::hits::Hit;
+use crate::tui::hits::HitAreas;
 use crate::tui::safe_mode::{ConfirmChoice, PendingCommand};
 use crate::tui::theme::{ColorPicker, PickerOutcome};
 use crate::tui::traffic::{TrafficDirection, TrafficEntry, TrafficLog, sections_for_action};
@@ -171,6 +176,31 @@ pub enum StatusKind {
     Error,
 }
 
+impl StatusKind {
+    /// How long the status bar shows a message of this kind. Errors stay
+    /// longer; they remain readable in the application log afterwards.
+    pub fn timeout(self) -> Duration {
+        match self {
+            Self::Info | Self::Success => Duration::from_secs(12),
+            Self::Error => Duration::from_secs(30),
+        }
+    }
+}
+
+/// Sentence case without a trailing period, whatever a backend sent.
+fn sentence(text: String) -> String {
+    let text = text.trim_end();
+    let text = match text.strip_suffix('.') {
+        Some(stripped) if !stripped.ends_with('.') => stripped,
+        _ => text,
+    };
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) if first.is_lowercase() => first.to_uppercase().chain(chars).collect(),
+        _ => text.to_string(),
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct StatusMessage {
     pub text: String,
@@ -201,11 +231,14 @@ impl ConnectionState {
             Self::Connecting { attempt } => format!("connecting (attempt {attempt})"),
             Self::Connected { since } => {
                 let uptime = now.saturating_duration_since(since).as_secs();
-                format!("connected ({uptime}s)")
+                format!("connected ({})", display::duration(uptime))
             }
             Self::Reconnecting { attempt, retry_at } => {
                 let remaining = retry_at.saturating_duration_since(now).as_secs();
-                format!("reconnecting in {remaining}s (attempt {attempt})")
+                format!(
+                    "reconnecting in {} (attempt {attempt})",
+                    display::duration(remaining)
+                )
             }
         }
     }
@@ -243,6 +276,83 @@ pub enum Popup {
     ThemeReset {
         selected: ConfirmChoice,
     },
+    /// MQTT connection control; `selected` indexes [`ConnectionAction::ALL`].
+    Connection {
+        selected: usize,
+    },
+}
+
+impl Popup {
+    /// The selected button, if this is a confirmation popup.
+    pub fn confirm_choice(&self) -> Option<ConfirmChoice> {
+        match self {
+            Self::Quit { selected }
+            | Self::SafeModeOff { selected }
+            | Self::ConfirmCommand { selected, .. }
+            | Self::ThemeReset { selected } => Some(*selected),
+            _ => None,
+        }
+    }
+
+    fn with_confirm_choice(mut self, choice: ConfirmChoice) -> Self {
+        if let Self::Quit { selected }
+        | Self::SafeModeOff { selected }
+        | Self::ConfirmCommand { selected, .. }
+        | Self::ThemeReset { selected } = &mut self
+        {
+            *selected = choice;
+        }
+        self
+    }
+}
+
+/// What a key means in any confirmation popup.
+enum ConfirmKey {
+    /// Move the selection to the other button.
+    Toggle,
+    Decide(ConfirmChoice),
+    Other,
+}
+
+impl ConfirmKey {
+    fn of(code: KeyCode, selected: ConfirmChoice) -> Self {
+        match code {
+            KeyCode::Tab | KeyCode::BackTab | KeyCode::Left | KeyCode::Right => Self::Toggle,
+            KeyCode::Char('y') => Self::Decide(ConfirmChoice::Confirm),
+            KeyCode::Char('n' | 'q') | KeyCode::Esc => Self::Decide(ConfirmChoice::Cancel),
+            KeyCode::Enter => Self::Decide(selected),
+            _ => Self::Other,
+        }
+    }
+}
+
+/// What the connection popup offers.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ConnectionAction {
+    Connect,
+    Disconnect,
+    Reconnect,
+}
+
+impl ConnectionAction {
+    pub const ALL: [Self; 3] = [Self::Connect, Self::Disconnect, Self::Reconnect];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Connect => "Connect",
+            Self::Disconnect => "Disconnect",
+            Self::Reconnect => "Reconnect",
+        }
+    }
+
+    /// The letter that runs this action directly inside the popup.
+    pub fn key(self) -> char {
+        match self {
+            Self::Connect => 'c',
+            Self::Disconnect => 'd',
+            Self::Reconnect => 'r',
+        }
+    }
 }
 
 #[derive(Default)]
@@ -331,12 +441,15 @@ pub struct SmoothieState {
     pub http_error: Option<String>,
 }
 
+/// There is no MQTT state topic for the audio rooms, so everything is unknown
+/// (`None`) until a command for it was published in this session.
 pub struct AudioState {
     pub focus: usize,
-    pub volumes: [u8; 4],
+    /// Slider positions; `None` until the user has chosen a volume.
+    pub volumes: [Option<u8>; 4],
     pub raise_maximum_volume: bool,
-    pub muted: [bool; 4],
-    pub detached: [bool; 4],
+    pub muted: [Option<bool>; 4],
+    pub detached: [Option<bool>; 4],
 }
 
 #[derive(Default)]
@@ -422,6 +535,13 @@ pub struct App {
     pub audio: AudioState,
     pub theme_view: ThemeViewState,
     pub text_input: Option<TextInputState>,
+    /// Areas of the last drawn frame, for mouse hit-testing.
+    pub hits: HitAreas,
+    /// The last frame was the "terminal too small" screen: nothing of the
+    /// interface is visible, so input must not act on it.
+    pub too_small: bool,
+    /// How far the help popup could scroll in the last frame that drew it.
+    pub help_max_scroll: Cell<u16>,
     #[cfg(feature = "tui-mouse")]
     last_mouse_click: Option<(Instant, u16, u16, Section)>,
 }
@@ -479,7 +599,7 @@ impl App {
             traffic: TrafficLog::default(),
             traffic_selected: None,
             status: Some(StatusMessage {
-                text: "starting…".to_string(),
+                text: "Starting…".to_string(),
                 kind: StatusKind::Info,
                 at: Instant::now(),
             }),
@@ -517,13 +637,16 @@ impl App {
             },
             audio: AudioState {
                 focus: 0,
-                volumes: [100; 4],
+                volumes: [None; 4],
                 raise_maximum_volume: false,
-                muted: [false; 4],
-                detached: [false; 4],
+                muted: [None; 4],
+                detached: [None; 4],
             },
             theme_view: ThemeViewState::default(),
             text_input: None,
+            hits: HitAreas::default(),
+            too_small: false,
+            help_max_scroll: Cell::new(u16::MAX),
             #[cfg(feature = "tui-mouse")]
             last_mouse_click: None,
         };
@@ -533,13 +656,18 @@ impl App {
                 app.set_status("MQTT supervisor is not running", StatusKind::Error);
             } else {
                 app.connection = ConnectionState::Connecting { attempt: 0 };
-                app.set_status("connecting…", StatusKind::Info);
+                app.set_status("Connecting…", StatusKind::Info);
             }
         } else {
             app.set_status(
-                "disconnected — press c to connect, ? for help",
+                "Disconnected — press C for the connection menu, ? for help",
                 StatusKind::Info,
             );
+        }
+
+        // After the connection status, so it is what the status bar shows.
+        if let Some(notice) = app.options.theme_notice.take() {
+            app.set_status(notice, StatusKind::Error);
         }
 
         app.maybe_refresh_heizung();
@@ -548,104 +676,94 @@ impl App {
         app
     }
 
+    /// The busy policy shared by every worker-backed tab: a user command
+    /// issued while the worker is busy is remembered (the latest one wins) and
+    /// sent when the worker answers. Callers store the command and call this
+    /// for the visible hint. Background polls are skipped while busy instead.
+    pub(super) fn announce_queued(&mut self, tab: &str) {
+        self.set_status(
+            format!("{tab} is busy — queued, sent when it answers"),
+            StatusKind::Info,
+        );
+    }
+
+    /// Show a message in the status bar. Every message is a sentence without
+    /// a trailing period and expires (see [`StatusKind::timeout`]); errors also
+    /// go to the application log, where they stay.
     pub fn set_status(&mut self, text: impl Into<String>, kind: StatusKind) {
+        let text = sentence(text.into());
+        if kind == StatusKind::Error {
+            tracing::warn!("{text}");
+        }
         self.status = Some(StatusMessage {
-            text: text.into(),
+            text,
             kind,
             at: Instant::now(),
         });
     }
 
+    /// Mouse input is resolved against the areas recorded by the last draw
+    /// (`self.hits`), never against a recomputed layout.
     #[cfg(feature = "tui-mouse")]
-    pub fn handle_mouse(&mut self, mouse: MouseEvent, area: Rect) {
+    pub fn handle_mouse(&mut self, mouse: MouseEvent) {
+        let scroll = match mouse.kind {
+            MouseEventKind::ScrollUp => Some(-1),
+            MouseEventKind::ScrollDown => Some(1),
+            _ => None,
+        };
+        if self.too_small {
+            return;
+        }
+        let (column, row) = (mouse.column, mouse.row);
         if self.popup.is_some() {
             if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
-                self.handle_popup_mouse(mouse, area);
-            } else if mouse.kind == MouseEventKind::ScrollUp
-                || mouse.kind == MouseEventKind::ScrollDown
+                self.handle_popup_mouse(mouse);
+            } else if let (Some(direction), Some(Popup::Help { scroll })) =
+                (scroll, &mut self.popup)
             {
-                let direction = if mouse.kind == MouseEventKind::ScrollUp {
-                    -1
+                let end = self.help_max_scroll.get();
+                *scroll = if direction < 0 {
+                    (*scroll).min(end).saturating_sub(3)
                 } else {
-                    1
+                    scroll.saturating_add(3).min(end)
                 };
-                self.handle_scroll(mouse, area, direction);
             }
             return;
         }
-        if matches!(
-            mouse.kind,
-            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
-        ) {
-            if self.popup.is_some() {
-                let direction = if mouse.kind == MouseEventKind::ScrollUp {
-                    -1
-                } else {
-                    1
-                };
-                self.handle_scroll(mouse, area, direction);
-                return;
-            }
-            if self.text_input.is_some() {
-                return;
-            }
-            let (_, _, traffic, log, _, _) = layout_areas(area, self.show_log, self.log_height_pct);
-            let point = Position::new(mouse.column, mouse.row);
-            if traffic.contains(point) || (self.show_log && log.contains(point)) {
-                return;
-            }
-            let direction = if mouse.kind == MouseEventKind::ScrollUp {
-                -1
-            } else {
-                1
-            };
-            self.handle_scroll(mouse, area, direction);
+        if self.text_input.is_some() {
+            return;
+        }
+        if let Some(direction) = scroll {
+            self.handle_scroll(column, row, direction);
             return;
         }
         let pressed = matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left));
         let dragging = matches!(mouse.kind, MouseEventKind::Drag(MouseButton::Left));
         let double_click = pressed && self.is_double_click(mouse);
-        if (!pressed && !dragging) || self.popup.is_some() || self.text_input.is_some() {
+        if !pressed && !dragging {
             return;
         }
 
-        let (header, body, traffic, log, _, _) =
-            layout_areas(area, self.show_log, self.log_height_pct);
-        if header.contains(Position::new(mouse.column, mouse.row)) {
+        if self.hits.contains(Hit::Header, column, row) {
             self.zone = FocusZone::Content;
-            return;
-        }
-        if traffic.contains(Position::new(mouse.column, mouse.row)) {
+        } else if self.hits.contains(Hit::Traffic, column, row) {
             self.zone = FocusZone::Traffic;
-            self.select_traffic_row(mouse.row, traffic);
-            return;
-        }
-        if self.show_log && log.contains(Position::new(mouse.column, mouse.row)) {
+            self.select_traffic_row(column, row);
+        } else if self.hits.contains(Hit::Log, column, row) {
             self.zone = FocusZone::AppLog;
-            return;
-        }
-        let body_columns = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Length(24), Constraint::Min(20)])
-            .split(body);
-        if body_columns[0].contains(Position::new(mouse.column, mouse.row)) {
+        } else if self.hits.contains(Hit::Sidebar, column, row) {
             self.zone = FocusZone::Sidebar;
-            let visible = body_columns[0].height.saturating_sub(2) as usize;
-            let start = self
-                .section
-                .index()
-                .saturating_sub(visible.saturating_sub(1));
-            let index = start
-                + mouse
-                    .row
-                    .saturating_sub(body_columns[0].y.saturating_add(1)) as usize;
-            if index < Section::ALL.len() {
-                self.change_section(Section::ALL[index]);
+            if let Some(section) = self
+                .hits
+                .row(Hit::SidebarRows, column, row)
+                .and_then(|index| Section::ALL.get(index))
+            {
+                self.change_section(*section);
             }
-            return;
+        } else if self.hits.contains(Hit::Content, column, row) {
+            self.zone = FocusZone::Content;
+            self.handle_content_click(mouse, dragging, double_click);
         }
-        self.zone = FocusZone::Content;
-        self.handle_content_click(mouse, body_columns[1], dragging, double_click);
     }
 
     #[cfg(feature = "tui-mouse")]
@@ -663,92 +781,31 @@ impl App {
     }
 
     #[cfg(feature = "tui-mouse")]
-    fn handle_popup_mouse(&mut self, mouse: MouseEvent, area: Rect) {
-        let Some(popup) = self.popup.take() else {
+    fn handle_popup_mouse(&mut self, mouse: MouseEvent) {
+        let choice = if self
+            .hits
+            .contains(Hit::PopupConfirm, mouse.column, mouse.row)
+        {
+            ConfirmChoice::Confirm
+        } else if self
+            .hits
+            .contains(Hit::PopupCancel, mouse.column, mouse.row)
+        {
+            ConfirmChoice::Cancel
+        } else {
             return;
         };
-        let choice = popup_button_choice(&popup, mouse, area);
-        let Some(choice) = choice else {
-            self.popup = Some(popup);
-            return;
-        };
-        match popup {
-            Popup::Quit { .. } => {
-                if choice.is_confirm() {
-                    self.should_quit = true;
-                } else {
-                    self.set_status("quit cancelled", StatusKind::Info);
-                }
-            }
-            Popup::SafeModeOff { .. } => {
-                if choice.is_confirm() {
-                    self.safe_mode = false;
-                    self.set_status("safe mode disabled", StatusKind::Error);
-                } else {
-                    self.set_status("safe mode remains enabled", StatusKind::Info);
-                }
-            }
-            Popup::ConfirmCommand { pending, .. } => {
-                if choice.is_confirm() {
-                    match pending {
-                        PendingCommand::Device { actions, .. } => self.send_actions(actions),
-                        PendingCommand::Heizung(request) => self.send_heizung(request),
-                        PendingCommand::Soundboard(request) => self.send_soundboard(request),
-                        #[cfg(feature = "strichliste")]
-                        PendingCommand::Strichliste(request) => self.send_strichliste(request),
-                    }
-                } else {
-                    self.set_status("command cancelled", StatusKind::Info);
-                }
-            }
-            Popup::ThemeReset { .. } => {
-                if choice.is_confirm() {
-                    self.theme = Theme::preset(self.theme_preset);
-                    self.set_status("theme reset", StatusKind::Success);
-                } else {
-                    self.set_status("theme reset cancelled", StatusKind::Info);
-                }
-            }
-            other => self.popup = Some(other),
+        match self.popup.take() {
+            Some(popup) if popup.confirm_choice().is_some() => self.resolve_confirm(popup, choice),
+            other => self.popup = other,
         }
     }
 
+    /// Wheel scrolling over the sidebar or the content. The traffic and log
+    /// panes do not react to the wheel.
     #[cfg(feature = "tui-mouse")]
-    fn handle_scroll(&mut self, mouse: MouseEvent, area: Rect, direction: i32) {
-        if self.popup.is_some() {
-            if let Some(Popup::Help { scroll }) = &mut self.popup {
-                *scroll = if direction < 0 {
-                    scroll.saturating_sub(3)
-                } else {
-                    scroll.saturating_add(3)
-                };
-            }
-            return;
-        }
-        if self.text_input.is_some() {
-            return;
-        }
-
-        let point = Position::new(mouse.column, mouse.row);
-        let (_, body, traffic, log, _, _) = layout_areas(area, self.show_log, self.log_height_pct);
-        let body_columns = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Length(24), Constraint::Min(20)])
-            .split(body);
-        if traffic.contains(point) {
-            self.zone = FocusZone::Traffic;
-            let len = self.traffic.filtered(self.section).len();
-            if len > 0 {
-                let current = self.traffic_selected.unwrap_or_else(|| len - 1);
-                self.traffic_selected = Some(if direction < 0 {
-                    current.saturating_sub(3)
-                } else {
-                    (current + 3).min(len - 1)
-                });
-            }
-        } else if self.show_log && log.contains(point) {
-            self.zone = FocusZone::AppLog;
-        } else if body_columns[0].contains(point) {
+    fn handle_scroll(&mut self, column: u16, row: u16, direction: i32) {
+        if self.hits.contains(Hit::Sidebar, column, row) {
             self.zone = FocusZone::Sidebar;
             for _ in 0..3 {
                 self.change_section(if direction < 0 {
@@ -757,7 +814,7 @@ impl App {
                     self.section.next()
                 });
             }
-        } else if body_columns[1].contains(point) {
+        } else if self.hits.contains(Hit::Content, column, row) {
             self.zone = FocusZone::Content;
             let key = KeyEvent::new(
                 if direction < 0 {
@@ -774,59 +831,34 @@ impl App {
     }
 
     #[cfg(feature = "tui-mouse")]
-    fn select_traffic_row(&mut self, row: u16, area: Rect) {
-        if row <= area.y || row >= area.y + area.height.saturating_sub(1) {
+    fn select_traffic_row(&mut self, column: u16, row: u16) {
+        let Some(index) = self.hits.row(Hit::TrafficRows, column, row) else {
             return;
-        }
-        let len = self.traffic.filtered(self.section).len();
-        let visible_height = area.height.saturating_sub(2) as usize;
-        if len == 0 || visible_height == 0 {
-            return;
-        }
-        let selected = self.traffic_selected.map(|index| index.min(len - 1));
-        let start = if let Some(selected) = selected {
-            selected.saturating_sub(visible_height.saturating_sub(1))
-        } else {
-            len.saturating_sub(visible_height)
         };
-        let index = start + row.saturating_sub(area.y.saturating_add(1)) as usize;
-        if index < len {
+        let entry = self
+            .traffic
+            .filtered(self.section)
+            .get(index)
+            .copied()
+            .cloned();
+        if let Some(entry) = entry {
             self.traffic_selected = Some(index);
-            if self.popup.is_some() {
-                return;
-            }
-            if let Some(entry) = self.traffic.filtered(self.section).get(index) {
-                self.popup = Some(Popup::TrafficDetail {
-                    entry: (*entry).clone(),
-                });
-            }
+            self.popup = Some(Popup::TrafficDetail { entry });
         }
     }
 
     #[cfg(feature = "tui-mouse")]
-    fn handle_content_click(
-        &mut self,
-        mouse: MouseEvent,
-        area: Rect,
-        dragging: bool,
-        double_click: bool,
-    ) {
+    fn handle_content_click(&mut self, mouse: MouseEvent, dragging: bool, double_click: bool) {
+        // Only sliders follow a drag; everything else reacts to a press.
         if dragging && !matches!(self.section, Section::WhiteLight | Section::Smoothie) {
             return;
         }
-        let point = Position::new(mouse.column, mouse.row);
+        let (column, row) = (mouse.column, mouse.row);
+        let at = |hit| self.hits.contains(hit, column, row);
+        let row_of = |hit| self.hits.row(hit, column, row);
         match self.section {
             Section::Overview => {
-                let rows = Layout::default()
-                    .direction(Direction::Vertical)
-                    .constraints([
-                        Constraint::Length(7),
-                        Constraint::Length(6),
-                        Constraint::Min(5),
-                    ])
-                    .split(area);
-                if rows[2].contains(point) {
-                    let index = mouse.row.saturating_sub(rows[2].y) as usize;
+                if let Some(index) = row_of(Hit::OverviewSections) {
                     if index < Section::ALL.len() {
                         self.overview.focus = index;
                         self.change_section(Section::ALL[index]);
@@ -834,189 +866,127 @@ impl App {
                 }
             }
             Section::Lighting => {
-                let rows = Layout::default()
-                    .direction(Direction::Vertical)
-                    .constraints([Constraint::Min(5), Constraint::Length(2)])
-                    .split(area);
-                let columns = Layout::default()
-                    .direction(Direction::Horizontal)
-                    .constraints([Constraint::Percentage(45), Constraint::Percentage(55)])
-                    .split(rows[0]);
-                if columns[0].contains(point) {
-                    let visible = self.visible_lighting_groups();
-                    let index = mouse.row.saturating_sub(columns[0].y.saturating_add(1)) as usize;
-                    if let Some(group) = visible.get(index) {
+                if let Some(index) = row_of(Hit::LightingGroups) {
+                    if let Some(group) = self.visible_lighting_groups().get(index) {
                         self.lighting.group = *group;
                         if double_click {
                             self.send_dmx();
                         }
                     }
-                } else if columns[1].contains(point) {
-                    let index = mouse.row.saturating_sub(columns[1].y.saturating_add(2)) as usize;
+                } else if let Some(index) = row_of(Hit::LightingAnimations) {
                     if index < DmxAnimation::ALL.len() {
                         self.lighting.animation = index;
                         if double_click {
                             self.send_dmx();
                         }
                     }
-                } else if rows[1].contains(point) && double_click {
+                } else if at(Hit::LightingSend) && double_click {
                     self.send_dmx();
                 }
             }
             Section::WhiteLight => {
-                let rows = Layout::default()
-                    .direction(Direction::Vertical)
-                    .constraints([
-                        Constraint::Length(3),
-                        Constraint::Length(1),
-                        Constraint::Min(5),
-                    ])
-                    .split(area);
-                let gauges = Layout::default()
-                    .direction(Direction::Horizontal)
-                    .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-                    .split(rows[0]);
-                if gauges[0].contains(point)
-                    || (dragging && self.white_light.focus == 0 && rows[0].contains(point))
-                {
+                let sliders = at(Hit::WhiteSliders);
+                if at(Hit::WhiteWarm) || (dragging && self.white_light.focus == 0 && sliders) {
                     self.white_light.focus = 0;
-                    let ratio = mouse.column.saturating_sub(gauges[0].x.saturating_add(1)) as f64
-                        / gauges[0].width.saturating_sub(2).max(1) as f64;
-                    self.white_light.warm = (ratio.clamp(0.0, 1.0) * 255.0).round() as u8;
+                    self.white_light.warm = gauge_value(self.hits.rect(Hit::WhiteWarm), column);
                     self.white_light.dirty = true;
-                } else if gauges[1].contains(point)
-                    || (dragging && self.white_light.focus == 1 && rows[0].contains(point))
+                } else if at(Hit::WhiteCold) || (dragging && self.white_light.focus == 1 && sliders)
                 {
                     self.white_light.focus = 1;
-                    let ratio = mouse.column.saturating_sub(gauges[1].x.saturating_add(1)) as f64
-                        / gauges[1].width.saturating_sub(2).max(1) as f64;
-                    self.white_light.cold = (ratio.clamp(0.0, 1.0) * 255.0).round() as u8;
+                    self.white_light.cold = gauge_value(self.hits.rect(Hit::WhiteCold), column);
                     self.white_light.dirty = true;
-                } else if rows[1].contains(point) {
+                } else if dragging {
+                    // A drag only moves sliders.
+                } else if at(Hit::WhiteApply) {
                     self.apply_white_light();
-                } else if rows[2].contains(point) {
-                    let visible = self.visible_white_light_cells();
-                    let selected = self
-                        .white_light
-                        .focus
-                        .checked_sub(3)
-                        .and_then(|focus| visible.iter().position(|cell| *cell == focus));
-                    let visible_rows = rows[2].height.saturating_sub(3) as usize;
-                    let start = selected
-                        .map(|index| index.saturating_sub(visible_rows.saturating_sub(1)))
-                        .unwrap_or(0);
-                    if let Some(index) =
-                        white_light_row_index(rows[2], mouse.row).map(|index| start + index)
-                    {
-                        if let Some(cell) = visible.get(index) {
-                            self.white_light.focus = 3 + *cell;
-                            if double_click {
-                                self.white_light.selected[*cell] = true;
-                                self.white_light.selection_changed();
-                                self.apply_white_light();
-                            } else {
-                                self.white_light.selected[*cell] =
-                                    !self.white_light.selected[*cell];
-                                self.white_light.selection_changed();
-                            }
-                        }
+                } else if let Some(cell) = row_of(Hit::WhiteCells)
+                    .and_then(|index| self.visible_white_light_cells().get(index).copied())
+                {
+                    self.white_light.focus = 3 + cell;
+                    if double_click {
+                        self.white_light.selected[cell] = true;
+                        self.white_light.selection_changed();
+                        self.apply_white_light();
+                    } else {
+                        self.white_light.selected[cell] = !self.white_light.selected[cell];
+                        self.white_light.selection_changed();
                     }
                 }
             }
             Section::Outlets => {
-                let row = mouse.row.saturating_sub(area.y.saturating_add(2)) as usize;
-                if row < Outlet::ALL.len() {
-                    self.outlets.row = row;
-                    if let Some(action) = outlet_action_at(area, mouse.column) {
-                        self.outlets.action = action;
-                    }
-                    if double_click {
-                        self.send_outlet();
+                if let Some(index) = row_of(Hit::OutletRows) {
+                    if index < Outlet::ALL.len() {
+                        self.outlets.row = index;
+                        if at(Hit::OutletOn) {
+                            self.outlets.action = 0;
+                        } else if at(Hit::OutletOff) {
+                            self.outlets.action = 1;
+                        }
+                        if double_click {
+                            self.send_outlet();
+                        }
                     }
                 }
             }
             Section::Alerts => {
-                let rows = Layout::default()
-                    .direction(Direction::Vertical)
-                    .constraints([Constraint::Length(5), Constraint::Min(5)])
-                    .split(area);
-                let index = mouse.row.saturating_sub(rows[1].y.saturating_add(1)) as usize;
-                if rows[1].contains(point) && index < 6 {
-                    self.alerts.focus = index;
-                    if double_click {
-                        self.send_alert();
+                if let Some(index) = row_of(Hit::AlertActions) {
+                    if index < 6 {
+                        self.alerts.focus = index;
+                        if double_click {
+                            self.send_alert();
+                        }
                     }
                 }
             }
             Section::System => {
-                let rows = Layout::default()
-                    .direction(Direction::Vertical)
-                    .constraints([Constraint::Length(7), Constraint::Min(4)])
-                    .split(area);
-                let index = mouse.row.saturating_sub(rows[1].y.saturating_add(1)) as usize;
-                if rows[1].contains(point) && index < 2 {
-                    self.system.focus = index;
-                    if double_click {
-                        self.request_command(ControlCommand::Telinit { on: index == 0 });
+                if let Some(index) = row_of(Hit::SystemActions) {
+                    if index < 2 {
+                        self.system.focus = index;
+                        if double_click {
+                            self.request_command(ControlCommand::Telinit { on: index == 0 });
+                        }
                     }
                 }
             }
             Section::Smoothie => {
-                let columns = Layout::default()
-                    .direction(Direction::Horizontal)
-                    .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-                    .split(area);
-                let left = Layout::default()
-                    .direction(Direction::Vertical)
-                    .constraints([Constraint::Length(10), Constraint::Min(5)])
-                    .split(columns[0]);
-                let relays_row = mouse.row.saturating_sub(left[0].y.saturating_add(1)) as usize;
-                if left[0].contains(point) && relays_row < 7 {
-                    self.smoothie.focus = relays_row;
-                    self.smoothie.relay_choice[relays_row] =
-                        mouse.column < left[0].x + left[0].width * 3 / 4;
-                    if double_click {
-                        self.send_smoothie();
+                if let Some(relay) = row_of(Hit::SmoothieRelays).filter(|_| !dragging) {
+                    if relay < 7 {
+                        self.smoothie.focus = relay;
+                        if at(Hit::SmoothieRelayOn) {
+                            self.smoothie.relay_choice[relay] = true;
+                        } else if at(Hit::SmoothieRelayOff) {
+                            self.smoothie.relay_choice[relay] = false;
+                        }
+                        if double_click {
+                            self.send_smoothie();
+                        }
                     }
-                } else if left[1].contains(point) {
-                    let chunks = Layout::default()
-                        .direction(Direction::Vertical)
-                        .constraints([Constraint::Length(3), Constraint::Min(2)])
-                        .split(left[1]);
-                    if chunks[0].contains(point)
-                        || (dragging && self.smoothie.focus == 7 && left[1].contains(point))
-                    {
+                } else if at(Hit::SmoothieLaserPanel) {
+                    if at(Hit::SmoothieLaser) || (dragging && self.smoothie.focus == 7) {
                         self.smoothie.focus = 7;
-                        let ratio = mouse.column.saturating_sub(chunks[0].x.saturating_add(1))
-                            as f64
-                            / chunks[0].width.saturating_sub(2).max(1) as f64;
-                        self.smoothie.laser = (ratio.clamp(0.0, 1.0) * 255.0).round() as u8;
-                    } else if chunks[1].contains(point) {
-                        self.smoothie.focus = if mouse.column < chunks[1].x + 14 {
-                            7
-                        } else {
-                            8
-                        };
+                        self.smoothie.laser =
+                            gauge_value(self.hits.rect(Hit::SmoothieLaser), column);
+                    } else if at(Hit::SmoothieApply) {
+                        self.smoothie.focus = 7;
+                    } else if at(Hit::SmoothieZero) {
+                        self.smoothie.focus = 8;
                     }
-                    if double_click && (left[0].contains(point) || left[1].contains(point)) {
+                    if double_click {
                         self.send_smoothie();
                     }
                 }
             }
             Section::Theme => {
-                let rows = Layout::default()
-                    .direction(Direction::Vertical)
-                    .constraints([Constraint::Min(6), Constraint::Length(3)])
-                    .split(area);
-                let index = mouse.row.saturating_sub(rows[0].y.saturating_add(2)) as usize;
-                if rows[0].contains(point) && index < ThemeRole::ALL.len() {
-                    self.theme_view.focus = index;
-                    let role = ThemeRole::ALL[index];
-                    let current = self.theme.get(role);
-                    let default = Theme::preset(self.theme_preset).get(role);
-                    self.popup = Some(Popup::ColorPicker {
-                        picker: ColorPicker::new(role, current, default),
-                    });
+                if let Some(index) = row_of(Hit::ThemeRoles) {
+                    if index < ThemeRole::ALL.len() {
+                        self.theme_view.focus = index;
+                        let role = ThemeRole::ALL[index];
+                        let current = self.theme.get(role);
+                        let default = Theme::preset(self.theme_preset).get(role);
+                        self.popup = Some(Popup::ColorPicker {
+                            picker: ColorPicker::new(role, current, default),
+                        });
+                    }
                 }
             }
             // Mouse interaction is not implemented for these sections yet.
@@ -1026,9 +996,9 @@ impl App {
             | Section::Power
             | Section::Audio
             | Section::Music => {}
-            Section::Soundboard => self.handle_soundboard_click(mouse, area, double_click),
+            Section::Soundboard => self.handle_soundboard_click(mouse, double_click),
             #[cfg(feature = "strichliste")]
-            Section::Strichliste => self.handle_strichliste_click(mouse, area, double_click),
+            Section::Strichliste => self.handle_strichliste_click(mouse, double_click),
         }
     }
 
@@ -1037,17 +1007,31 @@ impl App {
             return;
         }
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        // Ctrl+C quits from everywhere, including text fields.
+        if ctrl && matches!(key.code, KeyCode::Char('c' | 'C')) {
+            self.should_quit = true;
+            return;
+        }
+        // Nothing of the interface is visible on the "terminal too small"
+        // screen, so no key may act on it. Only quitting works.
+        if self.too_small {
+            self.should_quit = matches!(key.code, KeyCode::Char('Q'));
+            return;
+        }
+        // One rule for every text field: while one is active it receives all
+        // printable characters (including q/Q and the global shortcuts) and
+        // Esc leaves it.
+        if self.popup_text_active() {
+            self.handle_popup_key(key);
+            return;
+        }
         #[cfg(feature = "strichliste")]
         if self.popup.is_none()
             && self.section == Section::Strichliste
             && self.zone == FocusZone::Content
             && self.strichliste.form.is_some()
         {
-            if ctrl && matches!(key.code, KeyCode::Char('c' | 'C')) {
-                self.should_quit = true;
-            } else {
-                self.handle_strichliste_input(key);
-            }
+            self.handle_strichliste_input(key);
             return;
         }
         if self.popup.is_none()
@@ -1055,28 +1039,17 @@ impl App {
             && self.zone == FocusZone::Content
             && self.soundboard.editing
         {
-            if ctrl && matches!(key.code, KeyCode::Char('c' | 'C')) {
-                self.should_quit = true;
-            } else {
-                self.handle_soundboard_input(key);
-            }
+            self.handle_soundboard_input(key);
             return;
         }
-        // Free-form food and names must accept q/Q and all global shortcuts.
-        // Ctrl+C still exits; Escape cancels the current form.
-        if !ctrl
-            && matches!(
-                self.text_input.as_ref().map(|state| &state.mode),
-                Some(TextInputMode::Pizza { .. })
-            )
-        {
+        if self.popup.is_none() && self.text_input.is_some() && !ctrl {
             self.handle_text_input_key(key);
             return;
         }
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
-        let upper_q = matches!(key.code, KeyCode::Char('Q'))
-            || (matches!(key.code, KeyCode::Char('q')) && shift);
-        if upper_q || (ctrl && matches!(key.code, KeyCode::Char('c'))) {
+        if matches!(key.code, KeyCode::Char('Q'))
+            || (matches!(key.code, KeyCode::Char('q')) && shift)
+        {
             self.should_quit = true;
             return;
         }
@@ -1131,42 +1104,18 @@ impl App {
             return;
         }
 
+        #[cfg(feature = "strichliste")]
         if self.zone == FocusZone::Content
-            && self.section == Section::Audio
-            && self.audio.focus % 4 >= 2
-            && matches!(key.code, KeyCode::Char('a' | 'd'))
+            && self.section == Section::Strichliste
+            && self.strichliste.show_transactions
+            && matches!(key.code, KeyCode::Esc | KeyCode::Char('q'))
         {
-            self.handle_audio_key(key);
+            self.handle_strichliste_key(key);
             return;
         }
-        if self.zone == FocusZone::Content {
-            match (self.section, key.code) {
-                #[cfg(feature = "strichliste")]
-                (Section::Strichliste, KeyCode::Char('r')) => {
-                    self.handle_strichliste_key(key);
-                    return;
-                }
-                #[cfg(feature = "strichliste")]
-                (Section::Strichliste, KeyCode::Esc | KeyCode::Char('q'))
-                    if self.strichliste.show_transactions =>
-                {
-                    self.handle_strichliste_key(key);
-                    return;
-                }
-                (Section::WhiteLight, KeyCode::Char('w')) => {
-                    self.white_light.focus = 0;
-                    return;
-                }
-                (Section::WhiteLight, KeyCode::Char('c')) => {
-                    self.white_light.focus = 1;
-                    return;
-                }
-                _ => {}
-            }
-        }
 
-        // These actions are available from every focus zone, except where a
-        // view-specific shortcut above has already handled the key.
+        // These actions are available from every focus zone and mean the same
+        // on every tab; no section reuses their keys.
         match key.code {
             KeyCode::Char('?') => {
                 self.popup = Some(Popup::Help { scroll: 0 });
@@ -1176,16 +1125,14 @@ impl App {
                 self.toggle_safe_mode();
                 return;
             }
-            KeyCode::Char('c') => {
-                self.request_connect();
-                return;
-            }
-            KeyCode::Char('d') => {
-                self.request_disconnect();
+            KeyCode::Char('C') => {
+                self.popup = Some(Popup::Connection {
+                    selected: self.default_connection_action(),
+                });
                 return;
             }
             KeyCode::Char('r') => {
-                self.request_reconnect();
+                self.refresh_section();
                 return;
             }
             KeyCode::Char('[') => {
@@ -1235,99 +1182,62 @@ impl App {
         }
     }
 
+    /// A popup with an active text field (color picker value or palette filter).
+    fn popup_text_active(&self) -> bool {
+        matches!(&self.popup, Some(Popup::ColorPicker { picker }) if picker.text_active())
+    }
+
     fn handle_popup_key(&mut self, key: KeyEvent) {
+        let text_active = self.popup_text_active();
         let Some(popup) = self.popup.take() else {
             return;
         };
 
-        if matches!(key.code, KeyCode::Char('q')) {
+        // Every confirmation popup shares its keys and its outcome handling.
+        if let Some(selected) = popup.confirm_choice() {
+            match ConfirmKey::of(key.code, selected) {
+                ConfirmKey::Toggle => {
+                    self.popup = Some(popup.with_confirm_choice(selected.toggle()))
+                }
+                ConfirmKey::Decide(choice) => self.resolve_confirm(popup, choice),
+                ConfirmKey::Other => self.popup = Some(popup),
+            }
+            return;
+        }
+
+        if matches!(key.code, KeyCode::Char('q')) && !text_active {
             if let Popup::ColorPicker { picker } = &popup {
                 self.restore_picker_color(picker);
             }
-            self.set_status("cancelled", StatusKind::Info);
+            self.set_status("Cancelled", StatusKind::Info);
             return;
         }
 
         let mut next = None;
         match popup {
-            Popup::Quit { mut selected } => {
-                if matches!(key.code, KeyCode::Tab | KeyCode::Left | KeyCode::Right) {
-                    selected = selected.toggle();
-                    next = Some(Popup::Quit { selected });
-                } else if matches!(key.code, KeyCode::Char('y'))
-                    || (matches!(key.code, KeyCode::Enter) && selected.is_confirm())
-                {
-                    self.should_quit = true;
-                } else if matches!(key.code, KeyCode::Char('n') | KeyCode::Esc)
-                    || (matches!(key.code, KeyCode::Enter) && !selected.is_confirm())
-                {
-                    self.set_status("quit cancelled", StatusKind::Info);
-                } else {
-                    next = Some(Popup::Quit { selected });
-                }
+            // Confirmation popups never get here; see above.
+            confirmation @ (Popup::Quit { .. }
+            | Popup::SafeModeOff { .. }
+            | Popup::ConfirmCommand { .. }
+            | Popup::ThemeReset { .. }) => next = Some(confirmation),
+            Popup::Help { scroll } => {
+                // The last frame knows where the text ends; never scroll past it.
+                let end = self.help_max_scroll.get();
+                let scroll = scroll.min(end);
+                let scroll = match key.code {
+                    KeyCode::Esc | KeyCode::Char('?') => None,
+                    KeyCode::Up => Some(scroll.saturating_sub(1)),
+                    KeyCode::Down => Some(scroll.saturating_add(1)),
+                    KeyCode::PageUp => Some(scroll.saturating_sub(10)),
+                    KeyCode::PageDown => Some(scroll.saturating_add(10)),
+                    KeyCode::Home => Some(0),
+                    KeyCode::End => Some(end),
+                    _ => Some(scroll),
+                };
+                next = scroll.map(|scroll| Popup::Help {
+                    scroll: scroll.min(end),
+                });
             }
-            Popup::SafeModeOff { mut selected } => {
-                if matches!(key.code, KeyCode::Tab | KeyCode::Left | KeyCode::Right) {
-                    selected = selected.toggle();
-                    next = Some(Popup::SafeModeOff { selected });
-                } else if matches!(key.code, KeyCode::Char('y'))
-                    || (matches!(key.code, KeyCode::Enter) && selected.is_confirm())
-                {
-                    self.safe_mode = false;
-                    self.set_status("safe mode disabled", StatusKind::Error);
-                } else if matches!(key.code, KeyCode::Char('n') | KeyCode::Esc)
-                    || (matches!(key.code, KeyCode::Enter) && !selected.is_confirm())
-                {
-                    self.set_status("safe mode remains enabled", StatusKind::Info);
-                } else {
-                    next = Some(Popup::SafeModeOff { selected });
-                }
-            }
-            Popup::ConfirmCommand {
-                pending,
-                mut selected,
-            } => {
-                if matches!(key.code, KeyCode::Tab | KeyCode::Left | KeyCode::Right) {
-                    selected = selected.toggle();
-                    next = Some(Popup::ConfirmCommand { pending, selected });
-                } else if matches!(key.code, KeyCode::Char('y'))
-                    || (matches!(key.code, KeyCode::Enter) && selected.is_confirm())
-                {
-                    match pending {
-                        PendingCommand::Device { actions, .. } => self.send_actions(actions),
-                        PendingCommand::Heizung(request) => self.send_heizung(request),
-                        PendingCommand::Soundboard(request) => self.send_soundboard(request),
-                        #[cfg(feature = "strichliste")]
-                        PendingCommand::Strichliste(request) => self.send_strichliste(request),
-                    }
-                } else if matches!(key.code, KeyCode::Char('n') | KeyCode::Esc)
-                    || (matches!(key.code, KeyCode::Enter) && !selected.is_confirm())
-                {
-                    self.set_status("command cancelled", StatusKind::Info);
-                } else {
-                    next = Some(Popup::ConfirmCommand { pending, selected });
-                }
-            }
-            Popup::Help { mut scroll } => match key.code {
-                KeyCode::Esc | KeyCode::Char('?') => {}
-                KeyCode::Up => {
-                    scroll = scroll.saturating_sub(1);
-                    next = Some(Popup::Help { scroll });
-                }
-                KeyCode::Down => {
-                    scroll = scroll.saturating_add(1);
-                    next = Some(Popup::Help { scroll });
-                }
-                KeyCode::PageUp => {
-                    scroll = scroll.saturating_sub(10);
-                    next = Some(Popup::Help { scroll });
-                }
-                KeyCode::PageDown => {
-                    scroll = scroll.saturating_add(10);
-                    next = Some(Popup::Help { scroll });
-                }
-                _ => next = Some(Popup::Help { scroll }),
-            },
             Popup::TrafficDetail { entry } => match key.code {
                 KeyCode::Esc | KeyCode::Enter => {}
                 _ => next = Some(Popup::TrafficDetail { entry }),
@@ -1366,45 +1276,80 @@ impl App {
                 PickerOutcome::Reset => {
                     self.theme.set(picker.role, picker.default_color);
                     self.set_status(
-                        format!("theme {} reset", picker.role.title()),
+                        format!("Theme {} reset", picker.role.title()),
                         StatusKind::Info,
                     );
                 }
                 PickerOutcome::Apply => {
                     self.theme.set(picker.role, picker.current_color());
                     self.set_status(
-                        format!("theme {} updated", picker.role.title()),
+                        format!("Theme {} updated", picker.role.title()),
                         StatusKind::Success,
                     );
                 }
                 PickerOutcome::Cancel => {
                     self.restore_picker_color(&picker);
-                    self.set_status("color change cancelled", StatusKind::Info);
+                    self.set_status("Color change cancelled", StatusKind::Info);
                 }
                 PickerOutcome::None => {
                     next = Some(Popup::ColorPicker { picker });
                 }
             },
-            Popup::ThemeReset { mut selected } => {
-                if matches!(key.code, KeyCode::Tab | KeyCode::Left | KeyCode::Right) {
-                    selected = selected.toggle();
-                    next = Some(Popup::ThemeReset { selected });
-                } else if matches!(key.code, KeyCode::Char('y'))
-                    || (matches!(key.code, KeyCode::Enter) && selected.is_confirm())
-                {
-                    self.theme = Theme::preset(self.theme_preset);
-                    self.set_status("theme reset", StatusKind::Success);
-                } else if matches!(key.code, KeyCode::Char('n') | KeyCode::Esc)
-                    || (matches!(key.code, KeyCode::Enter) && !selected.is_confirm())
-                {
-                    self.set_status("theme reset cancelled", StatusKind::Info);
-                } else {
-                    next = Some(Popup::ThemeReset { selected });
+            Popup::Connection { mut selected } => {
+                let count = ConnectionAction::ALL.len();
+                let shortcut = ConnectionAction::ALL
+                    .into_iter()
+                    .find(|action| key.code == KeyCode::Char(action.key()));
+                match key.code {
+                    KeyCode::Esc | KeyCode::Char('C') => {}
+                    KeyCode::Up => {
+                        selected = (selected + count - 1) % count;
+                        next = Some(Popup::Connection { selected });
+                    }
+                    KeyCode::Down | KeyCode::Tab => {
+                        selected = (selected + 1) % count;
+                        next = Some(Popup::Connection { selected });
+                    }
+                    KeyCode::Enter => self.run_connection_action(ConnectionAction::ALL[selected]),
+                    _ => match shortcut {
+                        Some(action) => self.run_connection_action(action),
+                        None => next = Some(Popup::Connection { selected }),
+                    },
                 }
             }
         }
 
         self.popup = next;
+    }
+
+    /// Carry out or abandon what a confirmation popup asked about. Keys and
+    /// mouse clicks both end here.
+    fn resolve_confirm(&mut self, popup: Popup, choice: ConfirmChoice) {
+        let confirmed = choice.is_confirm();
+        match popup {
+            Popup::Quit { .. } if confirmed => self.should_quit = true,
+            Popup::Quit { .. } => self.set_status("Quit cancelled", StatusKind::Info),
+            Popup::SafeModeOff { .. } if confirmed => {
+                self.safe_mode = false;
+                self.set_status("Safe mode disabled", StatusKind::Error);
+            }
+            Popup::SafeModeOff { .. } => {
+                self.set_status("Safe mode remains enabled", StatusKind::Info);
+            }
+            Popup::ConfirmCommand { pending, .. } if confirmed => self.confirm_pending(pending),
+            Popup::ConfirmCommand { .. } => {
+                self.set_status("Command cancelled", StatusKind::Info);
+            }
+            Popup::ThemeReset { .. } if confirmed => {
+                self.theme = Theme::preset(self.theme_preset);
+                self.set_status("Theme reset", StatusKind::Success);
+            }
+            Popup::ThemeReset { .. } => {
+                self.set_status("Theme reset cancelled", StatusKind::Info);
+            }
+            // Not a confirmation: leave it open.
+            other => self.popup = Some(other),
+        }
     }
 
     fn restore_picker_color(&mut self, picker: &ColorPicker) {
@@ -1415,17 +1360,6 @@ impl App {
         let Some(mut state) = self.text_input.take() else {
             return;
         };
-
-        // Pizzamat accepts free-form names and food, including q/Q.
-        // Other inputs follow the global "q closes the current view" rule.
-        if matches!(key.code, KeyCode::Char('q'))
-            && !matches!(state.mode, TextInputMode::Pizza { .. })
-        {
-            if let TextInputMode::Search { section, .. } = &state.mode {
-                self.clear_filter(*section);
-            }
-            return;
-        }
 
         match &mut state.mode {
             TextInputMode::Heizung { field, input } => match key.code {
@@ -1478,7 +1412,7 @@ impl App {
                                 &self.options.pizzamat.user,
                                 fields,
                             ) {
-                                Ok(request) => self.send_pizzamat(request),
+                                Ok(request) => self.request_pizzamat(request),
                                 Err(error) => {
                                     self.set_status(error.to_string(), StatusKind::Error);
                                     fields.pop();
@@ -1555,20 +1489,20 @@ impl App {
                         let room = AudioRoom::ALL[room_index];
                         if !self.audio.raise_maximum_volume && value > 100 {
                             self.set_status(
-                                "enable 'raise maximum volume' to enter values above 100%",
+                                "Enable 'raise maximum volume' to enter values above 100%",
                                 StatusKind::Error,
                             );
                             self.text_input = Some(state);
                             return;
                         }
-                        self.audio.volumes[room_index] = value;
+                        self.audio.volumes[room_index] = Some(value);
                         self.text_input = None;
                         self.request_command(ControlCommand::AudioVolume {
                             room,
                             percent: value,
                         });
                     }
-                    _ => self.set_status("volume must be between 0 and 200", StatusKind::Error),
+                    _ => self.set_status("Volume must be between 0 and 200", StatusKind::Error),
                 },
                 _ => {
                     input.handle_event(&Event::Key(key));
@@ -1586,7 +1520,7 @@ impl App {
             }
             KeyCode::Char('t') => {
                 tracing::warn!("test log line");
-                self.set_status("test log line emitted", StatusKind::Info);
+                self.set_status("Test log line emitted", StatusKind::Info);
             }
             _ => {}
         }
@@ -1732,7 +1666,7 @@ impl App {
             }
             KeyCode::Enter => {
                 if visible.is_empty() {
-                    self.set_status("no matching groups", StatusKind::Info);
+                    self.set_status("No matching groups", StatusKind::Info);
                 } else {
                     self.send_dmx();
                 }
@@ -1776,6 +1710,8 @@ impl App {
                 self.white_light.selection_changed();
             }
             KeyCode::Char('/') => self.start_search(),
+            KeyCode::Char('w') => self.white_light.focus = 0,
+            KeyCode::Char('c') => self.white_light.focus = 1,
             KeyCode::Char(' ') => self.toggle_white_light_focus(),
             KeyCode::Enter => match self.white_light.focus {
                 0 => {
@@ -1868,7 +1804,7 @@ impl App {
             .map(|(_, cell)| cell.id.to_string())
             .collect();
         if cells.is_empty() {
-            self.set_status("no white-light cells selected", StatusKind::Error);
+            self.set_status("No white-light cells selected", StatusKind::Error);
             return;
         }
         self.request_command(ControlCommand::WhiteLight {
@@ -2024,135 +1960,148 @@ impl App {
     }
 
     fn toggle_audio_maximum(&mut self) {
-        self.audio.raise_maximum_volume = !self.audio.raise_maximum_volume;
         if !self.audio.raise_maximum_volume {
-            let clamped_rooms: Vec<_> = self
-                .audio
-                .volumes
-                .iter_mut()
-                .enumerate()
-                .filter_map(|(index, volume)| {
-                    if *volume > 100 {
-                        *volume = 100;
-                        Some(AudioRoom::ALL[index])
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            for room in clamped_rooms {
-                self.request_command(ControlCommand::AudioVolume { room, percent: 100 });
+            self.audio.raise_maximum_volume = true;
+            return;
+        }
+        // Rooms above the normal limit are lowered together with the limit, as
+        // one batch: a single confirmation in safe mode, all or nothing.
+        let commands: Vec<_> = AudioRoom::ALL
+            .into_iter()
+            .filter(|room| self.audio.volumes[room.index()].is_some_and(|volume| volume > 100))
+            .map(|room| ControlCommand::AudioVolume { room, percent: 100 })
+            .collect();
+        if commands.is_empty() {
+            self.lower_audio_maximum(Vec::new());
+        } else if !self.connection.is_connected() {
+            self.lower_audio_maximum(Vec::new());
+            self.set_status(
+                "Not connected — rooms above 100% were not lowered",
+                StatusKind::Error,
+            );
+        } else if let Some(actions) = self.expand_commands(&commands) {
+            if self.safe_mode {
+                self.popup = Some(Popup::ConfirmCommand {
+                    pending: PendingCommand::AudioMaximumOff { actions },
+                    selected: ConfirmChoice::Cancel,
+                });
+            } else {
+                self.lower_audio_maximum(actions);
             }
         }
     }
 
-    fn adjust_audio_volume_up(&mut self, room: usize) {
-        self.audio.volumes[room] = self.audio.volumes[room]
-            .saturating_add(1)
-            .min(self.audio_volume_max());
+    /// Switch the raised maximum off and publish the volumes that enforce it.
+    fn lower_audio_maximum(&mut self, actions: Vec<Action>) {
+        self.audio.raise_maximum_volume = false;
+        for volume in &mut self.audio.volumes {
+            *volume = volume.map(|volume| volume.min(100));
+        }
+        self.send_actions(actions);
+    }
+
+    fn confirm_pending(&mut self, pending: PendingCommand) {
+        match pending {
+            PendingCommand::Device { actions, .. } => self.send_actions(actions),
+            PendingCommand::AudioMaximumOff { actions } => self.lower_audio_maximum(actions),
+            PendingCommand::Heizung(request) => self.send_heizung(request),
+            PendingCommand::Pizzamat(request) => self.send_pizzamat(request),
+            PendingCommand::Music(request) => self.send_music(request),
+            PendingCommand::Soundboard(request) => self.send_soundboard(request),
+            #[cfg(feature = "strichliste")]
+            PendingCommand::Strichliste(request) => self.send_strichliste(request),
+        }
+    }
+
+    /// Move a volume slider; an untouched slider starts at 100%.
+    fn adjust_audio_volume(&mut self, room: usize, up: bool) {
+        let current = self.audio.volumes[room].unwrap_or(100);
+        self.audio.volumes[room] = Some(if up {
+            current.saturating_add(1).min(self.audio_volume_max())
+        } else {
+            current.saturating_sub(1)
+        });
+    }
+
+    fn request_audio_detach(&mut self, rooms: &[AudioRoom], detached: bool) {
+        let commands: Vec<_> = rooms
+            .iter()
+            .map(|room| ControlCommand::AudioDetach {
+                room: *room,
+                detached,
+            })
+            .collect();
+        match commands.as_slice() {
+            [command] => self.request_command(command.clone()),
+            _ => self.request_commands(
+                format!(
+                    "audio {} all rooms",
+                    if detached { "detach" } else { "attach" }
+                ),
+                &commands,
+            ),
+        }
     }
 
     fn handle_audio_key(&mut self, key: KeyEvent) {
         let toggle_index = AudioRoom::ALL.len() * 4;
-        match key.code {
-            KeyCode::Up => {
+        // The focused room, unless the maximum-volume toggle has the focus.
+        let room_index = (self.audio.focus < toggle_index).then_some(self.audio.focus / 4);
+        let volume_room = room_index.filter(|_| self.audio.focus.is_multiple_of(4));
+        match (key.code, room_index, volume_room) {
+            (KeyCode::Up, ..) => {
                 self.audio.focus = self.audio.focus.checked_sub(1).unwrap_or(toggle_index);
             }
-            KeyCode::Down => self.audio.focus = (self.audio.focus + 1) % (toggle_index + 1),
-            KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') | KeyCode::Enter
-                if self.audio.focus == toggle_index =>
-            {
+            (KeyCode::Down, ..) => self.audio.focus = (self.audio.focus + 1) % (toggle_index + 1),
+            (KeyCode::Char('A' | 'D'), ..) => {
+                self.request_audio_detach(&AudioRoom::ALL, key.code == KeyCode::Char('D'));
+            }
+            (KeyCode::Char('a' | 'd'), Some(room), _) => {
+                self.request_audio_detach(&[AudioRoom::ALL[room]], key.code == KeyCode::Char('d'));
+            }
+            (KeyCode::Char('a' | 'd'), None, _) => {
+                self.set_status(
+                    "Select a room first (A/D attach/detach all rooms)",
+                    StatusKind::Info,
+                );
+            }
+            (KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') | KeyCode::Enter, None, _) => {
                 self.toggle_audio_maximum();
             }
-            KeyCode::Left if self.audio.focus < 16 && self.audio.focus.is_multiple_of(4) => {
-                let room = self.audio.focus / 4;
-                self.audio.volumes[room] = self.audio.volumes[room].saturating_sub(1);
+            (KeyCode::Left | KeyCode::Char('-'), _, Some(room)) => {
+                self.adjust_audio_volume(room, false);
             }
-            KeyCode::Right if self.audio.focus < 16 && self.audio.focus.is_multiple_of(4) => {
-                let room = self.audio.focus / 4;
-                self.adjust_audio_volume_up(room);
+            (KeyCode::Right | KeyCode::Char('+' | '='), _, Some(room)) => {
+                self.adjust_audio_volume(room, true);
             }
-            KeyCode::Home if self.audio.focus < 16 && self.audio.focus.is_multiple_of(4) => {
-                let room = self.audio.focus / 4;
-                self.audio.volumes[room] = 0;
+            (KeyCode::Home, _, Some(room)) => self.audio.volumes[room] = Some(0),
+            (KeyCode::End, _, Some(room)) => {
+                self.audio.volumes[room] = Some(self.audio_volume_max());
             }
-            KeyCode::End if self.audio.focus < 16 && self.audio.focus.is_multiple_of(4) => {
-                let room = self.audio.focus / 4;
-                self.audio.volumes[room] = self.audio_volume_max();
-            }
-            KeyCode::Char(' ') | KeyCode::Enter
-                if self.audio.focus < 16 && self.audio.focus.is_multiple_of(4) =>
-            {
-                let room_index = self.audio.focus / 4;
-                self.request_command(ControlCommand::AudioVolume {
-                    room: AudioRoom::ALL[room_index],
-                    percent: self.audio.volumes[room_index],
-                });
-            }
-            KeyCode::Char(' ') | KeyCode::Enter if self.audio.focus < 16 => {
-                let room_index = self.audio.focus / 4;
-                let control = self.audio.focus % 4;
+            (KeyCode::Char(' ') | KeyCode::Enter, Some(room_index), _) => {
                 let room = AudioRoom::ALL[room_index];
-                match control {
-                    0 => self.request_command(ControlCommand::AudioVolume {
-                        room,
-                        percent: self.audio.volumes[room_index],
-                    }),
+                match self.audio.focus % 4 {
+                    0 => match self.audio.volumes[room_index] {
+                        Some(percent) => {
+                            self.request_command(ControlCommand::AudioVolume { room, percent });
+                        }
+                        None => self
+                            .set_status("Choose a volume first (← → or digits)", StatusKind::Info),
+                    },
                     1 => {
-                        let muted = !self.audio.muted[room_index];
+                        // An unknown state is treated as unmuted, so the first
+                        // press mutes.
+                        let muted = !self.audio.muted[room_index].unwrap_or(false);
                         self.request_command(ControlCommand::AudioMute { room, muted });
                     }
-                    2 | 3 => {
-                        let detached = control == 3;
-                        if self.audio.detached[room_index] != detached {
-                            self.request_command(ControlCommand::AudioDetach { room, detached });
-                        }
-                    }
-                    _ => {}
+                    control => self.request_audio_detach(&[room], control == 3),
                 }
             }
-            KeyCode::Char('a') if self.audio.focus < 16 => {
-                let index = self.audio.focus / 4;
-                if self.audio.detached[index] {
-                    self.audio.detached[index] = false;
-                    self.request_command(ControlCommand::AudioDetach {
-                        room: AudioRoom::ALL[index],
-                        detached: false,
-                    });
-                }
-            }
-            KeyCode::Char('d') | KeyCode::Char('D') if self.audio.focus < 16 => {
-                let index = self.audio.focus / 4;
-                if !self.audio.detached[index] {
-                    self.audio.detached[index] = true;
-                    self.request_command(ControlCommand::AudioDetach {
-                        room: AudioRoom::ALL[index],
-                        detached: true,
-                    });
-                }
-            }
-            KeyCode::Char('+') | KeyCode::Char('=')
-                if self.audio.focus < 16 && self.audio.focus.is_multiple_of(4) =>
-            {
-                let index = self.audio.focus / 4;
-                self.adjust_audio_volume_up(index);
-            }
-            KeyCode::Char('-') if self.audio.focus < 16 && self.audio.focus.is_multiple_of(4) => {
-                let index = self.audio.focus / 4;
-                self.audio.volumes[index] = self.audio.volumes[index].saturating_sub(1);
-            }
-            KeyCode::Char(ch)
-                if ch.is_ascii_digit()
-                    && self.audio.focus < 16
-                    && self.audio.focus.is_multiple_of(4) =>
-            {
+            (KeyCode::Char(ch), _, Some(room)) if ch.is_ascii_digit() => {
                 let mut input = Input::default();
                 input.handle_event(&Event::Key(key));
                 self.text_input = Some(TextInputState {
-                    mode: TextInputMode::ExactAudioVolume {
-                        room: self.audio.focus / 4,
-                        input,
-                    },
+                    mode: TextInputMode::ExactAudioVolume { room, input },
                 });
             }
             _ => {}
@@ -2189,7 +2138,28 @@ impl App {
                     selected: ConfirmChoice::Cancel,
                 });
             }
+            KeyCode::Char('s') => self.save_theme(),
             _ => {}
+        }
+    }
+
+    fn save_theme(&mut self) {
+        let Some(path) = self.options.theme_file.clone() else {
+            self.set_status(
+                "Theme not saved: neither XDG_CONFIG_HOME nor HOME is set",
+                StatusKind::Error,
+            );
+            return;
+        };
+        match crate::theme_file::save(&path, self.theme_preset, &self.theme) {
+            Ok(()) => self.set_status(
+                format!("Theme saved to {}", path.display()),
+                StatusKind::Success,
+            ),
+            Err(error) => self.set_status(
+                format!("Theme not saved to {}: {error}", path.display()),
+                StatusKind::Error,
+            ),
         }
     }
 
@@ -2384,7 +2354,60 @@ impl App {
             });
         } else {
             self.safe_mode = true;
-            self.set_status("safe mode enabled", StatusKind::Info);
+            self.set_status("Safe mode enabled", StatusKind::Info);
+        }
+    }
+
+    /// The action a user most likely wants in the current state.
+    fn default_connection_action(&self) -> usize {
+        match self.connection {
+            ConnectionState::Disconnected => 0,
+            ConnectionState::Connected { .. } => 1,
+            ConnectionState::Connecting { .. } | ConnectionState::Reconnecting { .. } => 2,
+        }
+    }
+
+    fn run_connection_action(&mut self, action: ConnectionAction) {
+        match action {
+            ConnectionAction::Connect => self.request_connect(),
+            ConnectionAction::Disconnect => self.request_disconnect(),
+            ConnectionAction::Reconnect => self.request_reconnect(),
+        }
+    }
+
+    /// `r`: re-read whatever the current tab shows. Tabs that only mirror
+    /// pushed MQTT state or hold no remote state say so instead.
+    fn refresh_section(&mut self) {
+        match self.section {
+            Section::WhiteLight => {
+                if self.options.dry_run {
+                    self.set_status("Dry-run: white-light state not requested", StatusKind::Info);
+                } else if self.connection.is_connected() {
+                    self.request_white_light_state();
+                    self.set_status("White-light state requested", StatusKind::Info);
+                } else {
+                    self.set_status("Not connected — nothing refreshed", StatusKind::Error);
+                }
+            }
+            Section::Heizung => self.refresh_heizung(),
+            Section::Climate => self.refresh_climate_view(),
+            Section::Power => self.refresh_power_view(),
+            Section::Music => self.refresh_music(),
+            Section::Pizzamat => self.refresh_pizzamat(),
+            Section::Soundboard => self.refresh_soundboard(),
+            #[cfg(feature = "strichliste")]
+            Section::Strichliste => self.refresh_strichliste(),
+            Section::Overview
+            | Section::Lighting
+            | Section::Outlets
+            | Section::Alerts
+            | Section::System
+            | Section::Smoothie
+            | Section::Audio
+            | Section::Theme => self.set_status(
+                format!("Nothing to refresh in {}", self.section.title()),
+                StatusKind::Info,
+            ),
         }
     }
 
@@ -2394,7 +2417,7 @@ impl App {
             return;
         }
         self.connection = ConnectionState::Connecting { attempt: 0 };
-        self.set_status("connecting…", StatusKind::Info);
+        self.set_status("Connecting…", StatusKind::Info);
     }
 
     fn request_disconnect(&mut self) {
@@ -2403,7 +2426,7 @@ impl App {
             return;
         }
         self.connection = ConnectionState::Disconnected;
-        self.set_status("disconnected", StatusKind::Info);
+        self.set_status("Disconnected", StatusKind::Info);
     }
 
     fn request_reconnect(&mut self) {
@@ -2412,23 +2435,40 @@ impl App {
             return;
         }
         self.connection = ConnectionState::Connecting { attempt: 0 };
-        self.set_status("reconnecting…", StatusKind::Info);
+        self.set_status("Reconnecting…", StatusKind::Info);
     }
 
     fn request_command(&mut self, command: ControlCommand) {
-        let actions = match command.expand(&self.options.smoothie_url) {
-            Ok(actions) => actions,
-            Err(err) => {
-                self.set_status(format!("error: {err}"), StatusKind::Error);
-                return;
+        let description = command.description();
+        self.request_commands(description, &[command]);
+    }
+
+    fn expand_commands(&mut self, commands: &[ControlCommand]) -> Option<Vec<Action>> {
+        let mut actions = Vec::new();
+        for command in commands {
+            match command.expand(&self.options.smoothie_url) {
+                Ok(expanded) => actions.extend(expanded),
+                Err(err) => {
+                    self.set_status(format!("Error: {err}"), StatusKind::Error);
+                    return None;
+                }
             }
+        }
+        Some(actions)
+    }
+
+    /// Request several commands as one batch: in safe mode they share a single
+    /// confirmation and are all sent on confirm, or none on cancel.
+    fn request_commands(&mut self, description: String, commands: &[ControlCommand]) {
+        let Some(actions) = self.expand_commands(commands) else {
+            return;
         };
 
         let has_mqtt = actions
             .iter()
             .any(|action| action.transport() == Transport::Mqtt);
         if has_mqtt && !self.connection.is_connected() {
-            self.set_status("Not connected — command not sent.", StatusKind::Error);
+            self.set_status("Not connected — command not sent", StatusKind::Error);
             for action in actions
                 .iter()
                 .filter(|action| action.transport() == Transport::Mqtt)
@@ -2446,9 +2486,9 @@ impl App {
         if self.safe_mode {
             self.popup = Some(Popup::ConfirmCommand {
                 pending: PendingCommand::Device {
-                    description: command.description(),
+                    description,
                     actions,
-                    destructive: command.destructive(),
+                    destructive: commands.iter().any(ControlCommand::destructive),
                 },
                 selected: ConfirmChoice::Cancel,
             });
@@ -2458,12 +2498,11 @@ impl App {
         self.send_actions(actions);
     }
 
-    fn apply_audio_action_state(&mut self, action: &Action) {
-        let Action::Publish { topic, payload, .. } = action else {
-            return;
-        };
+    /// Record what an audio command set. Called once the broker accepted the
+    /// publish (or, in dry-run, when it would have been sent).
+    fn apply_audio_state(&mut self, topic: &str, payload: &str) {
         let is_audio_topic = matches!(
-            topic.as_str(),
+            topic,
             TOPIC_AUDIO_MUTE
                 | TOPIC_AUDIO_UNMUTE
                 | TOPIC_AUDIO_DETACH
@@ -2489,11 +2528,11 @@ impl App {
             return;
         };
         let index = room.index();
-        match topic.as_str() {
-            TOPIC_AUDIO_MUTE => self.audio.muted[index] = true,
-            TOPIC_AUDIO_UNMUTE => self.audio.muted[index] = false,
-            TOPIC_AUDIO_DETACH => self.audio.detached[index] = true,
-            TOPIC_AUDIO_ATTACH => self.audio.detached[index] = false,
+        match topic {
+            TOPIC_AUDIO_MUTE => self.audio.muted[index] = Some(true),
+            TOPIC_AUDIO_UNMUTE => self.audio.muted[index] = Some(false),
+            TOPIC_AUDIO_DETACH => self.audio.detached[index] = Some(true),
+            TOPIC_AUDIO_ATTACH => self.audio.detached[index] = Some(false),
             TOPIC_AUDIO_VOLUME => {
                 if let Some(percent) = args
                     .split_whitespace()
@@ -2502,11 +2541,11 @@ impl App {
                     .and_then(|value| value.parse::<u8>().ok())
                     .filter(|value| *value <= 200)
                 {
-                    self.audio.volumes[index] = if self.audio.raise_maximum_volume {
+                    self.audio.volumes[index] = Some(if self.audio.raise_maximum_volume {
                         percent
                     } else {
                         percent.min(100)
-                    };
+                    });
                 }
             }
             _ => {}
@@ -2520,19 +2559,20 @@ impl App {
         let count = actions.len();
         if self.options.dry_run {
             for action in &actions {
-                self.apply_audio_action_state(action);
+                if let Action::Publish { topic, payload, .. } = action {
+                    self.apply_audio_state(topic, payload);
+                }
                 self.traffic.push(TrafficEntry::from_action(
                     action,
                     TrafficDirection::Dry,
                     None,
                 ));
             }
-            self.set_status(format!("dry-run: {count} action(s)"), StatusKind::Info);
+            self.set_status(format!("Dry-run: {count} action(s)"), StatusKind::Info);
             return;
         }
 
         for action in actions {
-            self.apply_audio_action_state(&action);
             match action {
                 Action::Publish {
                     topic,
@@ -2567,39 +2607,38 @@ impl App {
                 }
             }
         }
-        self.set_status(format!("sent {count} command(s)"), StatusKind::Info);
+        self.set_status(format!("Sent {count} command(s)"), StatusKind::Info);
     }
 
     pub fn handle_mqtt_event(&mut self, event: MqttEvent) {
         match event {
             MqttEvent::Connecting { attempt } => {
                 self.connection = ConnectionState::Connecting { attempt };
-                self.set_status(format!("connecting (attempt {attempt})"), StatusKind::Info);
+                self.set_status(format!("Connecting (attempt {attempt})"), StatusKind::Info);
             }
             MqttEvent::Connected { generation } => {
                 self.mqtt_generation = generation;
                 self.connection = ConnectionState::Connected {
                     since: Instant::now(),
                 };
-                self.set_status("connected", StatusKind::Success);
+                self.set_status("Connected", StatusKind::Success);
                 tracing::info!("mqtt connected (generation {generation})");
                 self.request_white_light_state();
             }
             MqttEvent::ConnectionLost { generation, reason } => {
                 if generation == self.mqtt_generation {
                     self.connection = ConnectionState::Disconnected;
-                    self.set_status(format!("connection lost: {reason}"), StatusKind::Error);
-                    tracing::warn!("mqtt connection lost: {reason}");
+                    self.set_status(format!("Connection lost: {reason}"), StatusKind::Error);
                 }
             }
             MqttEvent::Disconnected { reason } => {
                 self.connection = ConnectionState::Disconnected;
-                self.set_status(format!("disconnected: {reason}"), StatusKind::Info);
+                self.set_status(format!("Disconnected: {reason}"), StatusKind::Info);
             }
             MqttEvent::ConnectFailed { attempt, reason } => {
                 self.connection = ConnectionState::Disconnected;
                 self.set_status(
-                    format!("connect attempt {attempt} failed: {reason}"),
+                    format!("Connect attempt {attempt} failed: {reason}"),
                     StatusKind::Error,
                 );
             }
@@ -2609,7 +2648,10 @@ impl App {
                     retry_at: Instant::now() + delay,
                 };
                 self.set_status(
-                    format!("reconnecting in {}s (attempt {attempt})", delay.as_secs()),
+                    format!(
+                        "Reconnecting in {} (attempt {attempt})",
+                        display::duration(delay.as_secs())
+                    ),
                     StatusKind::Info,
                 );
             }
@@ -2634,6 +2676,7 @@ impl App {
                         self.outlets.last_sent[index] = Some(on);
                     }
                 }
+                self.apply_audio_state(&topic, &payload);
                 if let Some(id) = topic.strip_prefix(TOPIC_WHITE_LIGHT_REQUEST_PREFIX) {
                     if let (Some(index), Some(levels)) = (
                         white_light::index_of(id),
@@ -2642,7 +2685,7 @@ impl App {
                         self.white_light.levels[index] = Some(levels);
                     }
                 }
-                self.set_status(format!("published {topic}"), StatusKind::Success);
+                self.set_status(format!("Published {topic}"), StatusKind::Success);
                 tracing::debug!("published {topic}: {payload}");
             }
             MqttEvent::PublishFailed {
@@ -2656,8 +2699,10 @@ impl App {
                     &reason,
                     crate::tui::traffic::sections_for_topic(&topic),
                 ));
-                self.set_status(format!("publish failed: {reason}"), StatusKind::Error);
-                tracing::warn!("publish failed for {topic}: {reason}");
+                self.set_status(
+                    format!("Publish to {topic} failed: {reason}"),
+                    StatusKind::Error,
+                );
             }
             MqttEvent::PublishRejected {
                 topic,
@@ -2670,8 +2715,10 @@ impl App {
                     &reason,
                     crate::tui::traffic::sections_for_topic(&topic),
                 ));
-                self.set_status(format!("publish rejected: {reason}"), StatusKind::Error);
-                tracing::warn!("publish rejected for {topic}: {reason}");
+                self.set_status(
+                    format!("Publish to {topic} rejected: {reason}"),
+                    StatusKind::Error,
+                );
             }
         }
     }
@@ -2712,17 +2759,26 @@ impl App {
                 self.smoothie.http_error = None;
                 self.smoothie.last_http = Some(event.description);
                 self.traffic.push(TrafficEntry::http(&url, &event.body));
-                self.set_status("smoothiesaur command sent", StatusKind::Success);
+                self.set_status("Smoothiesaur command sent", StatusKind::Success);
                 tracing::info!("smoothiesaur command sent: {}", event.body.trim_end());
             }
             Err(reason) => {
                 self.smoothie.http_error = Some(reason.clone());
                 self.traffic
                     .push(TrafficEntry::http_error(&url, &event.body, &reason));
-                self.set_status(format!("HTTP error: {reason}"), StatusKind::Error);
-                tracing::warn!("smoothiesaur command failed: {reason}");
+                self.set_status(
+                    format!("Smoothiesaur command failed: {reason}"),
+                    StatusKind::Error,
+                );
             }
         }
+    }
+
+    /// Whether the screen shows something that moves on every tick, so the
+    /// event loop has to draw frames even though no event arrived.
+    pub fn needs_animation(&self) -> bool {
+        // The header throbber is the only such widget.
+        self.connection.is_busy()
     }
 
     pub fn on_tick(&mut self) {
@@ -2732,14 +2788,11 @@ impl App {
         #[cfg(feature = "strichliste")]
         self.maybe_refresh_strichliste();
         self.throbber.calc_next();
-        let clear_status = self
+        if self
             .status
             .as_ref()
-            .map(|status| {
-                status.kind != StatusKind::Error && status.at.elapsed() > Duration::from_secs(12)
-            })
-            .unwrap_or(false);
-        if clear_status {
+            .is_some_and(|status| status.at.elapsed() > status.kind.timeout())
+        {
             self.status = None;
         }
     }
@@ -2776,114 +2829,12 @@ impl App {
     }
 }
 
+/// The 0..=255 value a click at `column` selects on a bordered gauge.
 #[cfg(feature = "tui-mouse")]
-fn outlet_action_at(area: Rect, column: u16) -> Option<usize> {
-    let inner_x = area.x.saturating_add(1);
-    let inner_width = area.width.saturating_sub(2);
-    let fixed_columns = 5 + 5 + 8;
-    let spacing = 3;
-    let first_column = inner_width.saturating_sub(fixed_columns + spacing);
-    let on_start = inner_x.saturating_add(first_column).saturating_add(1);
-    let off_start = on_start.saturating_add(6);
-    if column >= on_start && column < on_start.saturating_add(5) {
-        Some(0)
-    } else if column >= off_start && column < off_start.saturating_add(5) {
-        Some(1)
-    } else {
-        None
-    }
-}
-
-#[cfg(feature = "tui-mouse")]
-fn white_light_row_index(area: Rect, row: u16) -> Option<usize> {
-    let inner_top = area.y.saturating_add(1);
-    let inner_bottom = area.bottom().saturating_sub(1);
-    if area.height < 4 || row < inner_top.saturating_add(1) || row >= inner_bottom {
-        None
-    } else {
-        Some(row.saturating_sub(inner_top.saturating_add(1)) as usize)
-    }
-}
-
-#[cfg(feature = "tui-mouse")]
-fn popup_button_choice(popup: &Popup, mouse: MouseEvent, area: Rect) -> Option<ConfirmChoice> {
-    let (percent_x, percent_y, button_line, confirm_width) = match popup {
-        Popup::Quit { .. } => (50, 30, 2, 8),
-        Popup::SafeModeOff { .. } => (58, 32, 3, 11),
-        Popup::ConfirmCommand { pending, .. } => (80, 50, pending.preview_lines(4).len() + 1, 8),
-        Popup::ThemeReset { .. } => (56, 32, 3, 9),
-        _ => return None,
-    };
-    let popup_area = centered_rect(percent_x, percent_y, area);
-    let inner = Rect::new(
-        popup_area.x.saturating_add(1),
-        popup_area.y.saturating_add(1),
-        popup_area.width.saturating_sub(2),
-        popup_area.height.saturating_sub(2),
-    );
-    if mouse.row != inner.y.saturating_add(button_line as u16) {
-        return None;
-    }
-    let x = mouse.column.saturating_sub(inner.x);
-    let confirm_start = 13;
-    if x <= 9 || (x >= confirm_start && x < confirm_start + confirm_width) {
-        Some(if x >= confirm_start {
-            ConfirmChoice::Confirm
-        } else {
-            ConfirmChoice::Cancel
-        })
-    } else {
-        None
-    }
-}
-
-#[cfg(feature = "tui-mouse")]
-fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
-    let vertical = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Percentage((100 - percent_y) / 2),
-            Constraint::Percentage(percent_y),
-            Constraint::Percentage((100 - percent_y) / 2),
-        ])
-        .split(area);
-    let horizontal = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage((100 - percent_x) / 2),
-            Constraint::Percentage(percent_x),
-            Constraint::Percentage((100 - percent_x) / 2),
-        ])
-        .split(vertical[1]);
-    horizontal[1]
-}
-
-#[cfg(feature = "tui-mouse")]
-fn layout_areas(
-    area: Rect,
-    show_log: bool,
-    log_height_pct: u16,
-) -> (Rect, Rect, Rect, Rect, Rect, Rect) {
-    let log_height = if show_log {
-        (area.height as u32 * log_height_pct as u32 / 100) as u16
-    } else {
-        0
-    };
-    let traffic_height = (area.height / 6).clamp(5, 10);
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1),
-            Constraint::Min(5),
-            Constraint::Length(traffic_height),
-            Constraint::Length(log_height),
-            Constraint::Length(1),
-            Constraint::Length(2),
-        ])
-        .split(area);
-    (
-        chunks[0], chunks[1], chunks[2], chunks[3], chunks[4], chunks[5],
-    )
+fn gauge_value(gauge: Rect, column: u16) -> u8 {
+    let ratio = column.saturating_sub(gauge.x.saturating_add(1)) as f64
+        / gauge.width.saturating_sub(2).max(1) as f64;
+    (ratio.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
 fn next_in(list: &[usize], current: usize, forward: bool) -> usize {
@@ -2932,40 +2883,14 @@ fn outlet_from_payload(payload: &str) -> Option<(usize, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tui::testing;
 
     fn audio_test_app() -> App {
-        let (mqtt_tx, _mqtt_rx) = tokio::sync::mpsc::unbounded_channel();
-        let (http_tx, _http_rx) = tokio::sync::mpsc::unbounded_channel();
-        let options = TuiOptions {
-            mqtt: crate::mqtt::MqttOptions::new("tcp://localhost:1883"),
-            view: TuiView::Audio,
-            connect: false,
+        let mut app = testing::app(TuiOptions {
             safe_mode: false,
-            theme: Theme::preset(ThemePreset::Dark),
-            theme_preset: ThemePreset::Dark,
-            smoothie_url: String::new(),
-            pizzamat: crate::pizzamat::Options::default(),
-            heizung: crate::heizung::Options {
-                amqp_url: "invalid://PRIVATE".to_string(),
-                timeout: std::time::Duration::from_secs(1),
-            },
-            influx: crate::influx::Options::default(),
-            soundboard: crate::soundboard::Options::default(),
-            #[cfg(feature = "strichliste")]
-            strichliste: crate::strichliste::Options::default(),
-            graph_minutes: 60,
-            graph_layout: crate::cli::GraphLayout::Table,
-            music: crate::music::Options::default(),
-            verbose: 0,
             dry_run: true,
-        };
-        let (pizza_tx, _pizza_rx) = tokio::sync::mpsc::unbounded_channel();
-        let (heizung_tx, _heizung_rx) = tokio::sync::mpsc::unbounded_channel();
-        let (climate_tx, _climate_rx) = tokio::sync::mpsc::unbounded_channel();
-        let (power_tx, _power_rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut app = App::new(
-            options, mqtt_tx, http_tx, pizza_tx, heizung_tx, climate_tx, power_tx,
-        );
+            ..testing::options(TuiView::Audio)
+        });
         app.connection = ConnectionState::Connected {
             since: Instant::now(),
         };
@@ -2973,34 +2898,37 @@ mod tests {
     }
 
     #[test]
-    fn audio_mixer_defaults_to_full_volume_and_has_four_room_strips() {
-        let app = audio_test_app();
-        assert_eq!(app.audio.volumes, [100; 4]);
+    fn audio_state_is_unknown_until_set() {
+        let mut app = audio_test_app();
+        assert_eq!(app.audio.volumes, [None; 4]);
+        assert_eq!(app.audio.muted, [None; 4]);
+        assert_eq!(app.audio.detached, [None; 4]);
         assert!(!app.audio.raise_maximum_volume);
+        assert!(testing::screen(&mut app, 100, 30).contains('?'));
 
-        assert_eq!(app.audio.muted, [false; 4]);
-        assert_eq!(app.audio.detached, [false; 4]);
-        assert_eq!(AudioRoom::ALL.len(), 4);
+        // Sending an unset volume is refused; moving the slider starts at 100%.
+        testing::press(&mut app, KeyCode::Enter);
+        assert_eq!(app.traffic.len(), 0);
+        testing::press(&mut app, KeyCode::Left);
+        assert_eq!(app.audio.volumes[0], Some(99));
     }
 
     #[test]
-    fn audio_attach_detach_shortcuts_target_the_focused_room() {
+    fn audio_attach_detach_shortcuts_work_from_every_control_of_the_room() {
         let mut app = audio_test_app();
-        app.audio.focus = AudioRoom::Elab.index() * 4 + 2;
-
-        app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
-        assert!(app.audio.detached[AudioRoom::Elab.index()]);
+        // Volume slider focused: `d` detaches the room instead of disconnecting.
+        app.audio.focus = AudioRoom::Elab.index() * 4;
+        testing::press(&mut app, KeyCode::Char('d'));
+        assert_eq!(app.audio.detached[AudioRoom::Elab.index()], Some(true));
         assert!(app.connection.is_connected());
         let entries = app.traffic.filtered(Section::Audio);
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].target, crate::action::TOPIC_AUDIO_DETACH);
         assert_eq!(entries[0].payload, r#"{"args":"elab","user":"subraumctl"}"#);
 
-        app.audio.focus = AudioRoom::Hack.index() * 4 + 3;
-        app.audio.detached[AudioRoom::Hack.index()] = true;
-        app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
-        assert!(!app.audio.detached[AudioRoom::Hack.index()]);
-        assert!(app.connection.is_connected());
+        app.audio.focus = AudioRoom::Hack.index() * 4 + 1;
+        testing::press(&mut app, KeyCode::Char('a'));
+        assert_eq!(app.audio.detached[AudioRoom::Hack.index()], Some(false));
         let entries = app.traffic.filtered(Section::Audio);
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[1].target, crate::action::TOPIC_AUDIO_ATTACH);
@@ -3008,19 +2936,40 @@ mod tests {
     }
 
     #[test]
-    fn attach_shortcut_does_not_disconnect_when_audio_control_is_focused() {
-        let mut app = audio_test_app();
-        app.audio.focus = AudioRoom::Hack.index() * 4 + 2;
-        app.audio.detached[AudioRoom::Hack.index()] = true;
+    fn detach_all_is_one_confirmation_and_state_follows_the_publish() {
+        let testing::Harness {
+            mut app, mut mqtt, ..
+        } = testing::harness(testing::options(TuiView::Audio));
+        app.connection = ConnectionState::Connected {
+            since: Instant::now(),
+        };
 
-        app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
-        assert!(app.connection.is_connected());
-        assert!(!app.audio.detached[AudioRoom::Hack.index()]);
-        assert_eq!(app.traffic.len(), 1);
-        assert_eq!(
-            app.traffic.filtered(Section::Audio)[0].target,
-            crate::action::TOPIC_AUDIO_ATTACH
-        );
+        testing::press(&mut app, KeyCode::Char('D'));
+        let Some(Popup::ConfirmCommand {
+            pending: PendingCommand::Device { actions, .. },
+            ..
+        }) = &app.popup
+        else {
+            panic!("expected one confirmation for all rooms");
+        };
+        assert_eq!(actions.len(), AudioRoom::ALL.len());
+        assert!(mqtt.try_recv().is_err());
+
+        testing::press(&mut app, KeyCode::Char('y'));
+        let mut published = Vec::new();
+        while let Ok(MqttCommand::Publish { topic, payload, .. }) = mqtt.try_recv() {
+            published.push((topic, payload));
+        }
+        assert_eq!(published.len(), AudioRoom::ALL.len());
+        // Nothing is shown as detached before the broker accepted the publish.
+        assert_eq!(app.audio.detached, [None; 4]);
+        let (topic, payload) = published.remove(0);
+        app.handle_mqtt_event(MqttEvent::Published {
+            topic,
+            payload,
+            retain: false,
+        });
+        assert_eq!(app.audio.detached, [Some(true), None, None, None]);
     }
 
     #[test]
@@ -3038,7 +2987,7 @@ mod tests {
         ));
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
 
-        assert_eq!(app.audio.volumes[AudioRoom::Cook.index()], 150);
+        assert_eq!(app.audio.volumes[AudioRoom::Cook.index()], Some(150));
         let entries = app.traffic.filtered(Section::Audio);
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].target, crate::action::TOPIC_AUDIO_VOLUME);
@@ -3052,12 +3001,12 @@ mod tests {
     fn disabling_raised_maximum_clamps_all_rooms_back_to_100() {
         let mut app = audio_test_app();
         app.audio.raise_maximum_volume = true;
-        app.audio.volumes = [150, 100, 200, 99];
+        app.audio.volumes = [Some(150), Some(100), Some(200), None];
         app.audio.focus = AudioRoom::ALL.len() * 4;
 
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
 
-        assert_eq!(app.audio.volumes, [100, 100, 100, 99]);
+        assert_eq!(app.audio.volumes, [Some(100), Some(100), Some(100), None]);
         assert!(!app.audio.raise_maximum_volume);
         let entries = app.traffic.filtered(Section::Audio);
         assert_eq!(entries.len(), 2);
@@ -3072,15 +3021,44 @@ mod tests {
     }
 
     #[test]
+    fn lowering_the_maximum_in_safe_mode_is_one_all_or_nothing_confirmation() {
+        let mut app = audio_test_app();
+        app.safe_mode = true;
+        app.audio.raise_maximum_volume = true;
+        app.audio.volumes = [Some(150), Some(100), Some(200), None];
+        app.audio.focus = AudioRoom::ALL.len() * 4;
+
+        testing::press(&mut app, KeyCode::Enter);
+        assert!(matches!(
+            &app.popup,
+            Some(Popup::ConfirmCommand {
+                pending: PendingCommand::AudioMaximumOff { actions },
+                ..
+            }) if actions.len() == 2
+        ));
+        // Cancel: nothing is sent and nothing changes.
+        testing::press(&mut app, KeyCode::Char('n'));
+        assert!(app.audio.raise_maximum_volume);
+        assert_eq!(app.audio.volumes[0], Some(150));
+        assert_eq!(app.traffic.len(), 0);
+
+        testing::press(&mut app, KeyCode::Enter);
+        testing::press(&mut app, KeyCode::Char('y'));
+        assert!(!app.audio.raise_maximum_volume);
+        assert_eq!(app.audio.volumes, [Some(100), Some(100), Some(100), None]);
+        assert_eq!(app.traffic.filtered(Section::Audio).len(), 2);
+    }
+
+    #[test]
     fn audio_volume_stays_at_100_by_default_and_raises_globally_when_enabled() {
         let mut app = audio_test_app();
         let room = AudioRoom::Hack.index();
         app.audio.focus = room * 4;
-        app.audio.volumes[room] = 99;
+        app.audio.volumes[room] = Some(99);
 
         app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
         app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
-        assert_eq!(app.audio.volumes[room], 100);
+        assert_eq!(app.audio.volumes[room], Some(100));
         assert!(!app.audio.raise_maximum_volume);
         assert_eq!(app.traffic.filtered(Section::Audio).len(), 0);
 
@@ -3089,16 +3067,16 @@ mod tests {
         assert!(app.audio.raise_maximum_volume);
         app.audio.focus = room * 4;
         app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
-        assert_eq!(app.audio.volumes[room], 101);
+        assert_eq!(app.audio.volumes[room], Some(101));
         app.audio.focus = AudioRoom::ALL.len() * 4;
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert!(!app.audio.raise_maximum_volume);
-        assert_eq!(app.audio.volumes[room], 100);
+        assert_eq!(app.audio.volumes[room], Some(100));
 
         app.audio.focus = room * 4;
-        app.audio.volumes[room] = 100;
+        app.audio.volumes[room] = Some(100);
         app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
-        assert_eq!(app.audio.volumes[room], 100);
+        assert_eq!(app.audio.volumes[room], Some(100));
     }
 
     #[test]
@@ -3121,55 +3099,80 @@ mod tests {
     }
 
     fn test_app() -> App {
-        let (mqtt_tx, _) = tokio::sync::mpsc::unbounded_channel();
-        let (http_tx, _) = tokio::sync::mpsc::unbounded_channel();
-        let options = TuiOptions {
-            mqtt: crate::mqtt::MqttOptions::new(crate::mqtt::DEFAULT_BROKER),
-            view: TuiView::Overview,
-            connect: false,
+        testing::app(TuiOptions {
             safe_mode: false,
-            theme: Theme::preset(ThemePreset::Dark),
-            theme_preset: ThemePreset::Dark,
-            smoothie_url: String::new(),
-            pizzamat: crate::pizzamat::Options::default(),
-            heizung: crate::heizung::Options {
-                amqp_url: "invalid://PRIVATE".to_string(),
-                timeout: std::time::Duration::from_secs(1),
-            },
-            influx: crate::influx::Options::default(),
-            soundboard: crate::soundboard::Options::default(),
-            #[cfg(feature = "strichliste")]
-            strichliste: crate::strichliste::Options::default(),
-            graph_minutes: 60,
-            graph_layout: crate::cli::GraphLayout::Table,
-            music: crate::music::Options::default(),
-            verbose: 0,
             dry_run: true,
+            ..testing::options(TuiView::Overview)
+        })
+    }
+
+    #[test]
+    fn text_fields_take_q_and_shift_q_until_escape() {
+        let mut app = test_app();
+        app.section = Section::Lighting;
+        testing::press(&mut app, KeyCode::Char('/'));
+        testing::press(&mut app, KeyCode::Char('q'));
+        app.handle_key(KeyEvent::new(KeyCode::Char('Q'), KeyModifiers::SHIFT));
+        assert_eq!(app.lighting.filter, "qQ");
+        assert!(!app.should_quit);
+        testing::press(&mut app, KeyCode::Esc);
+        assert!(app.text_input.is_none());
+
+        // The palette filter inside the color picker popup follows the same rule.
+        app.section = Section::Theme;
+        testing::press(&mut app, KeyCode::Enter);
+        for key in ['p', '/', 'q', 'Q'] {
+            testing::press(&mut app, KeyCode::Char(key));
+        }
+        let Some(Popup::ColorPicker { picker }) = &app.popup else {
+            panic!("typing q closed the color picker");
         };
-        let (pizza_tx, _) = tokio::sync::mpsc::unbounded_channel();
-        let (heizung_tx, _) = tokio::sync::mpsc::unbounded_channel();
-        let (climate_tx, _) = tokio::sync::mpsc::unbounded_channel();
-        let (power_tx, _) = tokio::sync::mpsc::unbounded_channel();
-        App::new(
-            options, mqtt_tx, http_tx, pizza_tx, heizung_tx, climate_tx, power_tx,
-        )
+        assert_eq!(picker.palette.as_ref().unwrap().filter.value(), "qQ");
+        assert!(!app.should_quit);
+        app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert!(app.should_quit);
+    }
+
+    /// Draw a 100x40 frame, then send a mouse event at this position.
+    #[cfg(feature = "tui-mouse")]
+    fn mouse(app: &mut App, kind: MouseEventKind, column: u16, row: u16) {
+        testing::render(app, 100, 40);
+        app.handle_mouse(MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        });
+    }
+
+    #[cfg(feature = "tui-mouse")]
+    fn click(app: &mut App, column: u16, row: u16) {
+        mouse(app, MouseEventKind::Down(MouseButton::Left), column, row);
+    }
+
+    /// Position of the first occurrence of `text` in a 100x40 frame.
+    #[cfg(feature = "tui-mouse")]
+    fn find(app: &mut App, text: &str) -> (u16, u16) {
+        testing::locate(app, 100, 40, text)
     }
 
     #[cfg(feature = "tui-mouse")]
     #[test]
     fn mouse_click_on_sidebar_changes_section() {
         let mut app = test_app();
-        app.handle_mouse(
-            MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: 3,
-                row: 3,
-                modifiers: KeyModifiers::NONE,
-            },
-            Rect::new(0, 0, 100, 40),
-        );
+        click(&mut app, 3, 3);
         assert_eq!(app.section, Section::Lighting);
         assert_eq!(app.zone, FocusZone::Sidebar);
+    }
+
+    #[cfg(feature = "tui-mouse")]
+    #[test]
+    fn overview_click_opens_the_section_under_the_pointer() {
+        let mut app = test_app();
+        // Skip the sidebar, which lists the same titles further left.
+        let (_, row) = find(&mut app, "simple power outlets");
+        click(&mut app, 40, row);
+        assert_eq!(app.section, Section::Outlets);
     }
 
     #[cfg(feature = "tui-mouse")]
@@ -3177,43 +3180,16 @@ mod tests {
     fn outlet_mouse_click_can_switch_from_off_back_to_on() {
         let mut app = test_app();
         app.section = Section::Outlets;
-        let terminal = Rect::new(0, 0, 100, 40);
-        let (_, body, _, _, _, _) = layout_areas(terminal, app.show_log, app.log_height_pct);
-        let content = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Length(24), Constraint::Min(20)])
-            .split(body)[1];
-        // Match the table's column widths: 1-cell border, 1-cell column gaps,
-        // then the two 5-cell action columns and the 8-cell status column.
-        let inner_width = content.width.saturating_sub(2);
-        let first_width = inner_width.saturating_sub(5 + 5 + 8 + 3);
-        let on_column = content.x + 1 + first_width + 1;
-        let off_column = on_column + 6;
-        let row = content.y + 2;
-        let click = |column| MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column,
-            row,
-            modifiers: KeyModifiers::NONE,
-        };
+        // The header row shows where the action columns are.
+        let (on_column, header_row) = find(&mut app, "On    Off");
+        let (off_column, row) = (on_column + 6, header_row + 2);
 
-        app.handle_mouse(click(off_column), terminal);
-        assert_eq!(app.outlets.action, 1);
-        app.handle_mouse(click(on_column), terminal);
+        click(&mut app, off_column, row);
+        assert_eq!((app.outlets.row, app.outlets.action), (1, 1));
+        click(&mut app, on_column, row);
         assert_eq!(app.outlets.action, 0);
-        app.handle_mouse(click(off_column), terminal);
+        click(&mut app, off_column, row);
         assert_eq!(app.outlets.action, 1);
-    }
-
-    #[cfg(feature = "tui-mouse")]
-    #[test]
-    fn white_light_mouse_rows_skip_table_border_and_header() {
-        let table = Rect::new(10, 20, 40, 10);
-        assert_eq!(white_light_row_index(table, 20), None);
-        assert_eq!(white_light_row_index(table, 21), None);
-        assert_eq!(white_light_row_index(table, 22), Some(0));
-        assert_eq!(white_light_row_index(table, 23), Some(1));
-        assert_eq!(white_light_row_index(table, 29), None);
     }
 
     #[cfg(feature = "tui-mouse")]
@@ -3224,19 +3200,8 @@ mod tests {
         app.popup = Some(Popup::SafeModeOff {
             selected: ConfirmChoice::Cancel,
         });
-        let area = Rect::new(0, 0, 100, 40);
-        let popup_area = centered_rect(58, 32, area);
-        let inner_x = popup_area.x + 1;
-        let inner_y = popup_area.y + 1;
-        app.handle_mouse(
-            MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: inner_x + 13,
-                row: inner_y + 3,
-                modifiers: KeyModifiers::NONE,
-            },
-            area,
-        );
+        let (column, row) = find(&mut app, "[ Disable ]");
+        click(&mut app, column, row);
         assert!(!app.safe_mode);
         assert!(app.popup.is_none());
     }
@@ -3249,17 +3214,10 @@ mod tests {
             since: Instant::now(),
         };
         app.section = Section::Alerts;
-        let area = Rect::new(0, 0, 100, 40);
-        let click = MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column: 30,
-            row: 7,
-            modifiers: KeyModifiers::NONE,
-        };
-        app.handle_mouse(click, area);
+        click(&mut app, 30, 7);
         assert_eq!(app.alerts.focus, 0);
         assert!(app.traffic.filtered(Section::Alerts).is_empty());
-        app.handle_mouse(click, area);
+        click(&mut app, 30, 7);
         assert!(!app.traffic.filtered(Section::Alerts).is_empty());
     }
 
@@ -3272,15 +3230,8 @@ mod tests {
         };
         app.safe_mode = true;
         app.section = Section::Alerts;
-        let area = Rect::new(0, 0, 100, 40);
-        let click = MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column: 30,
-            row: 7,
-            modifiers: KeyModifiers::NONE,
-        };
-        app.handle_mouse(click, area);
-        app.handle_mouse(click, area);
+        click(&mut app, 30, 7);
+        click(&mut app, 30, 7);
         assert!(matches!(app.popup, Some(Popup::ConfirmCommand { .. })));
     }
 
@@ -3289,25 +3240,9 @@ mod tests {
     fn mouse_drag_adjusts_a_slider() {
         let mut app = test_app();
         app.section = Section::WhiteLight;
-        app.handle_mouse(
-            MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: 30,
-                row: 2,
-                modifiers: KeyModifiers::NONE,
-            },
-            Rect::new(0, 0, 100, 40),
-        );
+        click(&mut app, 30, 2);
         let first = app.white_light.warm;
-        app.handle_mouse(
-            MouseEvent {
-                kind: MouseEventKind::Drag(MouseButton::Left),
-                column: 50,
-                row: 2,
-                modifiers: KeyModifiers::NONE,
-            },
-            Rect::new(0, 0, 100, 40),
-        );
+        mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), 50, 2);
         assert!(app.white_light.warm > first);
     }
 
@@ -3352,6 +3287,135 @@ mod tests {
             retain: false,
         });
         assert_eq!(app.white_light.levels[0], Some((12, 34)));
+    }
+
+    #[test]
+    fn connection_menu_owns_the_connection_keys_and_r_refreshes_or_hints() {
+        let testing::Harness {
+            mut app, mut mqtt, ..
+        } = testing::harness(testing::options(TuiView::Overview));
+        for key in ['c', 'd', 'r'] {
+            testing::press(&mut app, KeyCode::Char(key));
+        }
+        assert!(mqtt.try_recv().is_err());
+        let status = app.status.as_ref().unwrap().text.to_lowercase();
+        assert!(status.contains("nothing to refresh"), "{status}");
+
+        testing::press(&mut app, KeyCode::Char('C'));
+        let screen = testing::screen(&mut app, 80, 24);
+        assert!(screen.contains("MQTT connection") && screen.contains("tcp://unused:1883"));
+        // Disconnected: Connect is preselected.
+        testing::press(&mut app, KeyCode::Enter);
+        assert!(matches!(mqtt.try_recv().unwrap(), MqttCommand::Connect));
+        assert!(app.popup.is_none());
+    }
+
+    #[test]
+    fn statuses_are_sentences_and_errors_expire_later_than_successes() {
+        let mut app = test_app();
+        app.set_status("connection refused.", StatusKind::Error);
+        assert_eq!(app.status.as_ref().unwrap().text, "Connection refused");
+        app.set_status("Waiting…", StatusKind::Info);
+        assert_eq!(app.status.as_ref().unwrap().text, "Waiting…");
+
+        for (kind, seconds, shown) in [
+            (StatusKind::Success, 13, false),
+            (StatusKind::Error, 13, true),
+            (StatusKind::Error, 31, false),
+        ] {
+            app.set_status("x", kind);
+            app.status.as_mut().unwrap().at = Instant::now() - Duration::from_secs(seconds);
+            app.on_tick();
+            assert_eq!(app.status.is_some(), shown, "{kind:?} after {seconds}s");
+        }
+    }
+
+    #[test]
+    fn confirmation_popups_share_keys_and_outcomes() {
+        let open: [fn(&mut App); 3] = [
+            |app| app.go_back(),
+            |app| app.toggle_safe_mode(),
+            |app| app.handle_theme_key(KeyEvent::from(KeyCode::Char('X'))),
+        ];
+        for open in open {
+            // Cancel is preselected: Enter, n, q and Esc all cancel.
+            for cancel in [
+                KeyCode::Enter,
+                KeyCode::Char('n'),
+                KeyCode::Char('q'),
+                KeyCode::Esc,
+            ] {
+                let mut app = test_app();
+                app.safe_mode = true;
+                open(&mut app);
+                assert!(app.popup.as_ref().unwrap().confirm_choice().is_some());
+                testing::press(&mut app, cancel);
+                assert!(app.popup.is_none() && !app.should_quit && app.safe_mode);
+                assert!(
+                    app.status.as_ref().unwrap().text.contains("ancel")
+                        || app.status.as_ref().unwrap().text.contains("remains")
+                );
+            }
+        }
+        // Tab moves to the confirm button, Enter activates it; y confirms directly.
+        for keys in [&[KeyCode::Tab, KeyCode::Enter][..], &[KeyCode::Char('y')]] {
+            let mut app = test_app();
+            app.safe_mode = true;
+            app.toggle_safe_mode();
+            for key in keys {
+                testing::press(&mut app, *key);
+            }
+            assert!(app.popup.is_none() && !app.safe_mode);
+        }
+    }
+
+    #[test]
+    fn help_cannot_be_scrolled_past_its_end() {
+        let mut app = test_app();
+        testing::press(&mut app, KeyCode::Char('?'));
+        testing::render(&mut app, 80, 24);
+        let end = app.help_max_scroll.get();
+        assert!(end > 0 && end < u16::MAX);
+        for _ in 0..100 {
+            testing::press(&mut app, KeyCode::PageDown);
+        }
+        assert!(matches!(app.popup, Some(Popup::Help { scroll }) if scroll == end));
+        // One step back is visible immediately.
+        testing::press(&mut app, KeyCode::Up);
+        assert!(matches!(app.popup, Some(Popup::Help { scroll }) if scroll == end - 1));
+        // The end of the help text is on screen at the end, and only there.
+        let help = crate::tui::keymap::help_text();
+        let last_word = help.split_whitespace().last().unwrap();
+        testing::press(&mut app, KeyCode::End);
+        assert!(testing::screen(&mut app, 80, 24).contains(last_word));
+        testing::press(&mut app, KeyCode::Home);
+        assert!(!testing::screen(&mut app, 80, 24).contains(last_word));
+    }
+
+    #[test]
+    fn a_too_small_terminal_ignores_everything_but_quit() {
+        let mut app = test_app();
+        app.section = Section::Lighting;
+        assert!(testing::screen(&mut app, 79, 24).contains("terminal too small"));
+        for key in [
+            KeyCode::Char('q'),
+            KeyCode::Char(']'),
+            KeyCode::Enter,
+            KeyCode::Char('?'),
+        ] {
+            testing::press(&mut app, key);
+        }
+        assert_eq!(app.section, Section::Lighting);
+        assert!(app.popup.is_none() && !app.should_quit);
+
+        // Large enough again: keys work.
+        testing::render(&mut app, 80, 24);
+        testing::press(&mut app, KeyCode::Char(']'));
+        assert_eq!(app.section, Section::WhiteLight);
+
+        testing::render(&mut app, 80, 23);
+        testing::press(&mut app, KeyCode::Char('Q'));
+        assert!(app.should_quit);
     }
 
     #[test]

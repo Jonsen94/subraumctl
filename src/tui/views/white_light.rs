@@ -5,6 +5,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Cell, Gauge, Paragraph, Row, Table, TableState};
 
 use crate::tui::app::{App, FocusZone};
+use crate::tui::hits::{self, Hit};
 use crate::white_light;
 
 use super::{focused_border, panel, selection_style, status_style, status_text};
@@ -22,6 +23,10 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
         .split(rows[0]);
+    app.hits.set(Hit::WhiteSliders, rows[0]);
+    app.hits.set(Hit::WhiteWarm, gauges[0]);
+    app.hits.set(Hit::WhiteCold, gauges[1]);
+    app.hits.set(Hit::WhiteApply, rows[1]);
 
     let warm = Gauge::default()
         .block(panel("warm").border_style(focused_border(
@@ -125,4 +130,6 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     let mut state = TableState::default();
     state.select(selected);
     frame.render_stateful_widget(table, rows[2], &mut state);
+    app.hits
+        .set_rows(Hit::WhiteCells, hits::table_rows(rows[2]), state.offset());
 }

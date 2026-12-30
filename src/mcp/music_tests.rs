@@ -80,3 +80,43 @@ async fn music_tools_validate_stations_and_permissions() {
     .await
     .unwrap();
 }
+
+#[tokio::test]
+async fn refused_mpd_connection_is_reported_without_the_endpoint() {
+    use clap::Parser;
+    // A real refused connection: the port was free a moment ago.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    drop(listener);
+    let global = crate::cli::Cli::try_parse_from([
+        "subraumctl",
+        "mcp",
+        "--mpd-address",
+        &address,
+        "--mpd-password",
+        "PRIVATE_SECRET",
+    ])
+    .unwrap()
+    .resolved_global();
+    let mut server = McpServer::new(Config::all_writes());
+    tools::register(
+        &mut server,
+        Arc::new(backend::DeviceBackend::new(&global).unwrap()),
+    )
+    .unwrap();
+    let (mut client, task) = start(server);
+    client.initialize().await;
+    for name in ["music_status", "music_play"] {
+        let response = call(&mut client, name, json!({})).await;
+        assert_eq!(response["result"]["isError"], true, "{response}");
+        assert_eq!(
+            response["result"]["structuredContent"]["error"],
+            "MPD connection failed"
+        );
+        let port = address.rsplit(':').next().unwrap();
+        assert!(!response.to_string().contains(port), "{response}");
+        assert!(!response.to_string().contains("PRIVATE_SECRET"));
+    }
+    drop(client);
+    task.await.unwrap();
+}

@@ -10,7 +10,7 @@ use crossterm::event::{KeyCode, KeyEvent};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use super::{
-    app::{App, Section},
+    app::{App, Section, StatusKind},
     traffic::{TrafficDirection, TrafficEntry, now_hms},
 };
 pub use crate::history::Domain;
@@ -35,6 +35,12 @@ pub struct State {
     pub attempted: Option<Instant>,
     pub updated: Option<Instant>,
     pub busy: bool,
+    /// The window of the read in flight.
+    reading_minutes: u64,
+    /// The read in flight was asked for by the user, not by the poll.
+    announced: bool,
+    /// The window was changed during a read; the new window is read next.
+    pub queued: bool,
     pub error: Option<String>,
 }
 
@@ -49,8 +55,22 @@ impl State {
             attempted: None,
             updated: None,
             busy: false,
+            reading_minutes: minutes,
+            announced: false,
+            queued: false,
             error: None,
         }
+    }
+}
+
+#[cfg(test)]
+impl State {
+    /// Load a raw InfluxDB response as if a history read had just completed.
+    pub(in crate::tui) fn load(&mut self, response: &serde_json::Value, domain: Domain, now: u64) {
+        self.history = Some(history::decode(response, domain, self.minutes, now).unwrap());
+        self.attempted = Some(Instant::now());
+        self.updated = Some(Instant::now());
+        self.error = None;
     }
 }
 
@@ -102,14 +122,19 @@ pub fn spawn_worker(
     tx: UnboundedSender<Event>,
 ) {
     tokio::spawn(async move {
+        // One client for the lifetime of the worker: polls reuse its connection.
+        let client = crate::influx::Client::new(options).map_err(|e| e.to_string());
         while let Some(request) = rx.recv().await {
             let result = if dry_run {
                 Ok(None)
             } else {
-                history::read(&options, request.domain, request.minutes)
-                    .await
-                    .map(Some)
-                    .map_err(|e| e.to_string())
+                match &client {
+                    Ok(client) => history::read(client, request.domain, request.minutes)
+                        .await
+                        .map(Some)
+                        .map_err(|e| e.to_string()),
+                    Err(error) => Err(error.clone()),
+                }
             };
             if tx.send(Event { request, result }).is_err() {
                 break;
@@ -121,7 +146,26 @@ pub fn spawn_worker(
 impl App {
     pub(super) fn refresh_graph(&mut self, domain: Domain, force: bool) {
         let state = self.graphs.state(domain);
-        if state.layout == GraphLayout::Table || state.busy || self.graphs.tx.is_none() {
+        if state.layout == GraphLayout::Table || self.graphs.tx.is_none() {
+            return;
+        }
+        if state.busy {
+            // A poll is skipped. A user request for another window is read
+            // next; one for the same window is answered by the read in flight.
+            if force {
+                let queued = state.reading_minutes != state.minutes;
+                let state = self.graphs.state_mut(domain);
+                state.queued = queued;
+                state.announced = true;
+                if queued {
+                    self.announce_queued(domain.section().title());
+                } else {
+                    self.set_status(
+                        format!("{} is already reading", domain.section().title()),
+                        StatusKind::Info,
+                    );
+                }
+            }
             return;
         }
         if !force
@@ -146,12 +190,15 @@ impl App {
         let state = self.graphs.state_mut(domain);
         state.attempted = Some(Instant::now());
         state.busy = sent;
+        state.reading_minutes = request.minutes;
+        state.announced = force;
         state.error = if sent {
             None
         } else {
             Some("Graph worker stopped".into())
         };
-        if sent {
+        // Polls stay out of the traffic pane unless they fail.
+        if sent && force {
             self.traffic.push(traffic(
                 domain,
                 if self.options.dry_run {
@@ -224,6 +271,7 @@ impl App {
         let domain = event.request.domain;
         let state = self.graphs.state_mut(domain);
         state.busy = false;
+        state.queued = false;
         if event.request.minutes != state.minutes {
             state.attempted = None;
             if self.section == domain.section() {
@@ -232,6 +280,7 @@ impl App {
             return;
         }
         state.attempted = Some(Instant::now());
+        let announced = state.announced;
         let (direction, message) = match event.result {
             Ok(history) => {
                 state.error = None;
@@ -254,7 +303,9 @@ impl App {
                 (TrafficDirection::Error, error)
             }
         };
-        self.traffic.push(traffic(domain, direction, message));
+        if announced || direction == TrafficDirection::Error {
+            self.traffic.push(traffic(domain, direction, message));
+        }
     }
 }
 

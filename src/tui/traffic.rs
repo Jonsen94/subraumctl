@@ -4,7 +4,6 @@
 //! answers "what did we send and what did the current section receive?".
 
 use std::collections::VecDeque;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use ratatui::style::Color;
 
@@ -239,15 +238,11 @@ pub fn sections_for_action(action: &Action) -> u32 {
     }
 }
 
+/// Wall-clock time of day in the local time zone, as shown in the traffic pane.
 pub fn now_hms() -> String {
-    let seconds = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|duration| duration.as_secs())
-        .unwrap_or(0);
-    let hour = (seconds / 3600) % 24;
-    let minute = (seconds / 60) % 60;
-    let second = seconds % 60;
-    format!("{hour:02}:{minute:02}:{second:02}")
+    use chrono::Timelike;
+    let now = chrono::Local::now();
+    format!("{:02}:{:02}:{:02}", now.hour(), now.minute(), now.second())
 }
 
 #[cfg(test)]

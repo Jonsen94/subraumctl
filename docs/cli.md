@@ -1,0 +1,178 @@
+# Command line conventions
+
+These rules hold for every `subraumctl` command. `subraumctl <command> --help`
+lists the options of that command.
+
+## Errors and exit codes
+
+A failed command prints one line to stderr and exits with status 1:
+
+```text
+subraumctl: failed to connect: [-1] TCP/TLS connect failure
+```
+
+The line is the error message followed by its causes, joined with `: `. It is
+coloured only when stderr is a terminal and `NO_COLOR` is unset. Add `-v` for
+the full report with source locations.
+
+HTTP failures name the service and the kind of failure, never the URL:
+
+```text
+subraumctl: InfluxDB request failed: timed out
+subraumctl: InfluxDB request failed: connection refused
+subraumctl: InfluxDB request failed: DNS lookup failed
+subraumctl: InfluxDB returned HTTP 502
+subraumctl: Strichliste rejected the request (HTTP 400: Transaction boundary exceeded); nothing was booked
+```
+
+`-v` additionally logs the URL of the failed request, always without user
+name and password. Names and comments from Strichliste are printed as they
+are; only control characters are escaped.
+
+| Exit status | Meaning |
+|---|---|
+| 0 | success |
+| 1 | the command failed |
+| 2 | usage error (unknown flag, invalid value); the message is clap's |
+| 141 | stdout was closed early, as in `subraumctl … \| head` |
+
+## Dry runs
+
+`--dry-run` validates the command and prints what would be sent, without
+opening any connection. Every command uses the same format, one line per wire
+action:
+
+```text
+dry-run: <transport> <action> <target> [<payload>]
+```
+
+```console
+$ subraumctl --dry-run dmx subraum.all rainbow
+dry-run: mqtt publish edi/cmd/dmx {"args":"subraum.all rainbow"}
+$ subraumctl --dry-run white-light status
+dry-run: mqtt subscribe light/esp/status/#
+$ subraumctl --dry-run heizung set hack 21
+dry-run: amqp publish cmd/heizung {"args":"set hack 21.0 -d 180","cmd":"heizung","user":"subraumctl"}
+$ subraumctl --dry-run music pause
+dry-run: mpd command audiomaster:6600 pause 1
+```
+
+With `--json` each action is one object with the same fields:
+
+```json
+{"dry_run":true,"transport":"mqtt","action":"publish","target":"edi/cmd/dmx","payload":"{\"args\":\"subraum.all rainbow\"}","retain":false}
+```
+
+| Field | Value |
+|---|---|
+| `dry_run` | always `true` |
+| `transport` | `mqtt`, `http`, `amqp` or `mpd` |
+| `action` | `publish` or `subscribe` (MQTT), the HTTP method, `publish` (AMQP), `command` (MPD) |
+| `target` | MQTT topic, URL without credentials, AMQP `<exchange>/<routing key>`, or MPD address |
+| `payload` | what would be sent: a string, an object, or `null` for reads |
+| `retain` | MQTT publishes only |
+
+AMQP payloads omit the reply address (`src`), which only exists once a reply
+queue has been created. Retained MQTT publishes read
+`dry-run: mqtt publish (retain) <topic> <payload>` as text.
+
+## JSON output
+
+`--json` prints one JSON object per line on stdout, so streams (`--watch`,
+`monitor`, `subscribe`) can be read line by line. Values are typed: booleans
+and numbers are not wrapped in sentences, and an unknown value is `null`.
+`--quiet` suppresses human output but not JSON.
+
+| Command | Object |
+|---|---|
+| `status` | `{"broker":"tcp://…","client_id":"…","connected":true,"alert":"green"}`; `alert` is `null` when no condition was received within `--wait` |
+| `alert status` | `{"alert":"green","dim":false}` |
+| `white-light status` | one `{"cell":"LM3_…","on":true}` per cell; `on` is `null` for cells that did not report |
+| `smoothiesaur status` | one object with `relays`, `temperatures_celsius`, `flow`, `safety` and `laser` |
+| `smoothiesaur status --watch` | one object per message: `{"relay":"pump-primary","on":true}`, `{"temperature":"smoothie/coolant/reservoir","celsius":20.0}`, `{"flow":{…}}`, `{"safety":{…}}` or `{"laser":{…}}` |
+| `monitor` | the objects above with an added `"kind"`: `alert`, `white-light` or `smoothiesaur` |
+| `subscribe` | `{"topic":"…","payload":"…"}` |
+
+Alert names are `green`, `blue`, `contact`, `offworld`, `intruder`, `red`,
+`self-destruct`, `biohazard` and `unknown`. Relay names are the ones
+`smoothiesaur relay` accepts. Temperatures are keyed by their MQTT topic.
+
+## Where options go
+
+Only a few options are global and may appear anywhere on the command line:
+the MQTT connection (`--broker`, `--client-id`, `--username`, `--password`,
+`--keep-alive`, `--connect-timeout`, `--no-clean-session`, `--wait`) and
+`--dry-run`, `--json`, `--quiet`, `--verbose`.
+
+Every other service's options belong to the commands that use that service
+and must follow the command name. They may come before or after a nested
+subcommand:
+
+```sh
+subraumctl heizung --heizung-timeout 30 status
+subraumctl heizung status --heizung-timeout 30
+subraumctl --heizung-timeout 30 heizung status   # error: not a global option
+```
+
+| Options | Commands |
+|---|---|
+| `--strichliste-url`, `--strichliste-user-id`, `--strichliste-timeout` | `strichliste`, `tui`, `mcp` |
+| `--strichliste-mcp-writes` | `mcp` |
+| `--smoothiesaur-url` | `smoothiesaur`, `tui`, `mcp` |
+| `--influx-url`, `--influx-timeout` | `climate`, `power`, `tui`, `mcp` |
+| `--heizung-amqp-url`, `--heizung-timeout` | `heizung`, `tui`, `mcp` |
+| `--soundboard-amqp-url`, `--soundboard-timeout` | `soundboard`, `tui`, `mcp` |
+| `--pizzamat-amqp-url`, `--pizzamat-user`, `--pizzamat-debug`, `--pizzamat-timeout` | `pizzamat`, `tui`, `mcp` |
+| `--mpd-address`, `--mpd-password`, `--mpd-timeout` | `music`, `tui`, `mcp` |
+
+Each option can also be set through its environment variable,
+`SUBRAUMCTL_<SERVICE>_<NAME>` (for example `SUBRAUMCTL_HEIZUNG_TIMEOUT`).
+The variable only has an effect on commands that accept the option. The MQTT
+variables are `SUBRAUMCTL_BROKER`, `SUBRAUMCTL_USERNAME`,
+`SUBRAUMCTL_PASSWORD`, `SUBRAUMCTL_MQTT_KEEP_ALIVE`,
+`SUBRAUMCTL_MQTT_CONNECT_TIMEOUT` and `SUBRAUMCTL_MQTT_WAIT`.
+
+Every timeout is given in seconds and range-checked: service timeouts and
+`--connect-timeout` accept 1–120, `--keep-alive` 1–3600 and `--wait` 1–86400.
+
+## Reading state
+
+Every service's read command is called `status`, with `get` as an alias:
+`white-light`, `alert`, `smoothiesaur`, `heizung`, `climate`, `power` and
+`music` and `pizzamat` all accept both. `alert led` remains as an alias of
+`alert status`.
+
+`white-light apply` needs an explicit target: `--all` or one or more
+`--cell <ID>`.
+
+`--no-clean-session` resumes the broker-side session of a client id, so it
+requires `--client-id`.
+
+## Audio
+
+`subraumctl audio` sends the same MQTT messages as the TUI's Audio tab. Rooms
+are `hack`, `make`, `cook` and `elab`.
+
+```sh
+subraumctl audio mute hack
+subraumctl audio unmute hack
+subraumctl audio detach cook        # take the room off the audio master
+subraumctl audio attach cook
+subraumctl audio volume make 60
+subraumctl audio volume make 120 --raise-maximum
+```
+
+| Command | Topic | Payload |
+|---|---|---|
+| `mute <room>` | `edi/cmd/mute` | `{"args":"<room>","user":"subraumctl"}` |
+| `unmute <room>` | `edi/cmd/unmute` | same |
+| `attach <room>` | `edi/cmd/ama` | same |
+| `detach <room>` | `edi/cmd/amd` | same |
+| `volume <room> <percent>` | `edi/cmd/volume` | `{"args":"<room> <percent>%","user":"subraumctl"}` |
+
+Volume accepts 0–100 percent, or up to 200 with `--raise-maximum`. There is
+no audio status to read: the rooms do not report their state over MQTT.
+
+The other command groups have their own pages: [Pizzamat](pizzamat.md),
+[Soundboard](soundboard.md), [heating](heizung.md), [climate](climate.md),
+[power](power.md), [music](music.md) and [Strichliste](strichliste.md).
