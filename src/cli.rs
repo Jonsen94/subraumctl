@@ -83,7 +83,12 @@ pub struct GlobalArgs {
     pub username: Option<String>,
 
     /// MQTT password (prefer the environment variable)
-    #[arg(long, global = true, env = "SUBRAUMCTL_PASSWORD")]
+    #[arg(
+        long,
+        global = true,
+        env = "SUBRAUMCTL_PASSWORD",
+        hide_env_values = true
+    )]
     pub password: Option<String>,
 
     /// MQTT keep-alive interval in seconds
@@ -166,7 +171,12 @@ pub struct GlobalArgs {
     pub mpd_address: String,
 
     /// MPD password (prefer the environment variable)
-    #[arg(long, global = true, env = "SUBRAUMCTL_MPD_PASSWORD")]
+    #[arg(
+        long,
+        global = true,
+        env = "SUBRAUMCTL_MPD_PASSWORD",
+        hide_env_values = true
+    )]
     pub mpd_password: Option<String>,
 
     /// MPD connection timeout in seconds (1..=30)
