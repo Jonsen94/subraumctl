@@ -1,12 +1,15 @@
 //! Dry runs of the presence commands. Nothing connects.
 #![cfg(feature = "user")]
 
-use std::process::{Command, Output};
+#[path = "common/binary.rs"]
+mod binary;
+
+use std::process::Output;
 
 use serde_json::{Value, json};
 
 fn run(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_subraumctl"))
+    binary::subraumctl()
         .args(["--dry-run", "--json"])
         .args(args)
         .env_remove("SUBRAUMCTL_USER")

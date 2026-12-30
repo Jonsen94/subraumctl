@@ -2,6 +2,9 @@
 //! here contacts GitHub or installs anything.
 #![cfg(feature = "self-update")]
 
+#[path = "common/binary.rs"]
+mod binary;
+
 use std::process::Command;
 use std::time::Duration;
 
@@ -13,7 +16,7 @@ use common::server;
 const NEWER: &str = "0.1.0-gffffffffffff";
 
 fn subraumctl() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_subraumctl"))
+    binary::subraumctl()
 }
 
 #[test]

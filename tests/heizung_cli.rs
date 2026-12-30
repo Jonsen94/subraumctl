@@ -1,4 +1,5 @@
-use std::process::Command;
+#[path = "common/binary.rs"]
+mod binary;
 
 use serde_json::Value;
 
@@ -17,7 +18,7 @@ fn dry_runs_validate_and_preview_without_connecting() {
             "set make hack cook elab shit storage 20.0 -d 180",
         ),
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_subraumctl"))
+        let output = binary::subraumctl()
             .args([
                 "heizung",
                 "--heizung-amqp-url",
@@ -47,7 +48,7 @@ fn dry_runs_validate_and_preview_without_connecting() {
         vec!["set", "hack", "hack", "21"],
         vec!["get", "hack", "hack"],
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_subraumctl"))
+        let output = binary::subraumctl()
             .args(["--dry-run", "heizung"])
             .args(args)
             .output()
@@ -59,7 +60,7 @@ fn dry_runs_validate_and_preview_without_connecting() {
 
 #[test]
 fn rooms_are_available_offline_and_quiet_suppresses_human_output() {
-    let output = Command::new(env!("CARGO_BIN_EXE_subraumctl"))
+    let output = binary::subraumctl()
         .args([
             "heizung",
             "--heizung-amqp-url",
@@ -71,7 +72,7 @@ fn rooms_are_available_offline_and_quiet_suppresses_human_output() {
         .unwrap();
     assert!(output.status.success());
     assert_eq!(String::from_utf8(output.stdout).unwrap().lines().count(), 6);
-    let output = Command::new(env!("CARGO_BIN_EXE_subraumctl"))
+    let output = binary::subraumctl()
         .args(["--quiet", "--dry-run", "heizung", "set", "hack", "21"])
         .output()
         .unwrap();

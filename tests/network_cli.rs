@@ -1,13 +1,16 @@
 //! `network status` against loopback: its output and exit statuses.
 #![cfg(feature = "netdetect")]
 
+#[path = "common/binary.rs"]
+mod binary;
+
 use std::net::TcpListener;
-use std::process::{Command, Output};
+use std::process::Output;
 
 use serde_json::Value;
 
 fn network_status(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_subraumctl"))
+    binary::subraumctl()
         .args(["--json", "network", "status"])
         .args(args)
         .env_remove("SUBRAUMCTL_NETWORK_PROBE")

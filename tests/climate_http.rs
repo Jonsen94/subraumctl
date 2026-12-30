@@ -1,6 +1,9 @@
 //! Exercise the real HTTP reader and CLI against a local InfluxDB fixture.
+#[path = "common/binary.rs"]
+mod binary;
+
 use serde_json::{Value, json};
-use std::{process::Command, time::Duration};
+use std::time::Duration;
 use subraumctl::{climate, influx::Mode};
 
 mod common;
@@ -147,7 +150,7 @@ async fn http_json_query_errors_and_timeouts_are_bounded_and_redacted() {
 #[test]
 fn cli_supports_live_json_modes_and_offline_dry_runs() {
     let (options, server) = server(200, fixture().to_string(), Duration::ZERO);
-    let result = Command::new(env!("CARGO_BIN_EXE_subraumctl"))
+    let result = binary::subraumctl()
         .args([
             "climate",
             "--influx-url",
@@ -169,7 +172,7 @@ fn cli_supports_live_json_modes_and_offline_dry_runs() {
     assert_eq!(value["rooms"][1]["temperature_celsius"], 21.25);
     server.join().unwrap();
     for mode in ["average", "latest"] {
-        let result = Command::new(env!("CARGO_BIN_EXE_subraumctl"))
+        let result = binary::subraumctl()
             .args([
                 "climate",
                 "--influx-url",
@@ -190,7 +193,7 @@ fn cli_supports_live_json_modes_and_offline_dry_runs() {
         assert_eq!(value["dry_run"], true);
     }
     for args in [vec!["--mode", "invalid"], vec!["--interval", "0"]] {
-        let result = Command::new(env!("CARGO_BIN_EXE_subraumctl"))
+        let result = binary::subraumctl()
             .args(["--dry-run", "climate", "status"])
             .args(args)
             .output()

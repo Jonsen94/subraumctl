@@ -1,10 +1,13 @@
 #![cfg(feature = "strichliste")]
 
+#[path = "common/binary.rs"]
+mod binary;
+
 #[path = "common/strichliste.rs"]
 mod fixture;
 
 use serde_json::{Value, json};
-use std::{process::Command, time::Duration};
+use std::time::Duration;
 use subraumctl::strichliste::{Client, Options, Request, execute_mcp};
 
 fn options(url: String) -> Options {
@@ -98,7 +101,7 @@ async fn bad_history_does_not_hide_balance_or_leak_other_accounts() {
 
 #[test]
 fn config_defaults_to_deployment_url_and_uses_only_numeric_identity() {
-    let help = Command::new(env!("CARGO_BIN_EXE_subraumctl"))
+    let help = binary::subraumctl()
         .env_remove("SUBRAUMCTL_STRICHLISTE_URL")
         .args(["strichliste", "--help"])
         .output()
@@ -107,7 +110,7 @@ fn config_defaults_to_deployment_url_and_uses_only_numeric_identity() {
     let help = String::from_utf8(help.stdout).unwrap();
     assert!(help.contains("https://mate.wahrhe.it/strich-api"));
     assert!(!help.contains("SUBRAUMCTL_STRICHLISTE_USER="));
-    let missing_id = Command::new(env!("CARGO_BIN_EXE_subraumctl"))
+    let missing_id = binary::subraumctl()
         .env_remove("SUBRAUMCTL_STRICHLISTE_USER_ID")
         .env("SUBRAUMCTL_STRICHLISTE_USER", "Me")
         .args(["strichliste", "balance"])
@@ -118,7 +121,7 @@ fn config_defaults_to_deployment_url_and_uses_only_numeric_identity() {
         String::from_utf8_lossy(&missing_id.stderr).contains("configure --strichliste-user-id")
     );
     let (url, server) = fixture::server(vec![(200, fixture::user())]);
-    let output = Command::new(env!("CARGO_BIN_EXE_subraumctl"))
+    let output = binary::subraumctl()
         .env("SUBRAUMCTL_STRICHLISTE_URL", url)
         .env("SUBRAUMCTL_STRICHLISTE_USER_ID", "27")
         .env("SUBRAUMCTL_STRICHLISTE_USER", "ignored old setting")
@@ -141,7 +144,7 @@ fn config_defaults_to_deployment_url_and_uses_only_numeric_identity() {
 fn cli_transactions_projects_history_and_supports_offline_preview() {
     for json_output in [true, false] {
         let (url, server) = fixture::server(vec![(200, fixture::transactions())]);
-        let mut command = Command::new(env!("CARGO_BIN_EXE_subraumctl"));
+        let mut command = binary::subraumctl();
         command.args([
             "strichliste",
             "--strichliste-url",
@@ -180,7 +183,7 @@ fn cli_transactions_projects_history_and_supports_offline_preview() {
         }
         assert_eq!(server.join().unwrap().len(), 1);
     }
-    let output = Command::new(env!("CARGO_BIN_EXE_subraumctl"))
+    let output = binary::subraumctl()
         .args(["--dry-run", "--json", "strichliste", "transactions"])
         .output()
         .unwrap();
@@ -248,7 +251,7 @@ async fn transaction_pages_follow_explicit_offsets_and_validate_metadata() {
 #[test]
 fn cli_transaction_limit_and_offset_are_used_and_invalid_limits_rejected() {
     let (url, server) = fixture::server(vec![(200, fixture::transaction_page(10, 10, 112))]);
-    let output = Command::new(env!("CARGO_BIN_EXE_subraumctl"))
+    let output = binary::subraumctl()
         .args([
             "strichliste",
             "--strichliste-url",
@@ -275,7 +278,7 @@ fn cli_transaction_limit_and_offset_are_used_and_invalid_limits_rejected() {
     );
     for limit in ["0", "1001", "-1"] {
         assert!(
-            !Command::new(env!("CARGO_BIN_EXE_subraumctl"))
+            !binary::subraumctl()
                 .args(["--dry-run", "strichliste", "transactions", "--limit", limit])
                 .output()
                 .unwrap()
@@ -592,7 +595,7 @@ async fn invalid_amounts_dry_run_and_errors_never_leak_raw_data() {
 fn cli_bookings_send_euros_and_print_the_same_amount() {
     for (verb, expected) in [("pay", -1.25), ("add", 1.25)] {
         let (url, server) = fixture::server(vec![(200, fixture::user()), (201, json!({}))]);
-        let output = Command::new(env!("CARGO_BIN_EXE_subraumctl"))
+        let output = binary::subraumctl()
             .args([
                 "strichliste",
                 "--strichliste-url",
@@ -624,7 +627,7 @@ fn cli_bookings_send_euros_and_print_the_same_amount() {
 #[test]
 fn cli_live_balance_offline_previews_and_noninteractive_send() {
     let (url, server) = fixture::server(vec![(200, fixture::user())]);
-    let output = Command::new(env!("CARGO_BIN_EXE_subraumctl"))
+    let output = binary::subraumctl()
         .args([
             "strichliste",
             "--strichliste-url",
@@ -647,7 +650,7 @@ fn cli_live_balance_offline_previews_and_noninteractive_send() {
     );
     server.join().unwrap();
     for verb in ["pay", "add", "send"] {
-        let output = Command::new(env!("CARGO_BIN_EXE_subraumctl"))
+        let output = binary::subraumctl()
             .args(["--dry-run", "--json", "strichliste", verb, "0.01"])
             .output()
             .unwrap();
@@ -658,7 +661,7 @@ fn cli_live_balance_offline_previews_and_noninteractive_send() {
         let expected = if verb == "add" { 0.01 } else { -0.01 };
         assert_eq!(value["payload"]["value"], expected);
     }
-    let output = Command::new(env!("CARGO_BIN_EXE_subraumctl"))
+    let output = binary::subraumctl()
         .args(["strichliste", "send", "1"])
         .output()
         .unwrap();

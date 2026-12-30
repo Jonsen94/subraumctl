@@ -1,7 +1,10 @@
 #![cfg(feature = "mcp")]
 
+#[path = "common/binary.rs"]
+mod binary;
+
 use std::io::{BufRead, BufReader, Read, Write};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -19,7 +22,7 @@ impl Drop for ChildGuard {
 #[test]
 fn real_stdio_keeps_warnings_and_paho_trace_off_the_protocol_stream() {
     let mut child = ChildGuard(
-        Command::new(env!("CARGO_BIN_EXE_subraumctl"))
+        binary::subraumctl()
             // Nothing listens on port 1: a paho client is created, no IO follows.
             .args([
                 "--quiet",
@@ -153,7 +156,7 @@ fn real_stdio_keeps_warnings_and_paho_trace_off_the_protocol_stream() {
 
 #[test]
 fn missing_config_fails_before_writing_protocol_output() {
-    let output = Command::new(env!("CARGO_BIN_EXE_subraumctl"))
+    let output = binary::subraumctl()
         .args(["mcp", "--config"])
         .arg(concat!(
             env!("CARGO_MANIFEST_DIR"),

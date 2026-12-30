@@ -1,15 +1,17 @@
 //! Dry runs of the audio, pizzamat and soundboard commands. Nothing connects.
-use std::process::{Command, Output};
+#[path = "common/binary.rs"]
+mod binary;
+
+use std::process::Output;
 
 use serde_json::{Value, json};
 
 fn dry_run(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_subraumctl"))
+    binary::subraumctl()
         .args(["--dry-run", "--json"])
         .args(args)
         .env_remove("SUBRAUMCTL_PIZZAMAT_USER")
         .env_remove("SUBRAUMCTL_USER")
-        .env("SUBRAUMCTL_NO_CONFIG", "true")
         .env_remove("SUBRAUMCTL_PIZZAMAT_DEBUG")
         .output()
         .unwrap()

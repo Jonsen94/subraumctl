@@ -1,6 +1,9 @@
 //! Meter fixtures exercise scaling, Unicode InfluxDB parameters and the real CLI.
+#[path = "common/binary.rs"]
+mod binary;
+
 use serde_json::{Value, json};
-use std::{process::Command, time::Duration};
+use std::time::Duration;
 use subraumctl::{influx::Mode, power};
 
 mod common;
@@ -172,7 +175,7 @@ async fn reader_handles_http_json_query_errors_and_timeout() {
 fn cli_live_reads_and_offline_previews_support_modes_and_quiet() {
     for json in [true, false] {
         let (options, server) = server(200, fixture().to_string(), Duration::ZERO);
-        let mut command = Command::new(env!("CARGO_BIN_EXE_subraumctl"));
+        let mut command = binary::subraumctl();
         command.args(["power", "--influx-url", &options.url]);
         if json {
             command.arg("--json");
@@ -199,7 +202,7 @@ fn cli_live_reads_and_offline_previews_support_modes_and_quiet() {
         server.join().unwrap();
     }
     for mode in ["average", "latest"] {
-        let result = Command::new(env!("CARGO_BIN_EXE_subraumctl"))
+        let result = binary::subraumctl()
             .args([
                 "power",
                 "--influx-url",
@@ -221,14 +224,14 @@ fn cli_live_reads_and_offline_previews_support_modes_and_quiet() {
         assert_eq!(value["transport"], "http");
         assert_eq!(value["dry_run"], true);
     }
-    let result = Command::new(env!("CARGO_BIN_EXE_subraumctl"))
+    let result = binary::subraumctl()
         .args(["--quiet", "--dry-run", "power", "status"])
         .output()
         .unwrap();
     assert!(result.status.success());
     assert!(result.stdout.is_empty());
     for args in [vec!["--mode", "invalid"], vec!["--interval", "0"]] {
-        let result = Command::new(env!("CARGO_BIN_EXE_subraumctl"))
+        let result = binary::subraumctl()
             .args(["--dry-run", "power", "status"])
             .args(args)
             .output()
