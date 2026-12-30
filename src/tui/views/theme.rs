@@ -18,18 +18,23 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         .constraints([Constraint::Min(6), Constraint::Length(3)])
         .split(area);
 
+    let preset = Theme::preset(app.theme_preset);
     let items: Vec<ListItem> = ThemeRole::ALL
         .iter()
         .map(|role| {
             let color = app.theme.get(*role);
+            let modified = color != preset.get(*role);
             ListItem::new(Line::from(vec![
                 Span::styled("██ ", Style::default().fg(color)),
                 Span::styled(
                     format!("{:<12}", role.title()),
                     Style::default().fg(app.theme.foreground),
                 ),
-                Span::raw(color_to_hex(color)),
-                Span::raw("  "),
+                Span::raw(format!("{:<8}", color_to_hex(color))),
+                Span::styled(
+                    if modified { "* " } else { "  " },
+                    Style::default().fg(app.theme.accent),
+                ),
                 Span::styled(role.cli_flag(), Style::default().fg(app.theme.muted)),
             ]))
         })
@@ -49,9 +54,10 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     let hint = vec![
         Line::from("Enter opens the keyboard color picker for the selected role."),
         Line::from("x resets the role; X resets the whole theme after confirmation."),
-        Line::from(
-            "Changes apply live and can be reproduced with the CLI flags shown on the right.",
-        ),
+        Line::from(format!(
+            "* differs from the {} preset. s saves the theme; CLI flags override it.",
+            app.theme_preset.as_str()
+        )),
     ];
     frame.render_widget(Paragraph::new(hint), rows[1]);
 }

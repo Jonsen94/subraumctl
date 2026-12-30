@@ -334,6 +334,10 @@ const CONTENT_THEME: &[KeyBinding] = &[
         keys: "X",
         action: "reset theme",
     },
+    KeyBinding {
+        keys: "s",
+        action: "save theme",
+    },
 ];
 
 const CONTENT_HEIZUNG: &[KeyBinding] = &[

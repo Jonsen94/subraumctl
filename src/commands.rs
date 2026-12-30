@@ -1080,7 +1080,13 @@ async fn publish(global: &GlobalArgs, args: PublishArgs) -> Result<()> {
 }
 
 async fn run_tui(global: GlobalArgs, args: TuiArgs) -> Result<()> {
-    let mut theme = Theme::preset(args.theme);
+    // Precedence: preset < saved theme file < the color flags below.
+    let theme_file = crate::theme_file::default_path();
+    let resolved = match &theme_file {
+        Some(path) => crate::theme_file::resolve(args.theme, crate::theme_file::load(path), path),
+        None => crate::theme_file::resolve(args.theme, Ok(None), std::path::Path::new("")),
+    };
+    let mut theme = resolved.theme;
     apply_theme_color(
         &mut theme,
         ThemeRole::Background,
@@ -1148,7 +1154,9 @@ async fn run_tui(global: GlobalArgs, args: TuiArgs) -> Result<()> {
         connect: !args.no_connect,
         safe_mode: !args.no_safe_mode,
         theme,
-        theme_preset: args.theme,
+        theme_preset: resolved.preset,
+        theme_file,
+        theme_notice: resolved.notice,
         smoothie_url: global.smoothiesaur_url.clone(),
         pizzamat: crate::pizzamat::Options::from_global(&global),
         heizung: crate::heizung::Options::from_global(&global),

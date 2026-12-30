@@ -552,6 +552,45 @@ mod tests {
     }
 
     #[test]
+    fn s_saves_the_theme_and_the_tab_marks_changed_roles() {
+        use crate::tui::testing;
+
+        let directory =
+            std::env::temp_dir().join(format!("subraumctl-theme-tab-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        let path = directory.join("subraumctl").join("theme.toml");
+        let mut options = testing::options(crate::cli::TuiView::Theme);
+        options.theme_file = Some(path.clone());
+        options
+            .theme
+            .set(ThemeRole::Accent, Color::Rgb(255, 136, 0));
+        let mut app = testing::app(options);
+        app.zone = crate::tui::app::FocusZone::Content;
+
+        let screen = testing::screen(&mut app, 100, 30);
+        assert!(screen.contains("#ff8800 *"), "{screen}");
+        assert_eq!(screen.matches(" * ").count(), 1, "{screen}");
+
+        testing::press(&mut app, KeyCode::Char('s'));
+        let status = app.status.as_ref().unwrap().text.clone();
+        assert_eq!(status, format!("theme saved to {}", path.display()));
+        let stored = crate::theme_file::load(&path).unwrap().unwrap();
+        assert_eq!(stored.theme(), app.theme);
+
+        // A path that cannot be written is reported, not fatal.
+        app.options.theme_file = Some(path.join("below-a-file").join("theme.toml"));
+        testing::press(&mut app, KeyCode::Char('s'));
+        assert!(
+            app.status
+                .as_ref()
+                .unwrap()
+                .text
+                .starts_with("theme not saved")
+        );
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
     fn color_to_rgb_maps_reset_to_gray() {
         assert_eq!(color_to_rgb(Color::Reset), (200, 200, 200));
         assert_eq!(color_to_rgb(Color::Rgb(1, 2, 3)), (1, 2, 3));

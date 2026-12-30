@@ -551,6 +551,12 @@ impl App {
             );
         }
 
+        // After the connection status, so it is what the status bar shows.
+        if let Some(notice) = app.options.theme_notice.take() {
+            tracing::warn!("{notice}");
+            app.set_status(notice, StatusKind::Error);
+        }
+
         app.maybe_refresh_heizung();
         app.maybe_refresh_climate();
         app.maybe_refresh_power();
@@ -2048,7 +2054,28 @@ impl App {
                     selected: ConfirmChoice::Cancel,
                 });
             }
+            KeyCode::Char('s') => self.save_theme(),
             _ => {}
+        }
+    }
+
+    fn save_theme(&mut self) {
+        let Some(path) = self.options.theme_file.clone() else {
+            self.set_status(
+                "theme not saved: neither XDG_CONFIG_HOME nor HOME is set",
+                StatusKind::Error,
+            );
+            return;
+        };
+        match crate::theme_file::save(&path, self.theme_preset, &self.theme) {
+            Ok(()) => self.set_status(
+                format!("theme saved to {}", path.display()),
+                StatusKind::Success,
+            ),
+            Err(error) => self.set_status(
+                format!("theme not saved to {}: {error}", path.display()),
+                StatusKind::Error,
+            ),
         }
     }
 

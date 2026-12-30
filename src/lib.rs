@@ -30,6 +30,7 @@ pub mod smoothiesaur;
 pub mod soundboard;
 #[cfg(feature = "strichliste")]
 pub mod strichliste;
+pub mod theme_file;
 pub mod tui;
 pub mod white_light;
 

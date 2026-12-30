@@ -24,6 +24,8 @@ Rust CLI and keyboard-driven TUI for the subraum MQTT control system.
 
 [Strichliste 0.11.0 accounts, payments and transfers in the CLI, TUI and MCP](docs/strichliste.md)
 
+[TUI theme: presets, color flags and the saved theme file](docs/theme.md)
+
 # MQTT commands
 
 Besides the feature-specific commands documented above, four commands talk to

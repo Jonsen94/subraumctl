@@ -786,9 +786,13 @@ pub struct TuiArgs {
     #[arg(long)]
     pub no_safe_mode: bool,
 
-    /// Theme preset
-    #[arg(long, value_enum, default_value = "dark")]
-    pub theme: ThemePreset,
+    /// Theme preset [default: the saved theme's preset, else dark]
+    ///
+    /// `s` on the Theme tab saves the theme to
+    /// `$XDG_CONFIG_HOME/subraumctl/theme.toml`. Saved colors apply on top of
+    /// the preset they were saved for; the color flags below override them.
+    #[arg(long, value_enum)]
+    pub theme: Option<ThemePreset>,
 
     /// Background color
     #[arg(long, value_name = "COLOR")]
@@ -1151,7 +1155,7 @@ mod tests {
         .unwrap();
         match cli.command {
             CliCommand::Tui(args) => {
-                assert_eq!(args.theme, ThemePreset::HighContrast);
+                assert_eq!(args.theme, Some(ThemePreset::HighContrast));
                 assert_eq!(args.accent_color.as_deref(), Some("teal"));
                 assert_eq!(args.error_color.as_deref(), Some("rgb(255,80,80)"));
             }

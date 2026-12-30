@@ -27,6 +27,8 @@ pub(crate) fn options(view: TuiView) -> TuiOptions {
         safe_mode: true,
         theme: Theme::preset(ThemePreset::Dark),
         theme_preset: ThemePreset::Dark,
+        theme_file: None,
+        theme_notice: None,
         smoothie_url: String::new(),
         pizzamat: crate::pizzamat::Options::default(),
         heizung: crate::heizung::Options {

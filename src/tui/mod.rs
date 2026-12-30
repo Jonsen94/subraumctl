@@ -56,6 +56,11 @@ pub struct TuiOptions {
     pub safe_mode: bool,
     pub theme: Theme,
     pub theme_preset: ThemePreset,
+    /// Where `s` on the Theme tab saves the theme; `None` without a config
+    /// directory.
+    pub theme_file: Option<std::path::PathBuf>,
+    /// A problem with the saved theme, shown once on start.
+    pub theme_notice: Option<String>,
     pub smoothie_url: String,
     pub pizzamat: crate::pizzamat::Options,
     pub heizung: crate::heizung::Options,
