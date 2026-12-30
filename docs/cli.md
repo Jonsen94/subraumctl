@@ -86,7 +86,7 @@ and numbers are not wrapped in sentences, and an unknown value is `null`.
 | Command | Object |
 |---|---|
 | `status` | `{"broker":"tcp://…","client_id":"…","connected":true,"alert":"green"}`; `alert` is `null` when no condition was received within `--wait` |
-| `alert led` | `{"alert":"green","dim":false}` |
+| `alert status` | `{"alert":"green","dim":false}` |
 | `white-light status` | one `{"cell":"LM3_…","on":true}` per cell; `on` is `null` for cells that did not report |
 | `smoothiesaur status` | one object with `relays`, `temperatures_celsius`, `flow`, `safety` and `laser` |
 | `smoothiesaur status --watch` | one object per message: `{"relay":"pump-primary","on":true}`, `{"temperature":"smoothie/coolant/reservoir","celsius":20.0}`, `{"flow":{…}}`, `{"safety":{…}}` or `{"laser":{…}}` |
@@ -134,3 +134,15 @@ variables are `SUBRAUMCTL_BROKER`, `SUBRAUMCTL_USERNAME`,
 
 Every timeout is given in seconds and range-checked: service timeouts and
 `--connect-timeout` accept 1–120, `--keep-alive` 1–3600 and `--wait` 1–86400.
+
+## Reading state
+
+Every service's read command is called `status`, with `get` as an alias:
+`white-light`, `alert`, `smoothiesaur`, `heizung`, `climate`, `power` and
+`music` all accept both. `alert led` remains as an alias of `alert status`.
+
+`white-light apply` needs an explicit target: `--all` or one or more
+`--cell <ID>`.
+
+`--no-clean-session` resumes the broker-side session of a client id, so it
+requires `--client-id`.

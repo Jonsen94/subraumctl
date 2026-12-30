@@ -109,7 +109,7 @@ pub struct GlobalArgs {
     )]
     pub connect_timeout: u64,
 
-    /// Use a non-clean MQTT session
+    /// Resume the MQTT session of --client-id instead of starting clean
     #[arg(long, global = true, help_heading = MQTT)]
     pub no_clean_session: bool,
 
@@ -152,6 +152,19 @@ pub struct GlobalArgs {
 }
 
 impl Cli {
+    /// Rules between global options, which clap cannot check itself when the
+    /// options are given on different sides of the command name.
+    pub fn validate(&self) -> Result<(), clap::Error> {
+        if self.global.no_clean_session && self.global.client_id.is_none() {
+            // A generated client id never matches a stored session.
+            return Err(<Self as clap::CommandFactory>::command().error(
+                clap::error::ErrorKind::MissingRequiredArgument,
+                "--no-clean-session requires --client-id: a session is resumed by its client id",
+            ));
+        }
+        Ok(())
+    }
+
     /// The global options together with the service options given on the
     /// selected command. Service code reads its settings from this.
     pub fn resolved_global(&self) -> GlobalArgs {
@@ -491,9 +504,9 @@ pub enum CliCommand {
     )]
     Outlet(OutletArgs),
 
-    /// Alert tab: radiation emitters, sob sounds and the alert LED
+    /// Radiation emitters, sob sounds and the alert LED condition
     #[command(
-        after_help = "Examples:\n  subraumctl alert radiation make\n  subraumctl alert sob noot-noot\n  subraumctl alert led --watch"
+        after_help = "Examples:\n  subraumctl alert radiation make\n  subraumctl alert sob noot-noot\n  subraumctl alert status --watch"
     )]
     Alert(AlertArgs),
 
@@ -676,11 +689,15 @@ pub enum WhiteLightCommand {
     Cells,
 
     /// Print the last known status of the white-light cells
+    #[command(visible_alias = "get")]
     Status(WhiteLightStatusArgs),
 }
 
 #[derive(Args, Debug)]
-#[command(after_help = "Topic: light/esp/request/<cell>\nPayload: w <warm> c <cold>")]
+#[command(
+    after_help = "Topic: light/esp/request/<cell>\nPayload: w <warm> c <cold>",
+    group(clap::ArgGroup::new("selection").required(true).args(["cells", "all"]))
+)]
 pub struct WhiteLightApplyArgs {
     /// Warm-white value (0..=255)
     #[arg(long, value_parser = clap::value_parser!(u8))]
@@ -690,12 +707,12 @@ pub struct WhiteLightApplyArgs {
     #[arg(long, value_parser = clap::value_parser!(u8))]
     pub cold: u8,
 
-    /// Cell id; repeat the flag for multiple cells
-    #[arg(long = "cell", value_name = "ID", conflicts_with = "all")]
+    /// Cell id; repeat the flag for multiple cells (or use --all)
+    #[arg(long = "cell", value_name = "ID")]
     pub cells: Vec<String>,
 
     /// Select every known cell
-    #[arg(long, conflicts_with = "cells")]
+    #[arg(long)]
     pub all: bool,
 }
 
@@ -739,8 +756,9 @@ pub enum AlertCommand {
         sound: SobSound,
     },
 
-    /// Print or watch heimdallr/alert/condition
-    Led {
+    /// Print or watch the alert LED condition (heimdallr/alert/condition)
+    #[command(visible_alias = "get", alias = "led")]
+    Status {
         /// Keep watching until interrupted
         #[arg(long)]
         watch: bool,
@@ -796,6 +814,7 @@ pub enum SmoothieCommand {
     Zero,
 
     /// Print or watch smoothie/# status topics
+    #[command(visible_alias = "get")]
     Status {
         /// Keep watching until interrupted
         #[arg(long)]
@@ -824,7 +843,7 @@ pub struct PowerArgs {
 #[derive(Subcommand, Debug)]
 pub enum PowerCommand {
     /// Read phase and total power (15-minute averages by default)
-    #[command(alias = "get")]
+    #[command(visible_alias = "get")]
     Status {
         #[arg(long, value_enum, default_value_t = crate::influx::Mode::Average)]
         mode: crate::influx::Mode,
@@ -848,6 +867,7 @@ pub struct MusicArgs {
 #[derive(Subcommand, Debug)]
 pub enum MusicCommand {
     /// Read the MPD playback state and current title
+    #[command(visible_alias = "get")]
     Status {
         /// Poll until interrupted
         #[arg(long)]
@@ -886,7 +906,7 @@ pub enum MusicCommand {
 #[derive(Subcommand, Debug)]
 pub enum ClimateCommand {
     /// Read all reported locations (15-minute averages by default)
-    #[command(alias = "get")]
+    #[command(visible_alias = "get")]
     Status {
         #[arg(long, value_enum, default_value_t = crate::influx::Mode::Average)]
         mode: crate::influx::Mode,
@@ -1453,6 +1473,58 @@ mod tests {
                 "{command}"
             );
         }
+    }
+
+    #[test]
+    fn white_light_apply_needs_an_explicit_selection() {
+        let apply = [
+            "subraumctl",
+            "white-light",
+            "apply",
+            "--warm",
+            "1",
+            "--cold",
+            "2",
+        ];
+        assert!(Cli::try_parse_from(apply).is_err());
+        assert!(Cli::try_parse_from(apply.into_iter().chain(["--all"])).is_ok());
+        assert!(Cli::try_parse_from(apply.into_iter().chain(["--all", "--cell", "x"])).is_err());
+    }
+
+    #[test]
+    fn read_commands_are_status_with_a_get_alias() {
+        for service in [
+            "white-light",
+            "alert",
+            "smoothiesaur",
+            "heizung",
+            "climate",
+            "power",
+            "music",
+        ] {
+            for read in ["status", "get"] {
+                assert!(
+                    Cli::try_parse_from(["subraumctl", service, read]).is_ok(),
+                    "{service} {read}"
+                );
+            }
+        }
+        // The old name of `alert status` keeps working.
+        assert!(Cli::try_parse_from(["subraumctl", "alert", "led", "--watch"]).is_ok());
+    }
+
+    #[test]
+    fn a_resumed_session_needs_a_fixed_client_id() {
+        let cli = Cli::try_parse_from(["subraumctl", "--no-clean-session", "status"]).unwrap();
+        assert!(cli.validate().is_err());
+        let args = [
+            "subraumctl",
+            "--no-clean-session",
+            "status",
+            "--client-id",
+            "me",
+        ];
+        assert!(Cli::try_parse_from(args).unwrap().validate().is_ok());
     }
 
     #[test]

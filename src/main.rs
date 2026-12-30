@@ -27,6 +27,9 @@ async fn main() -> ExitCode {
         default_hook(info);
     }));
     let cli = Cli::parse();
+    if let Err(error) = cli.validate() {
+        error.exit();
+    }
     let verbose = cli.global.verbose > 0;
     match subraumctl::commands::run(cli).await {
         Ok(()) => ExitCode::SUCCESS,

@@ -78,7 +78,7 @@ pub async fn run(cli: Cli) -> Result<()> {
             AlertCommand::Sob { sound } => {
                 execute_command(&global, &ControlCommand::Sob { sound }).await
             }
-            AlertCommand::Led { watch } => alert_led(&global, watch).await,
+            AlertCommand::Status { watch } => alert_led(&global, watch).await,
         },
         CliCommand::System(args) => match args.command {
             SystemCommand::Telinit { state } => {
