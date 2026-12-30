@@ -1,0 +1,15 @@
+[package]
+name = "subraumctl-audio"
+description = "PulseAudio state read-back and tunnels through pactl for subraumctl"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde_json.workspace = true
+subraumctl-mqtt.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["process"] }

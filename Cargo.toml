@@ -12,6 +12,7 @@ uninlined_format_args = "allow"
 large_enum_variant = "allow"
 
 [workspace.dependencies]
+subraumctl-audio = { path = "crates/audio" }
 subraumctl-cli = { path = "crates/cli" }
 subraumctl-climate = { path = "crates/climate" }
 subraumctl-core = { path = "crates/core" }
@@ -78,6 +79,12 @@ workspace = true
 
 [features]
 default = ["netdetect", "strichliste", "user"]
+default = ["strichliste", "user"]
+audio-pulse = [
+  "dep:subraumctl-audio",
+  "subraumctl-cli/audio-pulse",
+  "subraumctl-tui/audio-pulse",
+]
 mcp = ["dep:subraumctl-mcp", "subraumctl-cli/mcp"]
 netdetect = [
   "dep:subraumctl-netdetect",
@@ -106,6 +113,7 @@ user = [
 ]
 
 [dependencies]
+subraumctl-audio = { workspace = true, optional = true }
 subraumctl-cli.workspace = true
 subraumctl-climate.workspace = true
 subraumctl-core.workspace = true

@@ -3760,6 +3760,7 @@ dependencies = [
  "lapin",
  "reqwest",
  "serde_json",
+ "subraumctl-audio",
  "subraumctl-cli",
  "subraumctl-climate",
  "subraumctl-core",
@@ -3786,11 +3787,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "subraumctl-audio"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "subraumctl-mqtt",
+ "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
 name = "subraumctl-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
  "clap_complete",
+ "subraumctl-audio",
  "subraumctl-heizung",
  "subraumctl-influx",
  "subraumctl-mqtt",
@@ -4024,6 +4036,7 @@ dependencies = [
  "eyre",
  "ratatui",
  "serde_json",
+ "subraumctl-audio",
  "subraumctl-cli",
  "subraumctl-climate",
  "subraumctl-heizung",
