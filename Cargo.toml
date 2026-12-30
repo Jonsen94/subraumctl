@@ -23,6 +23,7 @@ subraumctl-influx = { path = "crates/influx" }
 subraumctl-mcp = { path = "crates/mcp" }
 subraumctl-mqtt = { path = "crates/mqtt" }
 subraumctl-music = { path = "crates/music" }
+subraumctl-netdetect = { path = "crates/netdetect" }
 subraumctl-pizzamat = { path = "crates/pizzamat" }
 subraumctl-power = { path = "crates/power" }
 subraumctl-smoothiesaur = { path = "crates/smoothiesaur" }

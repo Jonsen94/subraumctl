@@ -1,0 +1,14 @@
+[package]
+name = "subraumctl-netdetect"
+description = "Detects whether this computer is in the subraum network"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde_json.workspace = true
+# `process` runs nmcli for the optional SSID hint.
+tokio = { workspace = true, features = ["process"] }
