@@ -2725,6 +2725,13 @@ impl App {
         }
     }
 
+    /// Whether the screen shows something that moves on every tick, so the
+    /// event loop has to draw frames even though no event arrived.
+    pub fn needs_animation(&self) -> bool {
+        // The header throbber is the only such widget.
+        self.connection.is_busy()
+    }
+
     pub fn on_tick(&mut self) {
         self.maybe_refresh_climate();
         self.maybe_refresh_power();

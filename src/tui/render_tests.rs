@@ -469,10 +469,12 @@ fn benchmark_render_frames() {
 #[test]
 #[ignore = "benchmark: cargo test --release --all-features benchmark_ -- --ignored --nocapture"]
 fn benchmark_mqtt_burst() {
-    // What the event loop does today: one full draw after every message.
+    // "handle + draw" is one full draw after every message, which the event
+    // loop used to do. "drained + draw" is the event loop itself: it drains
+    // the queue and draws once per batch.
     println!(
-        "{:<26} {:>9} {:>14} {:>14}",
-        "screen", "messages", "handle only", "handle + draw"
+        "{:<26} {:>9} {:>14} {:>14} {:>14}",
+        "screen", "messages", "handle only", "handle + draw", "drained + draw"
     );
     let messages = 2000;
     for section in [Section::Overview, Section::Smoothie, Section::WhiteLight] {
@@ -507,12 +509,34 @@ fn benchmark_mqtt_burst() {
                 .draw(|frame| crate::tui::ui::draw(frame, &mut app))
                 .unwrap();
         }
+        let handle_and_draw = start.elapsed();
+
+        let mut app = build(screen, Fill::Loaded);
+        let mut terminal = Terminal::new(TestBackend::new(200, 60)).unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let drained = runtime.block_on(async {
+            let (tx, mut events) = crate::tui::EventLoop::mqtt_only();
+            let start = Instant::now();
+            for index in 0..messages {
+                tx.send(MqttEvent::Message {
+                    generation: app.mqtt_generation,
+                    topic: crate::smoothiesaur::FLOW_TOPIC.to_string(),
+                    payload: index.to_string(),
+                })
+                .unwrap();
+            }
+            while !events.inbox.mqtt.is_empty() {
+                events.pump(&mut app).await;
+                events.render(&mut terminal, &mut app).unwrap();
+            }
+            start.elapsed()
+        });
         println!(
-            "{:<26} {:>9} {:>14.1?} {:>14.1?}",
-            screen.name,
-            messages,
-            handle_only,
-            start.elapsed(),
+            "{:<26} {:>9} {:>14.1?} {:>14.1?} {:>14.1?}",
+            screen.name, messages, handle_only, handle_and_draw, drained,
         );
     }
 }

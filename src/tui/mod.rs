@@ -36,16 +36,17 @@ use crossterm::terminal::{
 };
 use eyre::Result;
 use ratatui::Terminal;
-use ratatui::backend::CrosstermBackend;
-#[cfg(feature = "tui-mouse")]
+use ratatui::backend::{Backend, CrosstermBackend};
 use ratatui::layout::Rect;
-use tokio::sync::mpsc;
-use tokio::time::interval;
+use tokio::sync::mpsc::{self, UnboundedReceiver};
+use tokio::time::{Instant, Interval, MissedTickBehavior, interval};
 
 use crate::cli::TuiView;
 use crate::color::{Theme, ThemePreset};
 use crate::mqtt::{self, MqttCommand, MqttEvent, MqttOptions};
 use crate::smoothiesaur::{self, HttpCommand, HttpEvent};
+
+use self::app::App;
 
 pub struct TuiOptions {
     pub mqtt: MqttOptions,
@@ -72,23 +73,20 @@ pub async fn run(options: TuiOptions) -> Result<()> {
     crate::logging::init_tui(options.verbose)?;
     let mut terminal = TerminalGuard::enter()?;
 
-    #[cfg(feature = "tui-mouse")]
-    let (ui_tx, mut ui_rx) = mpsc::unbounded_channel::<Event>();
-    #[cfg(not(feature = "tui-mouse"))]
-    let (ui_tx, mut ui_rx) = mpsc::unbounded_channel::<crossterm::event::KeyEvent>();
+    let (ui_tx, ui_rx) = mpsc::unbounded_channel::<UiEvent>();
     events::spawn_input_thread(ui_tx);
 
     let (mqtt_tx, mqtt_rx) = mpsc::unbounded_channel::<MqttCommand>();
-    let (mqtt_event_tx, mut mqtt_event_rx) = mpsc::unbounded_channel::<MqttEvent>();
+    let (mqtt_event_tx, mqtt_event_rx) = mpsc::unbounded_channel::<MqttEvent>();
     let mqtt_options = options.mqtt.clone();
     mqtt::spawn_supervisor(mqtt_options, mqtt_rx, mqtt_event_tx);
 
     let (http_tx, http_rx) = mpsc::unbounded_channel::<HttpCommand>();
-    let (http_event_tx, mut http_event_rx) = mpsc::unbounded_channel::<HttpEvent>();
+    let (http_event_tx, http_event_rx) = mpsc::unbounded_channel::<HttpEvent>();
     smoothiesaur::spawn_http_worker(http_rx, http_event_tx, Duration::from_secs(5));
 
     let (pizza_tx, pizza_rx) = mpsc::unbounded_channel();
-    let (pizza_event_tx, mut pizza_event_rx) = mpsc::unbounded_channel();
+    let (pizza_event_tx, pizza_event_rx) = mpsc::unbounded_channel();
     pizzamat::spawn_worker(
         options.pizzamat.clone(),
         options.dry_run,
@@ -96,7 +94,7 @@ pub async fn run(options: TuiOptions) -> Result<()> {
         pizza_event_tx,
     );
     let (heizung_tx, heizung_rx) = mpsc::unbounded_channel();
-    let (heizung_event_tx, mut heizung_event_rx) = mpsc::unbounded_channel();
+    let (heizung_event_tx, heizung_event_rx) = mpsc::unbounded_channel();
     heizung::spawn_worker(
         options.heizung.clone(),
         options.dry_run,
@@ -104,7 +102,7 @@ pub async fn run(options: TuiOptions) -> Result<()> {
         heizung_event_tx,
     );
     let (music_tx, music_rx) = mpsc::unbounded_channel();
-    let (music_event_tx, mut music_event_rx) = mpsc::unbounded_channel();
+    let (music_event_tx, music_event_rx) = mpsc::unbounded_channel();
     music::spawn_worker(
         options.music.clone(),
         options.dry_run,
@@ -112,7 +110,7 @@ pub async fn run(options: TuiOptions) -> Result<()> {
         music_event_tx,
     );
     let (climate_tx, climate_rx) = mpsc::unbounded_channel();
-    let (climate_event_tx, mut climate_event_rx) = mpsc::unbounded_channel();
+    let (climate_event_tx, climate_event_rx) = mpsc::unbounded_channel();
     climate::spawn_worker(
         options.influx.clone(),
         options.dry_run,
@@ -120,7 +118,7 @@ pub async fn run(options: TuiOptions) -> Result<()> {
         climate_event_tx,
     );
     let (power_tx, power_rx) = mpsc::unbounded_channel();
-    let (power_event_tx, mut power_event_rx) = mpsc::unbounded_channel();
+    let (power_event_tx, power_event_rx) = mpsc::unbounded_channel();
     power::spawn_worker(
         options.influx.clone(),
         options.dry_run,
@@ -128,7 +126,7 @@ pub async fn run(options: TuiOptions) -> Result<()> {
         power_event_tx,
     );
     let (graph_tx, graph_rx) = mpsc::unbounded_channel();
-    let (graph_event_tx, mut graph_event_rx) = mpsc::unbounded_channel();
+    let (graph_event_tx, graph_event_rx) = mpsc::unbounded_channel();
     graphs::spawn_worker(
         options.influx.clone(),
         options.dry_run,
@@ -141,7 +139,7 @@ pub async fn run(options: TuiOptions) -> Result<()> {
     app.graphs.tx = Some(graph_tx);
     app.music_tx = Some(music_tx);
     let (soundboard_tx, soundboard_rx) = mpsc::unbounded_channel();
-    let (soundboard_event_tx, mut soundboard_event_rx) = mpsc::unbounded_channel();
+    let (soundboard_event_tx, soundboard_event_rx) = mpsc::unbounded_channel();
     soundboard::spawn_worker(
         app.options.soundboard.clone(),
         app.options.dry_run,
@@ -149,80 +147,222 @@ pub async fn run(options: TuiOptions) -> Result<()> {
         soundboard_event_tx,
     );
     app.soundboard.tx = Some(soundboard_tx);
+    let (strichliste_event_tx, strichliste_events) = mpsc::unbounded_channel::<StrichlisteEvent>();
     #[cfg(feature = "strichliste")]
-    let mut strichliste_events = {
+    {
         let (tx, rx) = mpsc::unbounded_channel();
-        let (events, replies) = mpsc::unbounded_channel();
         strichliste::spawn_worker(
             app.options.strichliste.clone(),
             app.options.dry_run,
             rx,
-            events,
+            strichliste_event_tx,
         );
         app.strichliste.tx = Some(tx);
         app.maybe_refresh_strichliste();
-        replies
-    };
+    }
+    // Without Strichliste the channel is closed and its branch stays inert.
+    #[cfg(not(feature = "strichliste"))]
+    drop(strichliste_event_tx);
     app.maybe_refresh_climate();
     app.maybe_refresh_power();
     app.maybe_refresh_music();
-    let mut ticker = interval(Duration::from_millis(100));
+    let mut events = EventLoop::new(Inbox {
+        ui: ui_rx,
+        mqtt: mqtt_event_rx,
+        http: http_event_rx,
+        pizzamat: pizza_event_rx,
+        heizung: heizung_event_rx,
+        music: music_event_rx,
+        soundboard: soundboard_event_rx,
+        climate: climate_event_rx,
+        power: power_event_rx,
+        graphs: graph_event_rx,
+        strichliste: strichliste_events,
+    });
 
-    loop {
-        terminal
-            .terminal_mut()
-            .draw(|frame| ui::draw(frame, &mut app))?;
-
-        tokio::select! {
-            Some(event) = ui_rx.recv() => {
-                #[cfg(feature = "tui-mouse")]
-                {
-                    match event {
-                        Event::Key(key) => app.handle_key(key),
-                        Event::Mouse(mouse) => {
-                            let size = terminal.terminal_mut().size()?;
-                            app.handle_mouse(mouse, Rect::new(0, 0, size.width, size.height));
-                        }
-                        _ => {}
-                    }
-                }
-                #[cfg(not(feature = "tui-mouse"))]
-                app.handle_key(event);
-            },
-            Some(event) = mqtt_event_rx.recv() => app.handle_mqtt_event(event),
-            Some(event) = http_event_rx.recv() => app.handle_http_event(event),
-            Some(event) = pizza_event_rx.recv() => app.handle_pizzamat_event(event),
-            Some(event) = heizung_event_rx.recv() => app.handle_heizung_event(event),
-            Some(event) = music_event_rx.recv() => app.handle_music_event(event),
-            Some(event) = soundboard_event_rx.recv() => app.handle_soundboard_event(event),
-            Some(event) = climate_event_rx.recv() => app.handle_climate_event(event),
-            Some(event) = power_event_rx.recv() => app.handle_power_event(event),
-            Some(event) = graph_event_rx.recv() => app.handle_graph_event(event),
-            // A pending future keeps this select branch inert in builds without Strichliste.
-            Some(event) = async {
-                #[cfg(feature = "strichliste")]
-                {
-                    strichliste_events.recv().await
-                }
-                #[cfg(not(feature = "strichliste"))]
-                {
-                    std::future::pending::<Option<()>>().await
-                }
-            } => {
-                #[cfg(feature = "strichliste")]
-                app.handle_strichliste_event(event);
-                #[cfg(not(feature = "strichliste"))]
-                let _ = event;
-            },
-            _ = ticker.tick() => app.on_tick(),
-        }
-
-        if app.should_quit {
-            break;
-        }
+    while !app.should_quit {
+        events.render(terminal.terminal_mut(), &mut app)?;
+        events.pump(&mut app).await;
     }
 
     Ok(())
+}
+
+/// How often the app's periodic work runs and a visible spinner advances.
+const TICK: Duration = Duration::from_millis(100);
+
+/// Longest an unchanged screen goes without a frame. Uptimes, countdowns and
+/// "x s ago" ages advance once per second.
+const IDLE_REDRAW: Duration = Duration::from_secs(1);
+
+/// Most queued events handled between two frames. A burst (retained topics
+/// after connect, `smoothie/#` chatter) becomes one frame instead of one per
+/// message, and a flood still cannot keep the screen from updating.
+const DRAIN_LIMIT: usize = 1024;
+
+#[cfg(feature = "tui-mouse")]
+type UiEvent = Event;
+#[cfg(not(feature = "tui-mouse"))]
+type UiEvent = crossterm::event::KeyEvent;
+
+#[cfg(feature = "strichliste")]
+type StrichlisteEvent = strichliste::Event;
+/// Nothing sends on this channel in builds without Strichliste.
+#[cfg(not(feature = "strichliste"))]
+type StrichlisteEvent = std::convert::Infallible;
+
+/// Every channel the event loop listens on.
+struct Inbox {
+    ui: UnboundedReceiver<UiEvent>,
+    mqtt: UnboundedReceiver<MqttEvent>,
+    http: UnboundedReceiver<HttpEvent>,
+    pizzamat: UnboundedReceiver<pizzamat::Event>,
+    heizung: UnboundedReceiver<heizung::Event>,
+    music: UnboundedReceiver<music::Event>,
+    soundboard: UnboundedReceiver<soundboard::Event>,
+    climate: UnboundedReceiver<climate::Event>,
+    power: UnboundedReceiver<power::Event>,
+    graphs: UnboundedReceiver<graphs::Event>,
+    strichliste: UnboundedReceiver<StrichlisteEvent>,
+}
+
+/// The TUI event loop, split into its two halves so the redraw policy can be
+/// driven without a real terminal: [`Self::pump`] waits for events and applies
+/// them, [`Self::render`] draws a frame only when one is due.
+struct EventLoop {
+    inbox: Inbox,
+    ticker: Interval,
+    /// An event was handled since the last frame.
+    dirty: bool,
+    /// The ticker fired since the last call to [`Self::render`].
+    ticked: bool,
+    /// Terminal area of the last frame.
+    area: Rect,
+    last_draw: Option<Instant>,
+}
+
+impl EventLoop {
+    fn new(inbox: Inbox) -> Self {
+        let mut ticker = interval(TICK);
+        // A slow frame must not be followed by a burst of catch-up ticks.
+        ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        Self {
+            inbox,
+            ticker,
+            dirty: false,
+            ticked: false,
+            area: Rect::default(),
+            last_draw: None,
+        }
+    }
+
+    /// Wait for one event or tick, then handle everything else that is
+    /// already queued (up to [`DRAIN_LIMIT`]) so the caller draws once.
+    async fn pump(&mut self, app: &mut App) {
+        let area = self.area;
+        let inbox = &mut self.inbox;
+        let handled_event = tokio::select! {
+            Some(event) = inbox.ui.recv() => { handle_ui_event(app, event, area); true }
+            Some(event) = inbox.mqtt.recv() => { app.handle_mqtt_event(event); true }
+            Some(event) = inbox.http.recv() => { app.handle_http_event(event); true }
+            Some(event) = inbox.pizzamat.recv() => { app.handle_pizzamat_event(event); true }
+            Some(event) = inbox.heizung.recv() => { app.handle_heizung_event(event); true }
+            Some(event) = inbox.music.recv() => { app.handle_music_event(event); true }
+            Some(event) = inbox.soundboard.recv() => { app.handle_soundboard_event(event); true }
+            Some(event) = inbox.climate.recv() => { app.handle_climate_event(event); true }
+            Some(event) = inbox.power.recv() => { app.handle_power_event(event); true }
+            Some(event) = inbox.graphs.recv() => { app.handle_graph_event(event); true }
+            Some(event) = inbox.strichliste.recv() => { handle_strichliste_event(app, event); true }
+            _ = self.ticker.tick() => {
+                app.on_tick();
+                self.ticked = true;
+                false
+            }
+        };
+        self.dirty |= handled_event;
+        self.drain(app);
+    }
+
+    /// Handle what is already queued without waiting. Input goes first so a
+    /// key press is never stuck behind a burst from another channel.
+    fn drain(&mut self, app: &mut App) {
+        let area = self.area;
+        let mut budget = DRAIN_LIMIT;
+        macro_rules! drain {
+            ($receiver:ident, |$event:ident| $handle:expr) => {
+                while budget > 0 {
+                    let Ok($event) = self.inbox.$receiver.try_recv() else {
+                        break;
+                    };
+                    $handle;
+                    budget -= 1;
+                    self.dirty = true;
+                }
+            };
+        }
+        drain!(ui, |event| handle_ui_event(app, event, area));
+        drain!(mqtt, |event| app.handle_mqtt_event(event));
+        drain!(http, |event| app.handle_http_event(event));
+        drain!(pizzamat, |event| app.handle_pizzamat_event(event));
+        drain!(heizung, |event| app.handle_heizung_event(event));
+        drain!(music, |event| app.handle_music_event(event));
+        drain!(soundboard, |event| app.handle_soundboard_event(event));
+        drain!(climate, |event| app.handle_climate_event(event));
+        drain!(power, |event| app.handle_power_event(event));
+        drain!(graphs, |event| app.handle_graph_event(event));
+        drain!(strichliste, |event| handle_strichliste_event(app, event));
+    }
+
+    /// Draw a frame if one is due and report whether it was drawn.
+    ///
+    /// A frame is due when an event was handled, the terminal was resized, a
+    /// spinner is visible and the ticker fired, or the last frame is
+    /// [`IDLE_REDRAW`] old.
+    fn render<B>(&mut self, terminal: &mut Terminal<B>, app: &mut App) -> Result<bool>
+    where
+        B: Backend,
+        B::Error: Send + Sync + 'static,
+    {
+        let size = terminal.size()?;
+        let area = Rect::new(0, 0, size.width, size.height);
+        let now = Instant::now();
+        let animating = std::mem::take(&mut self.ticked) && app.needs_animation();
+        let stale = self
+            .last_draw
+            .is_none_or(|at| now.duration_since(at) >= IDLE_REDRAW);
+        if !(self.dirty || animating || stale || area != self.area) {
+            return Ok(false);
+        }
+        terminal.draw(|frame| ui::draw(frame, app))?;
+        self.dirty = false;
+        self.area = area;
+        self.last_draw = Some(now);
+        Ok(true)
+    }
+}
+
+fn handle_ui_event(app: &mut App, event: UiEvent, area: Rect) {
+    #[cfg(feature = "tui-mouse")]
+    match event {
+        Event::Key(key) => app.handle_key(key),
+        Event::Mouse(mouse) => app.handle_mouse(mouse, area),
+        _ => {}
+    }
+    #[cfg(not(feature = "tui-mouse"))]
+    {
+        let _ = area;
+        app.handle_key(event);
+    }
+}
+
+fn handle_strichliste_event(app: &mut App, event: StrichlisteEvent) {
+    #[cfg(feature = "strichliste")]
+    app.handle_strichliste_event(event);
+    #[cfg(not(feature = "strichliste"))]
+    {
+        let _ = app;
+        match event {}
+    }
 }
 
 struct TerminalGuard {
@@ -286,5 +426,70 @@ impl Drop for TerminalGuard {
         #[cfg(not(feature = "tui-mouse"))]
         let _ = execute!(self.terminal.backend_mut(), LeaveAlternateScreen, Show);
         let _ = self.terminal.show_cursor();
+    }
+}
+
+#[cfg(test)]
+impl EventLoop {
+    /// An event loop fed by the returned MQTT sender; every other channel is
+    /// closed. Needs a Tokio runtime for the ticker.
+    fn mqtt_only() -> (mpsc::UnboundedSender<MqttEvent>, Self) {
+        fn closed<T>() -> UnboundedReceiver<T> {
+            mpsc::unbounded_channel().1
+        }
+        let (tx, mqtt) = mpsc::unbounded_channel();
+        let inbox = Inbox {
+            ui: closed(),
+            mqtt,
+            http: closed(),
+            pizzamat: closed(),
+            heizung: closed(),
+            music: closed(),
+            soundboard: closed(),
+            climate: closed(),
+            power: closed(),
+            graphs: closed(),
+            strichliste: closed(),
+        };
+        (tx, Self::new(inbox))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ratatui::backend::TestBackend;
+
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn draws_once_per_burst_and_once_per_second_when_idle() {
+        let mut app = testing::app(testing::options(TuiView::Overview));
+        let mut terminal = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        let (mqtt, mut events) = EventLoop::mqtt_only();
+        assert!(events.render(&mut terminal, &mut app).unwrap());
+        assert!(!events.render(&mut terminal, &mut app).unwrap());
+
+        for index in 0..500 {
+            mqtt.send(MqttEvent::Message {
+                generation: app.mqtt_generation,
+                topic: smoothiesaur::FLOW_TOPIC.to_string(),
+                payload: index.to_string(),
+            })
+            .unwrap();
+        }
+        let mut draws = 0;
+        while !events.inbox.mqtt.is_empty() {
+            events.pump(&mut app).await;
+            draws += u32::from(events.render(&mut terminal, &mut app).unwrap());
+        }
+        assert_eq!(draws, 1, "a burst is one frame");
+
+        let start = Instant::now();
+        let mut draws = 0;
+        while start.elapsed() < Duration::from_secs(5) {
+            events.pump(&mut app).await;
+            draws += u32::from(events.render(&mut terminal, &mut app).unwrap());
+        }
+        assert!((4..=5).contains(&draws), "{draws} idle frames in 5 s");
     }
 }
