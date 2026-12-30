@@ -6,7 +6,6 @@
 //! the local log only.
 
 use std::future::Future;
-use std::sync::Arc;
 use std::time::Duration;
 
 use super::snapshot::Snapshot;
@@ -17,7 +16,7 @@ use tokio::sync::Mutex;
 
 use crate::action::{Action, ControlCommand};
 use crate::cli::GlobalArgs;
-use crate::mqtt::{self, MqttOptions};
+use crate::mqtt::{MqttError, MqttOptions, Session};
 
 pub(super) trait Backend: Send + Sync + 'static {
     /// Reported in every tool result.
@@ -99,6 +98,16 @@ fn music_error(error: eyre::Report) -> eyre::Report {
     redacted(error, public)
 }
 
+fn mqtt_error(error: MqttError) -> eyre::Report {
+    let public = match error {
+        MqttError::Create(_) | MqttError::Connect(_) => "MQTT connection failed",
+        MqttError::Subscribe(_) => "MQTT subscription failed",
+        MqttError::Publish(_) => "MQTT publish failed; earlier actions may have been submitted",
+        MqttError::Lost => "MQTT connection closed",
+    };
+    redacted(error, public)
+}
+
 const MAX_REPLY_CHARS: usize = 4000;
 const MAX_FIELD_CHARS: usize = 300;
 
@@ -149,8 +158,8 @@ pub(super) struct DeviceBackend {
     http: reqwest::Client,
     dry_run: bool,
     wait: Duration,
-    // Serialize device operations, including blocking work after caller cancellation.
-    gate: Arc<Mutex<()>>,
+    // Serialize device operations.
+    gate: Mutex<()>,
 }
 
 impl DeviceBackend {
@@ -188,8 +197,18 @@ impl DeviceBackend {
                 .build()?,
             dry_run: global.dry_run,
             wait: Duration::from_secs(global.wait.clamp(1, 30)),
-            gate: Arc::new(Mutex::new(())),
+            gate: Mutex::new(()),
         })
+    }
+}
+
+impl DeviceBackend {
+    /// Connect and subscribe; later operations are bounded by five seconds.
+    async fn mqtt_session<T: AsRef<str>>(&self, topics: &[T]) -> Result<Session> {
+        let mut session = Session::connect(&self.mqtt).await.map_err(mqtt_error)?;
+        session.set_timeout(Duration::from_secs(5));
+        session.subscribe(topics).await.map_err(mqtt_error)?;
+        Ok(session)
     }
 }
 
@@ -371,56 +390,46 @@ impl Backend for DeviceBackend {
         if self.dry_run {
             return Ok(json!({"dry_run": true}));
         }
-        let guard = tokio::select! {
-            guard = self.gate.clone().lock_owned() => guard,
+        let _guard = tokio::select! {
+            guard = self.gate.lock() => guard,
             _ = context.ct.cancelled() => return Err(eyre!("request cancelled")),
         };
-        let options = self.mqtt.clone();
-        let wait = self.wait;
-        tokio::task::spawn_blocking(move || -> Result<Value> {
-            let _guard = guard;
-            ensure!(!context.ct.is_cancelled(), "request cancelled");
-            let mut client = mqtt::connect_once(&options)
-                .map_err(|error| redacted(error, "MQTT connection failed"))?;
-            client.set_timeout(Duration::from_secs(5));
-            let receiver = client.start_consuming();
-            let topics = snapshot.topics();
-            let result = (|| {
-                client
-                    .subscribe_many_same_qos(&topics, 0)
-                    .map_err(|error| redacted(error, "MQTT subscription failed"))?;
-                let deadline = std::time::Instant::now() + wait;
-                let mut messages = std::collections::HashMap::new();
-                let mut received = 0;
-                while messages.len() < topics.len() && received < 512 {
-                    ensure!(!context.ct.is_cancelled(), "request cancelled");
-                    let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-                    if remaining.is_zero() {
-                        break;
+        ensure!(!context.ct.is_cancelled(), "request cancelled");
+        let topics = snapshot.topics();
+        let mut session = self.mqtt_session(&topics).await?;
+        let deadline = tokio::time::Instant::now() + self.wait;
+        let mut messages = std::collections::HashMap::new();
+        let mut received = 0;
+        let mut result = Ok(());
+        while messages.len() < topics.len() && received < 512 {
+            let next = tokio::select! {
+                next = session.next(Some(deadline)) => next,
+                _ = context.ct.cancelled() => {
+                    result = Err(eyre!("request cancelled"));
+                    break;
+                }
+            };
+            match next {
+                Ok(Some(message)) => {
+                    received += 1;
+                    if !topics.iter().any(|topic| topic == message.topic())
+                        || message.payload().len() > 4096
+                    {
+                        continue;
                     }
-                    match receiver.recv_timeout(remaining.min(Duration::from_millis(100))) {
-                        Ok(Some(message)) => {
-                            received += 1;
-                            if !topics.iter().any(|topic| topic == message.topic())
-                                || message.payload().len() > 4096
-                            {
-                                continue;
-                            }
-                            if let Ok(payload) = std::str::from_utf8(message.payload()) {
-                                messages.insert(message.topic().to_string(), payload.to_string());
-                            }
-                        }
-                        Ok(None) => return Err(eyre!("MQTT connection closed")),
-                        Err(_) => ensure!(client.is_connected(), "MQTT connection closed"),
+                    if let Ok(payload) = std::str::from_utf8(message.payload()) {
+                        messages.insert(message.topic().to_string(), payload.to_string());
                     }
                 }
-                Ok(snapshot.decode(&messages))
-            })();
-            mqtt::disconnect(&client);
-            result
-        })
-        .await
-        .map_err(|_| eyre!("MQTT worker failed"))?
+                Ok(None) => break,
+                Err(error) => {
+                    result = Err(mqtt_error(error));
+                    break;
+                }
+            }
+        }
+        session.disconnect().await;
+        result.map(|()| snapshot.decode(&messages))
     }
 
     async fn send(
@@ -433,8 +442,8 @@ impl Backend for DeviceBackend {
         if self.dry_run {
             return Ok(json!({"dry_run": true, "actions": count, "submitted": false}));
         }
-        let guard = tokio::select! {
-            guard = self.gate.clone().lock_owned() => guard,
+        let _guard = tokio::select! {
+            guard = self.gate.lock() => guard,
             _ = context.ct.cancelled() => return Err(eyre!("request cancelled")),
         };
         ensure!(!context.ct.is_cancelled(), "request cancelled");
@@ -442,42 +451,30 @@ impl Backend for DeviceBackend {
             .iter()
             .all(|action| matches!(action, Action::Publish { .. }))
         {
-            let options = self.mqtt.clone();
-            tokio::task::spawn_blocking(move || -> Result<()> {
-                let _guard = guard;
-                ensure!(!context.ct.is_cancelled(), "request cancelled");
-                let mut client = mqtt::connect_once(&options)
-                    .map_err(|error| redacted(error, "MQTT connection failed"))?;
-                client.set_timeout(Duration::from_secs(5));
-                let result = (|| {
-                    for action in actions {
-                        ensure!(
-                            !context.ct.is_cancelled(),
-                            "request cancelled; earlier actions may have been submitted"
-                        );
-                        if let Action::Publish {
-                            topic,
-                            payload,
-                            retain,
-                        } = action
-                        {
-                            mqtt::publish(&client, &topic, &payload, retain).map_err(|error| {
-                                redacted(
-                                    error,
-                                    "MQTT publish failed; earlier actions may have been submitted",
-                                )
-                            })?;
-                        }
+            let session = self.mqtt_session::<&str>(&[]).await?;
+            let mut result = Ok(());
+            for action in actions {
+                if context.ct.is_cancelled() {
+                    result = Err(eyre!(
+                        "request cancelled; earlier actions may have been submitted"
+                    ));
+                    break;
+                }
+                if let Action::Publish {
+                    topic,
+                    payload,
+                    retain,
+                } = action
+                {
+                    if let Err(error) = session.publish(&topic, &payload, retain).await {
+                        result = Err(mqtt_error(error));
+                        break;
                     }
-                    Ok(())
-                })();
-                mqtt::disconnect(&client);
-                result
-            })
-            .await
-            .map_err(|_| eyre!("MQTT worker failed"))??;
+                }
+            }
+            session.disconnect().await;
+            result?;
         } else {
-            let _guard = guard;
             for action in actions {
                 ensure!(!context.ct.is_cancelled(), "request cancelled");
                 let Action::Http { url, body } = action else {
