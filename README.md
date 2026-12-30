@@ -8,6 +8,8 @@ Rust CLI and keyboard-driven TUI for the subraum MQTT control system.
 > better.
 > I spend about $1 USD on it with deepseek.
 
+[Command line conventions: errors, exit codes and output](docs/cli.md)
+
 [MCP server usage and permissions](docs/mcp.md)
 
 [Heating controls and per-room status in the TUI and MCP](docs/heizung.md)

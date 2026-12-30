@@ -1,9 +1,19 @@
+use std::io::IsTerminal;
+use std::process::ExitCode;
+
 use clap::Parser;
+use color_eyre::config::{HookBuilder, Theme};
 use subraumctl::cli::Cli;
 
 #[tokio::main]
-async fn main() -> color_eyre::Result<()> {
-    color_eyre::install()?;
+async fn main() -> ExitCode {
+    let color = std::io::stderr().is_terminal() && std::env::var_os("NO_COLOR").is_none();
+    // The full report is only shown with -v; it is coloured on terminals only.
+    let theme = if color { Theme::dark() } else { Theme::new() };
+    if let Err(error) = HookBuilder::default().theme(theme).install() {
+        eprintln!("subraumctl: {error}");
+        return ExitCode::FAILURE;
+    }
     // `subraumctl … | head` closes stdout early. println! panics on that;
     // exit quietly like other command line tools instead.
     let default_hook = std::panic::take_hook();
@@ -17,6 +27,16 @@ async fn main() -> color_eyre::Result<()> {
         default_hook(info);
     }));
     let cli = Cli::parse();
-    subraumctl::commands::run(cli).await?;
-    Ok(())
+    let verbose = cli.global.verbose > 0;
+    match subraumctl::commands::run(cli).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(report) => {
+            if verbose {
+                eprintln!("Error: {report:?}");
+            } else {
+                eprintln!("{}", subraumctl::output::error_line(&report, color));
+            }
+            ExitCode::FAILURE
+        }
+    }
 }

@@ -55,10 +55,12 @@ fn refused_subscriptions_and_websocket_brokers_fail_clearly() {
         .args(["--broker", "ws://127.0.0.1:1", "status"])
         .output()
         .unwrap();
-    assert!(!output.status.success());
-    assert!(
-        String::from_utf8_lossy(&output.stderr).contains("WebSocket brokers are not supported")
-    );
+    // Errors are one plain line and exit 1; the full report needs -v.
+    assert_eq!(output.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("WebSocket brokers are not supported"));
+    assert!(stderr.starts_with("subraumctl: ") && stderr.trim_end().lines().count() == 1);
+    assert!(!stderr.contains('\x1b'), "{stderr}");
 }
 
 #[test]
