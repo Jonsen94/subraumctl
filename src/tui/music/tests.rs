@@ -114,3 +114,28 @@ fn completed_status_updates_state_and_errors_are_visible() {
     });
     assert_eq!(app.music.error.as_deref(), Some("MPD connection failed"));
 }
+
+#[test]
+fn a_command_during_a_request_is_queued_latest_wins_and_polls_are_skipped() {
+    let (mut app, mut rx) = app(true);
+    app.on_tick();
+    assert_eq!(rx.try_recv().unwrap(), Request::Status);
+
+    // The poll is in flight: user commands wait, the latest one wins.
+    press(&mut app, KeyCode::Char('p'));
+    press(&mut app, KeyCode::Char('n'));
+    assert!(rx.try_recv().is_err());
+    assert!(screen(&mut app, 80, 24).contains("queued"));
+    // Another poll is simply skipped.
+    app.music.last_poll = None;
+    app.on_tick();
+    assert!(rx.try_recv().is_err());
+
+    app.handle_music_event(Event {
+        request: Request::Status,
+        result: Ok(Outcome::Status(PlaybackStatus::default())),
+    });
+    assert_eq!(rx.try_recv().unwrap(), Request::Next);
+    assert!(rx.try_recv().is_err());
+    assert!(app.music.queued.is_none());
+}

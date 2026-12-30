@@ -64,7 +64,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
         rows[0],
     );
     let message = if state.busy {
-        format!("Busy: {}", state.message)
+        super::busy_label(&format!("Busy: {}", state.message), state.queued.is_some())
     } else if let Some(error) = &state.error {
         format!("Error: {error}")
     } else if state.message.is_empty() {

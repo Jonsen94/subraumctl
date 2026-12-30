@@ -5,7 +5,7 @@ use ratatui::{
     widgets::{List, ListItem, Paragraph},
 };
 
-use super::{focused_border, list_state, panel, selection_style};
+use super::{busy_label, focused_border, list_state, panel, selection_style};
 use crate::heizung::Room;
 use crate::tui::app::{App, FocusZone};
 
@@ -45,9 +45,9 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         List::new(items)
             .block(
                 panel(if state.busy {
-                    "Heizung — waiting…"
+                    busy_label("Heizung — waiting…", state.queued.is_some())
                 } else {
-                    "Heizung — target / time remaining"
+                    "Heizung — target / time remaining".into()
                 })
                 .border_style(focused_border(&app.theme, app.zone == FocusZone::Content)),
             )

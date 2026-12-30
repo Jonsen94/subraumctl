@@ -10,7 +10,7 @@ use crossterm::event::{KeyCode, KeyEvent};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 use super::{
-    app::{App, Section},
+    app::{App, Section, StatusKind},
     traffic::{TrafficDirection, TrafficEntry, now_hms},
 };
 pub use crate::history::Domain;
@@ -35,6 +35,10 @@ pub struct State {
     pub attempted: Option<Instant>,
     pub updated: Option<Instant>,
     pub busy: bool,
+    /// The window of the read in flight.
+    reading_minutes: u64,
+    /// The window was changed during a read; the new window is read next.
+    pub queued: bool,
     pub error: Option<String>,
 }
 
@@ -49,6 +53,8 @@ impl State {
             attempted: None,
             updated: None,
             busy: false,
+            reading_minutes: minutes,
+            queued: false,
             error: None,
         }
     }
@@ -137,7 +143,24 @@ pub fn spawn_worker(
 impl App {
     pub(super) fn refresh_graph(&mut self, domain: Domain, force: bool) {
         let state = self.graphs.state(domain);
-        if state.layout == GraphLayout::Table || state.busy || self.graphs.tx.is_none() {
+        if state.layout == GraphLayout::Table || self.graphs.tx.is_none() {
+            return;
+        }
+        if state.busy {
+            // A poll is skipped. A user request for another window is read
+            // next; one for the same window is answered by the read in flight.
+            if force {
+                let queued = state.reading_minutes != state.minutes;
+                self.graphs.state_mut(domain).queued = queued;
+                if queued {
+                    self.announce_queued(domain.section().title());
+                } else {
+                    self.set_status(
+                        format!("{} is already reading", domain.section().title()),
+                        StatusKind::Info,
+                    );
+                }
+            }
             return;
         }
         if !force
@@ -162,6 +185,7 @@ impl App {
         let state = self.graphs.state_mut(domain);
         state.attempted = Some(Instant::now());
         state.busy = sent;
+        state.reading_minutes = request.minutes;
         state.error = if sent {
             None
         } else {
@@ -240,6 +264,7 @@ impl App {
         let domain = event.request.domain;
         let state = self.graphs.state_mut(domain);
         state.busy = false;
+        state.queued = false;
         if event.request.minutes != state.minutes {
             state.attempted = None;
             if self.section == domain.section() {

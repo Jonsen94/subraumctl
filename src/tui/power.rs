@@ -21,6 +21,10 @@ pub struct State {
     pub updated: Option<Instant>,
     pub attempted: Option<Instant>,
     pub busy: bool,
+    /// The mode of the read in flight.
+    pub reading: Mode,
+    /// The mode was changed during a read; the new mode is read next.
+    pub queued: bool,
     pub error: Option<String>,
 }
 
@@ -73,11 +77,27 @@ impl App {
                 .attempted
                 .is_none_or(|at| at.elapsed() >= Duration::from_secs(30))
         {
-            self.refresh_power();
+            self.read_power();
         }
     }
 
+    /// A read the user asked for. During a read of another mode it is queued;
+    /// a read of the same mode already answers it.
     fn refresh_power(&mut self) {
+        if self.power.busy {
+            if self.power.reading == self.power.mode {
+                self.power.queued = false;
+                self.set_status("Power is already reading", StatusKind::Info);
+            } else {
+                self.power.queued = true;
+                self.announce_queued("Power");
+            }
+            return;
+        }
+        self.read_power();
+    }
+
+    fn read_power(&mut self) {
         if self.power.busy {
             return;
         }
@@ -88,6 +108,7 @@ impl App {
             return;
         }
         self.power.busy = true;
+        self.power.reading = self.power.mode;
         self.traffic.push(traffic(
             if self.options.dry_run {
                 TrafficDirection::Dry
@@ -123,8 +144,9 @@ impl App {
 
     pub(super) fn handle_power_event(&mut self, event: Event) {
         self.power.busy = false;
+        self.power.queued = false;
         if event.mode != self.power.mode {
-            self.refresh_power();
+            self.read_power();
             return;
         }
         self.power.attempted = Some(Instant::now());

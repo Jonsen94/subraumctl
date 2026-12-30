@@ -48,14 +48,17 @@ fn food_input_accepts_global_keys_and_submits_with_safe_mode_on() {
     assert_eq!(request.args, "Quattro q [S] ? cdr");
     assert_eq!(request.user, "alice");
     assert!(app.pizzamat.busy);
+    // A command issued while busy waits for the worker instead of vanishing.
     choose(&mut app, Operation::Clear);
     assert!(rx.try_recv().is_err());
+    assert!(screen(&mut app).contains("queued"));
     app.handle_pizzamat_event(Event {
         request,
         result: Ok("Your order".into()),
     });
-    assert!(!app.pizzamat.busy);
     assert_eq!(app.pizzamat.response, "Your order");
+    assert_eq!(rx.try_recv().unwrap().operation, Operation::Clear);
+    assert!(app.pizzamat.busy);
 }
 
 #[test]

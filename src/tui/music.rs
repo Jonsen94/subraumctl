@@ -25,6 +25,8 @@ pub struct State {
     pub updated: Option<Instant>,
     pub last_poll: Option<Instant>,
     pub busy: bool,
+    /// The latest user command issued while busy.
+    pub queued: Option<Request>,
     pub error: Option<String>,
     pub message: String,
 }
@@ -103,7 +105,7 @@ impl App {
                     };
                     // Starting a station replaces the queue, so safe mode
                     // confirms it; play/pause/next/previous stay immediate.
-                    if self.safe_mode && !self.music.busy {
+                    if self.safe_mode {
                         self.popup = Some(Popup::ConfirmCommand {
                             pending: PendingCommand::Music(Request::Station(id)),
                             selected: ConfirmChoice::Cancel,
@@ -144,8 +146,10 @@ impl App {
 
     fn request_music(&mut self, request: Request, announce: bool) {
         if self.music.busy {
+            // A poll is skipped; a user command waits for the worker.
             if announce {
-                self.set_status("Music is busy", StatusKind::Info);
+                self.music.queued = Some(request);
+                self.announce_queued("Music");
             }
             return;
         }
@@ -197,7 +201,9 @@ impl App {
                 self.music.error = None;
                 self.music.message = "Command sent".into();
                 self.set_status("music command sent", StatusKind::Success);
-                self.request_music(Request::Status, false);
+                if self.music.queued.is_none() {
+                    self.request_music(Request::Status, false);
+                }
             }
             Ok(Outcome::DryRun { command }) => {
                 self.music.message = format!("dry-run: {command}");
@@ -213,6 +219,9 @@ impl App {
                 self.music.message = error.clone();
                 self.set_status(format!("music error: {error}"), StatusKind::Error);
             }
+        }
+        if let Some(request) = self.music.queued.take() {
+            self.request_music(request, true);
         }
     }
 

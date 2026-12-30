@@ -72,6 +72,11 @@ every character is typed into it and **Esc** leaves the field.
 | `q` | Close the popup or pane, else back to Overview, else ask to quit |
 | `Q`, `Ctrl+C` | Quit immediately |
 
+Tabs that talk to a backend send one request at a time. A command issued while
+a tab is waiting is queued and sent when the answer arrives; only the latest
+one is kept, and the tab says that a command is queued. Automatic polls are
+skipped while a tab is busy.
+
 # Issues
 
 Issues are disabled. If you find an issue, send patches.

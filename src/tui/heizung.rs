@@ -51,6 +51,8 @@ pub struct State {
     pub updated: Option<Instant>,
     pub attempted: bool,
     pub busy: bool,
+    /// The latest user command issued while busy.
+    pub queued: Option<Request>,
     pub error: bool,
     pub message: String,
 }
@@ -66,6 +68,7 @@ impl Default for State {
             updated: None,
             attempted: false,
             busy: false,
+            queued: None,
             error: false,
             message: "Press r to read the heating status.".into(),
         }
@@ -188,7 +191,11 @@ pub fn spawn_worker(
 
 impl App {
     pub(super) fn maybe_refresh_heizung(&mut self) {
-        if self.section == Section::Heizung && self.options.connect && !self.heizung.attempted {
+        if self.section == Section::Heizung
+            && self.options.connect
+            && !self.heizung.attempted
+            && !self.heizung.busy
+        {
             self.refresh_heizung();
         }
     }
@@ -226,7 +233,7 @@ impl App {
             KeyCode::Enter => match focus {
                 0..TARGET => self.heizung.selected[focus] ^= true,
                 TARGET | DURATION => self.edit_heizung(None),
-                APPLY if !self.heizung.busy => {
+                APPLY => {
                     match Request::set(
                         self.heizung.selected_rooms(),
                         self.heizung.temperature(),
@@ -268,6 +275,8 @@ impl App {
 
     pub(super) fn send_heizung(&mut self, request: Request) {
         if self.heizung.busy {
+            self.heizung.queued = Some(request);
+            self.announce_queued("Heizung");
             return;
         }
         self.heizung.attempted = true;
@@ -350,6 +359,9 @@ impl App {
             }
         };
         self.set_status(self.heizung.message.clone(), kind);
+        if let Some(request) = self.heizung.queued.take() {
+            self.send_heizung(request);
+        }
     }
 }
 

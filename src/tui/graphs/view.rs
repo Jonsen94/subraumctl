@@ -56,7 +56,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, domain: Domain) {
     let status = if let Some(error) = &state.error {
         format!("STALE / refresh failed: {error}")
     } else if state.busy {
-        "Reading history…".into()
+        crate::tui::views::busy_label("Reading history…", state.queued)
     } else if app.options.dry_run {
         "Dry-run: no HTTP requests".into()
     } else {

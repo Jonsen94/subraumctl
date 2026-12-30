@@ -596,6 +596,17 @@ impl App {
         app
     }
 
+    /// The busy policy shared by every worker-backed tab: a user command
+    /// issued while the worker is busy is remembered (the latest one wins) and
+    /// sent when the worker answers. Callers store the command and call this
+    /// for the visible hint. Background polls are skipped while busy instead.
+    pub(super) fn announce_queued(&mut self, tab: &str) {
+        self.set_status(
+            format!("{tab} is busy — queued, sent when it answers"),
+            StatusKind::Info,
+        );
+    }
+
     pub fn set_status(&mut self, text: impl Into<String>, kind: StatusKind) {
         self.status = Some(StatusMessage {
             text: text.into(),

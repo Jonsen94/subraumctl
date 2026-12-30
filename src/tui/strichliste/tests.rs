@@ -717,15 +717,21 @@ fn auto_refresh_runs_every_ten_seconds_only_when_the_tab_is_idle_and_visible() {
     assert!(matches!(rx.try_recv().unwrap(), Command::Poll(0)));
     app.on_tick();
     press(&mut app, KeyCode::Char('r'));
-    assert!(rx.try_recv().is_err()); // An in-flight read is never queued twice.
-    app.handle_strichliste_event(Event {
-        command: Command::Refresh,
-        result: Ok(Response::Account {
-            balance: Ok(1.0),
-            rank: Ok((1, 1.0)),
-            transactions: Ok(page(vec![])),
-        }),
-    });
+    // The poll may skip the rank, so the full refresh waits behind it; a
+    // second `r` does not queue another one.
+    press(&mut app, KeyCode::Char('r'));
+    assert!(rx.try_recv().is_err());
+    for (answered, follow_up) in [(Command::Poll(0), true), (Command::Refresh, false)] {
+        app.handle_strichliste_event(Event {
+            command: answered,
+            result: Ok(Response::Account {
+                balance: Ok(1.0),
+                rank: Ok((1, 1.0)),
+                transactions: Ok(page(vec![])),
+            }),
+        });
+        assert_eq!(matches!(rx.try_recv(), Ok(Command::Refresh)), follow_up);
+    }
     app.strichliste.last_refresh = Some(Instant::now() - Duration::from_secs(9));
     app.on_tick();
     assert!(rx.try_recv().is_err());

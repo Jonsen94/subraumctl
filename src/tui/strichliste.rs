@@ -119,6 +119,17 @@ impl Command {
         )
     }
 
+    /// Both are the same read, so the answer to `self` serves `other` too.
+    fn same_read(&self, other: &Self) -> bool {
+        match (self, other) {
+            // A poll may skip the rank, which a refresh the user asked for reads.
+            (Self::Poll(_), _) => false,
+            (Self::Transactions(a), Self::Transactions(b)) => a == b,
+            (Self::LoadRecipients, Self::LoadRecipients) => true,
+            _ => self.is_refresh() && other.is_refresh(),
+        }
+    }
+
     fn is_refresh(&self) -> bool {
         matches!(self, Self::Refresh | Self::RefreshAt(_) | Self::Poll(_))
     }
@@ -241,6 +252,16 @@ impl Form {
     }
 }
 
+impl State {
+    /// A booking is with the worker or waiting for it.
+    fn booking_pending(&self) -> bool {
+        [&self.in_flight, &self.queued]
+            .into_iter()
+            .flatten()
+            .any(Command::is_booking)
+    }
+}
+
 #[derive(Default)]
 pub struct State {
     pub tx: Option<UnboundedSender<Command>>,
@@ -258,6 +279,10 @@ pub struct State {
     pub transaction_next: Option<usize>,
     pub transaction_previous: Vec<usize>,
     pub busy: bool,
+    /// The latest user command issued while busy.
+    pub queued: Option<Command>,
+    /// What the worker is working on.
+    pub in_flight: Option<Command>,
     pub last_refresh: Option<Instant>,
     pub full_precision: bool,
     pub message: String,
@@ -510,7 +535,7 @@ impl App {
             KeyCode::Char('p') => {
                 self.strichliste.full_precision = !self.strichliste.full_precision
             }
-            KeyCode::Enter if !self.strichliste.busy => {
+            KeyCode::Enter => {
                 if self.strichliste.focus == 3 {
                     self.strichliste.show_transactions = true;
                     return;
@@ -608,6 +633,15 @@ impl App {
                     // cancelled confirmation or a server error loses nothing.
                     let command = form.command();
                     self.strichliste.form = Some(form);
+                    // Enter on a form whose booking is already on its way
+                    // must not book a second time.
+                    if self.strichliste.booking_pending() {
+                        self.set_status(
+                            "this booking is already being submitted",
+                            StatusKind::Info,
+                        );
+                        return;
+                    }
                     match command {
                         Some(command) if self.safe_mode => {
                             self.popup = Some(Popup::ConfirmCommand {
@@ -631,7 +665,37 @@ impl App {
 
     pub(super) fn send_strichliste(&mut self, command: Command) {
         if self.strichliste.busy {
-            self.set_status("Strichliste is busy", StatusKind::Info);
+            // The read in flight already answers the same read.
+            if self
+                .strichliste
+                .in_flight
+                .as_ref()
+                .is_some_and(|in_flight| in_flight.same_read(&command))
+            {
+                self.set_status("Strichliste is already reading that", StatusKind::Info);
+                return;
+            }
+            // The latest command wins, except that nothing displaces a
+            // booking the user already submitted.
+            if self
+                .strichliste
+                .queued
+                .as_ref()
+                .is_some_and(Command::is_booking)
+            {
+                if let Some(form) = &mut self.strichliste.form {
+                    if form.step == Step::Loading {
+                        form.step = Step::Search;
+                    }
+                }
+                self.set_status(
+                    "Strichliste is busy — the queued booking is sent first",
+                    StatusKind::Info,
+                );
+            } else {
+                self.strichliste.queued = Some(command);
+                self.announce_queued("Strichliste");
+            }
             return;
         }
         let command =
@@ -669,6 +733,7 @@ impl App {
             self.strichliste.transactions_stale = true;
         }
         self.strichliste.busy = true;
+        self.strichliste.in_flight = Some(command);
         self.strichliste.error = None;
         self.strichliste.message = message.clone();
         self.traffic.push(traffic(
@@ -683,6 +748,7 @@ impl App {
 
     pub(super) fn handle_strichliste_event(&mut self, event: Event) {
         self.strichliste.busy = false;
+        self.strichliste.in_flight = None;
         if event.command.is_refresh() {
             self.strichliste.last_refresh = Some(Instant::now());
         }
@@ -791,6 +857,13 @@ impl App {
             self.strichliste.transaction_offset = 0;
             self.strichliste.transaction_previous.clear();
             self.send_strichliste(Command::Refresh);
+        }
+        // After a booking the follow-up read goes first; the queued command
+        // is sent when that read returns.
+        if !self.strichliste.busy {
+            if let Some(command) = self.strichliste.queued.take() {
+                self.send_strichliste(command);
+            }
         }
     }
 

@@ -12,6 +12,8 @@ pub struct State {
     pub focus: usize,
     pub scroll: u16,
     pub busy: bool,
+    /// The latest user command issued while busy.
+    pub queued: Option<Request>,
     pub response: String,
 }
 
@@ -76,7 +78,7 @@ impl App {
                 )
             }
             KeyCode::Home => self.pizzamat.scroll = 0,
-            KeyCode::Enter if !self.pizzamat.busy => {
+            KeyCode::Enter => {
                 if self.pizzamat.focus == 0 {
                     self.text_input = Some(TextInputState {
                         mode: TextInputMode::Pizza {
@@ -135,7 +137,7 @@ impl App {
             request.operation,
             Operation::Reset | Operation::ServiceRemove
         );
-        if self.safe_mode && destructive && !self.pizzamat.busy {
+        if self.safe_mode && destructive {
             self.popup = Some(Popup::ConfirmCommand {
                 pending: PendingCommand::Pizzamat(request),
                 selected: ConfirmChoice::Cancel,
@@ -147,6 +149,8 @@ impl App {
 
     pub(super) fn send_pizzamat(&mut self, request: Request) {
         if self.pizzamat.busy {
+            self.pizzamat.queued = Some(request);
+            self.announce_queued("Pizzamat");
             return;
         }
         let entry = self.pizzamat_traffic(
@@ -185,6 +189,9 @@ impl App {
             },
             kind,
         );
+        if let Some(request) = self.pizzamat.queued.take() {
+            self.send_pizzamat(request);
+        }
     }
 
     fn pizzamat_traffic(

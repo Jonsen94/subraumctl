@@ -19,6 +19,8 @@ pub struct State {
     pub matches: Vec<String>,
     pub truncated: bool,
     pub busy: bool,
+    /// The latest user command issued while busy.
+    pub queued: Option<Request>,
     pub error: Option<String>,
     pub message: String,
 }
@@ -34,6 +36,7 @@ impl Default for State {
             matches: Vec::new(),
             truncated: false,
             busy: false,
+            queued: None,
             error: None,
             message: "Press / to type a query, then Enter to search".into(),
         }
@@ -97,10 +100,6 @@ impl App {
             KeyCode::End => self.soundboard.focus = count,
             KeyCode::Enter if self.soundboard.focus == 0 => self.soundboard.editing = true,
             KeyCode::Enter => {
-                if self.soundboard.busy {
-                    self.set_status("Soundboard is busy", StatusKind::Info);
-                    return;
-                }
                 let Some(sample) = self.soundboard.matches.get(self.soundboard.focus - 1) else {
                     return;
                 };
@@ -133,7 +132,10 @@ impl App {
 
     pub(super) fn send_soundboard(&mut self, request: Request) {
         if self.soundboard.busy {
-            self.set_status("Soundboard is busy", StatusKind::Info);
+            // A queued search has left the input like a sent one.
+            self.soundboard.editing &= !request.read_only();
+            self.soundboard.queued = Some(request);
+            self.announce_queued("Soundboard");
             return;
         }
         let entry = soundboard_traffic(
@@ -221,6 +223,9 @@ impl App {
                 StatusKind::Info
             },
         );
+        if let Some(request) = self.soundboard.queued.take() {
+            self.send_soundboard(request);
+        }
     }
 
     #[cfg(feature = "tui-mouse")]
@@ -372,7 +377,10 @@ mod tests {
         press(&mut app, KeyCode::Enter);
         press(&mut app, KeyCode::Char('y'));
         assert_eq!(rx.try_recv().unwrap(), Request::play(" sample 0 ").unwrap());
+        // While busy a sample is still confirmed first; cancelled here.
         press(&mut app, KeyCode::Enter);
+        assert!(app.popup.is_some());
+        press(&mut app, KeyCode::Esc);
         assert!(rx.try_recv().is_err());
         app.handle_soundboard_event(Event {
             request: Request::play(" sample 0 ").unwrap(),

@@ -85,6 +85,16 @@ pub(crate) fn status_style(theme: &Theme, state: Option<bool>) -> Style {
     }
 }
 
+/// What a tab shows while its worker is busy; says so when a user command is
+/// waiting for the worker.
+pub(crate) fn busy_label(text: &str, queued: bool) -> String {
+    if queued {
+        format!("{text} (next command queued)")
+    } else {
+        text.to_string()
+    }
+}
+
 pub(crate) fn truncate(text: &str, max: usize) -> String {
     let sanitized = text.replace('\n', "⏎");
     if max == 0 {

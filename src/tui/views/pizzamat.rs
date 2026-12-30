@@ -42,9 +42,9 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
         &app.pizzamat.response
     };
     let title = if app.pizzamat.busy {
-        "Waiting for Pizzamat…"
+        super::busy_label("Waiting for Pizzamat…", app.pizzamat.queued.is_some())
     } else {
-        "Pizzamat response"
+        "Pizzamat response".into()
     };
     let paragraph = Paragraph::new(text).wrap(Wrap { trim: false });
     let max_scroll = paragraph

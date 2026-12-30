@@ -6,7 +6,7 @@ use ratatui::{
     widgets::{List, ListItem, Paragraph, Wrap},
 };
 
-use super::{focused_border, list_state, panel, selection_style, truncate};
+use super::{busy_label, focused_border, list_state, panel, selection_style, truncate};
 use crate::music::STATIONS;
 use crate::tui::app::{App, FocusZone};
 use crate::tui::music::{PAUSE, PLAY};
@@ -49,7 +49,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
         ))
     } else if state.busy {
         Line::from(Span::styled(
-            "Talking to MPD…",
+            busy_label("Talking to MPD…", state.queued.is_some()),
             Style::default().fg(app.theme.muted),
         ))
     } else {

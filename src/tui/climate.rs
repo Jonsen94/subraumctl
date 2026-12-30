@@ -21,6 +21,10 @@ pub struct State {
     pub updated: Option<Instant>,
     pub attempted: Option<Instant>,
     pub busy: bool,
+    /// The mode of the read in flight.
+    pub reading: Mode,
+    /// The mode was changed during a read; the new mode is read next.
+    pub queued: bool,
     pub error: Option<String>,
     pub selected: usize,
 }
@@ -74,11 +78,27 @@ impl App {
                 .attempted
                 .is_none_or(|at| at.elapsed() >= Duration::from_secs(30))
         {
-            self.refresh_climate();
+            self.read_climate();
         }
     }
 
+    /// A read the user asked for. During a read of another mode it is queued;
+    /// a read of the same mode already answers it.
     fn refresh_climate(&mut self) {
+        if self.climate.busy {
+            if self.climate.reading == self.climate.mode {
+                self.climate.queued = false;
+                self.set_status("Climate is already reading", StatusKind::Info);
+            } else {
+                self.climate.queued = true;
+                self.announce_queued("Climate");
+            }
+            return;
+        }
+        self.read_climate();
+    }
+
+    fn read_climate(&mut self) {
         if self.climate.busy {
             return;
         }
@@ -89,6 +109,7 @@ impl App {
             return;
         }
         self.climate.busy = true;
+        self.climate.reading = self.climate.mode;
         self.traffic.push(traffic(
             if self.options.dry_run {
                 TrafficDirection::Dry
@@ -130,8 +151,9 @@ impl App {
     pub(super) fn handle_climate_event(&mut self, event: Event) {
         self.climate.busy = false;
         // Switching modes during a read schedules the new mode once it finishes.
+        self.climate.queued = false;
         if event.mode != self.climate.mode {
-            self.refresh_climate();
+            self.read_climate();
             return;
         }
         self.climate.attempted = Some(Instant::now());

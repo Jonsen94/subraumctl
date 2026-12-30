@@ -39,7 +39,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     let status = if let Some(error) = &state.error {
         format!("STALE / refresh failed: {error}")
     } else if state.busy {
-        "Reading…".into()
+        super::busy_label("Reading…", state.queued)
     } else if app.options.dry_run {
         "Dry-run: no HTTP requests".into()
     } else {
