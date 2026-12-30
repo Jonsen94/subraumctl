@@ -790,6 +790,9 @@ async fn smoothie_status(global: &GlobalArgs, watch: bool) -> Result<()> {
         for (topic, payload) in &messages {
             status.apply(topic, payload, Instant::now());
         }
+        // The rate is the change between spaced samples. A one-shot read sees
+        // one retained counter value, which says nothing about the rate.
+        status.flow_rate = None;
         print_smoothie_summary(&status, json, quiet)?;
     }
     Ok(())
@@ -810,7 +813,11 @@ fn print_smoothie_message(
             Some(relay) => relay.label(),
             None => name,
         };
-        let state = relay.and_then(|relay| status.relay(relay));
+        // A relay this build does not know still has a readable payload.
+        let state = match relay {
+            Some(relay) => status.relay(relay),
+            None => Some(parse_bool(payload)),
+        };
         return output::print_decoded(
             topic,
             &format!("smoothie relay {label} = {}", bool_text(state)),
