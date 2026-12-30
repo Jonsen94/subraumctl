@@ -27,7 +27,8 @@ readings are `? W`, not zero.
 
 `--no-connect` disables automatic reads; explicit refreshes and mode changes
 still work. `--dry-run` prevents HTTP requests. The MQTT connection is
-controlled from the **C** menu, as on every tab. Reads and decoded responses appear in the traffic pane.
+controlled from the **C** menu, as on every tab. Reads you start and failed
+reads appear in the traffic pane; successful automatic polls are silent.
 
 ### History graphs (TUI only)
 

@@ -37,6 +37,8 @@ pub struct State {
     pub busy: bool,
     /// The window of the read in flight.
     reading_minutes: u64,
+    /// The read in flight was asked for by the user, not by the poll.
+    announced: bool,
     /// The window was changed during a read; the new window is read next.
     pub queued: bool,
     pub error: Option<String>,
@@ -54,6 +56,7 @@ impl State {
             updated: None,
             busy: false,
             reading_minutes: minutes,
+            announced: false,
             queued: false,
             error: None,
         }
@@ -151,7 +154,9 @@ impl App {
             // next; one for the same window is answered by the read in flight.
             if force {
                 let queued = state.reading_minutes != state.minutes;
-                self.graphs.state_mut(domain).queued = queued;
+                let state = self.graphs.state_mut(domain);
+                state.queued = queued;
+                state.announced = true;
                 if queued {
                     self.announce_queued(domain.section().title());
                 } else {
@@ -186,12 +191,14 @@ impl App {
         state.attempted = Some(Instant::now());
         state.busy = sent;
         state.reading_minutes = request.minutes;
+        state.announced = force;
         state.error = if sent {
             None
         } else {
             Some("Graph worker stopped".into())
         };
-        if sent {
+        // Polls stay out of the traffic pane unless they fail.
+        if sent && force {
             self.traffic.push(traffic(
                 domain,
                 if self.options.dry_run {
@@ -273,6 +280,7 @@ impl App {
             return;
         }
         state.attempted = Some(Instant::now());
+        let announced = state.announced;
         let (direction, message) = match event.result {
             Ok(history) => {
                 state.error = None;
@@ -295,7 +303,9 @@ impl App {
                 (TrafficDirection::Error, error)
             }
         };
-        self.traffic.push(traffic(domain, direction, message));
+        if announced || direction == TrafficDirection::Error {
+            self.traffic.push(traffic(domain, direction, message));
+        }
     }
 }
 

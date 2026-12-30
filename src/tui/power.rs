@@ -23,6 +23,8 @@ pub struct State {
     pub busy: bool,
     /// The mode of the read in flight.
     pub reading: Mode,
+    /// The read in flight was asked for by the user, not by the poll.
+    pub announced: bool,
     /// The mode was changed during a read; the new mode is read next.
     pub queued: bool,
     pub error: Option<String>,
@@ -77,7 +79,7 @@ impl App {
                 .attempted
                 .is_none_or(|at| at.elapsed() >= Duration::from_secs(30))
         {
-            self.read_power();
+            self.read_power(false);
         }
     }
 
@@ -87,6 +89,7 @@ impl App {
         if self.power.busy {
             if self.power.reading == self.power.mode {
                 self.power.queued = false;
+                self.power.announced = true;
                 self.set_status("Power is already reading", StatusKind::Info);
             } else {
                 self.power.queued = true;
@@ -94,10 +97,12 @@ impl App {
             }
             return;
         }
-        self.read_power();
+        self.read_power(true);
     }
 
-    fn read_power(&mut self) {
+    /// Polls (`announced == false`) stay out of the traffic pane and the
+    /// status bar unless they fail.
+    fn read_power(&mut self, announced: bool) {
         if self.power.busy {
             return;
         }
@@ -109,14 +114,17 @@ impl App {
         }
         self.power.busy = true;
         self.power.reading = self.power.mode;
-        self.traffic.push(traffic(
-            if self.options.dry_run {
-                TrafficDirection::Dry
-            } else {
-                TrafficDirection::Tx
-            },
-            format!("power {}", self.power.mode.name()),
-        ));
+        self.power.announced = announced;
+        if announced {
+            self.traffic.push(traffic(
+                if self.options.dry_run {
+                    TrafficDirection::Dry
+                } else {
+                    TrafficDirection::Tx
+                },
+                format!("power {}", self.power.mode.name()),
+            ));
+        }
     }
 
     /// `r`: re-read the table or the graphs, whichever is shown.
@@ -146,21 +154,26 @@ impl App {
         self.power.busy = false;
         self.power.queued = false;
         if event.mode != self.power.mode {
-            self.read_power();
+            self.read_power(true);
             return;
         }
+        let announced = self.power.announced;
         self.power.attempted = Some(Instant::now());
         match event.result {
             Ok(snapshot) => {
                 self.power.error = None;
                 if let Some(snapshot) = snapshot {
-                    self.traffic
-                        .push(traffic(TrafficDirection::Rx, snapshot.json().to_string()));
+                    if announced {
+                        self.traffic
+                            .push(traffic(TrafficDirection::Rx, snapshot.json().to_string()));
+                    }
                     self.power.snapshot = Some(snapshot);
                     self.power.updated = Some(Instant::now());
-                    self.set_status("Power refreshed", StatusKind::Success);
-                } else {
-                    self.set_status("dry-run: power read", StatusKind::Info);
+                    if announced {
+                        self.set_status("Power refreshed", StatusKind::Success);
+                    }
+                } else if announced {
+                    self.set_status("Dry-run: power read", StatusKind::Info);
                 }
             }
             Err(error) => {

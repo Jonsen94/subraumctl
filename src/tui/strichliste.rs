@@ -283,6 +283,8 @@ pub struct State {
     pub queued: Option<Command>,
     /// What the worker is working on.
     pub in_flight: Option<Command>,
+    /// The request in flight was issued by the user, not by the poll.
+    pub announced: bool,
     pub last_refresh: Option<Instant>,
     pub full_precision: bool,
     pub message: String,
@@ -444,7 +446,7 @@ impl App {
                 .last_refresh
                 .is_none_or(|at| at.elapsed() >= REFRESH_INTERVAL)
         {
-            self.send_strichliste(Command::Poll(self.strichliste.transaction_offset));
+            self.dispatch_strichliste(Command::Poll(self.strichliste.transaction_offset), false);
         }
     }
 
@@ -637,7 +639,7 @@ impl App {
                     // must not book a second time.
                     if self.strichliste.booking_pending() {
                         self.set_status(
-                            "this booking is already being submitted",
+                            "This booking is already being submitted",
                             StatusKind::Info,
                         );
                         return;
@@ -664,6 +666,15 @@ impl App {
     }
 
     pub(super) fn send_strichliste(&mut self, command: Command) {
+        self.dispatch_strichliste(command, true);
+    }
+
+    /// Polls (`announced == false`) stay out of the traffic pane and the
+    /// status bar unless they fail, and are skipped while busy.
+    fn dispatch_strichliste(&mut self, command: Command, announced: bool) {
+        if self.strichliste.busy && !announced {
+            return;
+        }
         if self.strichliste.busy {
             // The read in flight already answers the same read.
             if self
@@ -672,6 +683,7 @@ impl App {
                 .as_ref()
                 .is_some_and(|in_flight| in_flight.same_read(&command))
             {
+                self.strichliste.announced = true;
                 self.set_status("Strichliste is already reading that", StatusKind::Info);
                 return;
             }
@@ -734,16 +746,19 @@ impl App {
         }
         self.strichliste.busy = true;
         self.strichliste.in_flight = Some(command);
+        self.strichliste.announced = announced;
         self.strichliste.error = None;
         self.strichliste.message = message.clone();
-        self.traffic.push(traffic(
-            if self.options.dry_run {
-                TrafficDirection::Dry
-            } else {
-                TrafficDirection::Tx
-            },
-            message,
-        ));
+        if announced {
+            self.traffic.push(traffic(
+                if self.options.dry_run {
+                    TrafficDirection::Dry
+                } else {
+                    TrafficDirection::Tx
+                },
+                message,
+            ));
+        }
     }
 
     pub(super) fn handle_strichliste_event(&mut self, event: Event) {
@@ -837,22 +852,25 @@ impl App {
             }
         };
         self.strichliste.message = message.clone();
-        self.traffic.push(traffic(
-            if self.strichliste.error.is_some() {
-                TrafficDirection::Error
-            } else {
-                TrafficDirection::Rx
-            },
-            message.clone(),
-        ));
-        self.set_status(
-            message,
-            if self.strichliste.error.is_some() {
-                StatusKind::Error
-            } else {
-                StatusKind::Info
-            },
-        );
+        let failed = self.strichliste.error.is_some();
+        if self.strichliste.announced || failed {
+            self.traffic.push(traffic(
+                if failed {
+                    TrafficDirection::Error
+                } else {
+                    TrafficDirection::Rx
+                },
+                message.clone(),
+            ));
+            self.set_status(
+                message,
+                if failed {
+                    StatusKind::Error
+                } else {
+                    StatusKind::Info
+                },
+            );
+        }
         if refresh {
             self.strichliste.transaction_offset = 0;
             self.strichliste.transaction_previous.clear();

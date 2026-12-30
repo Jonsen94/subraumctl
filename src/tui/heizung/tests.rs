@@ -93,7 +93,7 @@ fn selection_validation_limits_and_cancelled_editing_never_send() {
     app.heizung.focus = APPLY;
     press(&mut app, KeyCode::Enter);
     assert!(app.popup.is_none());
-    assert!(app.status.as_ref().unwrap().text.contains("select one"));
+    assert!(app.status.as_ref().unwrap().text.contains("Select one"));
     app.heizung.focus = TARGET;
     for value in ["NaN", "26", "21.55", "-1"] {
         app.text_input = Some(TextInputState {

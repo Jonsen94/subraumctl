@@ -23,6 +23,8 @@ pub struct State {
     pub busy: bool,
     /// The mode of the read in flight.
     pub reading: Mode,
+    /// The read in flight was asked for by the user, not by the poll.
+    pub announced: bool,
     /// The mode was changed during a read; the new mode is read next.
     pub queued: bool,
     pub error: Option<String>,
@@ -78,7 +80,7 @@ impl App {
                 .attempted
                 .is_none_or(|at| at.elapsed() >= Duration::from_secs(30))
         {
-            self.read_climate();
+            self.read_climate(false);
         }
     }
 
@@ -88,6 +90,7 @@ impl App {
         if self.climate.busy {
             if self.climate.reading == self.climate.mode {
                 self.climate.queued = false;
+                self.climate.announced = true;
                 self.set_status("Climate is already reading", StatusKind::Info);
             } else {
                 self.climate.queued = true;
@@ -95,10 +98,12 @@ impl App {
             }
             return;
         }
-        self.read_climate();
+        self.read_climate(true);
     }
 
-    fn read_climate(&mut self) {
+    /// Polls (`announced == false`) stay out of the traffic pane and the
+    /// status bar unless they fail.
+    fn read_climate(&mut self, announced: bool) {
         if self.climate.busy {
             return;
         }
@@ -110,14 +115,17 @@ impl App {
         }
         self.climate.busy = true;
         self.climate.reading = self.climate.mode;
-        self.traffic.push(traffic(
-            if self.options.dry_run {
-                TrafficDirection::Dry
-            } else {
-                TrafficDirection::Tx
-            },
-            format!("climate {}", self.climate.mode.name()),
-        ));
+        self.climate.announced = announced;
+        if announced {
+            self.traffic.push(traffic(
+                if self.options.dry_run {
+                    TrafficDirection::Dry
+                } else {
+                    TrafficDirection::Tx
+                },
+                format!("climate {}", self.climate.mode.name()),
+            ));
+        }
     }
 
     /// `r`: re-read the table or the graphs, whichever is shown.
@@ -153,25 +161,30 @@ impl App {
         // Switching modes during a read schedules the new mode once it finishes.
         self.climate.queued = false;
         if event.mode != self.climate.mode {
-            self.read_climate();
+            self.read_climate(true);
             return;
         }
+        let announced = self.climate.announced;
         self.climate.attempted = Some(Instant::now());
         match event.result {
             Ok(snapshot) => {
                 self.climate.error = None;
                 if let Some(snapshot) = snapshot {
-                    self.traffic
-                        .push(traffic(TrafficDirection::Rx, snapshot.json().to_string()));
+                    if announced {
+                        self.traffic
+                            .push(traffic(TrafficDirection::Rx, snapshot.json().to_string()));
+                    }
                     self.climate.selected = self
                         .climate
                         .selected
                         .min(snapshot.rooms.len().saturating_sub(1));
                     self.climate.snapshot = Some(snapshot);
                     self.climate.updated = Some(Instant::now());
-                    self.set_status("Climate refreshed", StatusKind::Success);
-                } else {
-                    self.set_status("dry-run: climate read", StatusKind::Info);
+                    if announced {
+                        self.set_status("Climate refreshed", StatusKind::Success);
+                    }
+                } else if announced {
+                    self.set_status("Dry-run: climate read", StatusKind::Info);
                 }
             }
             Err(error) => {
@@ -267,6 +280,9 @@ mod tests {
             mode: Mode::Average,
             result: Ok(Some(snapshot(Mode::Average))),
         });
+        // A successful poll is silent: no traffic, no status message.
+        assert_eq!(app.traffic.len(), 0);
+        assert!(!app.status.as_ref().unwrap().text.contains("refreshed"));
         app.climate.attempted = Some(Instant::now() - Duration::from_secs(31));
         app.section = Section::Overview;
         app.on_tick();
@@ -285,6 +301,9 @@ mod tests {
             Some(21.25)
         );
         assert_eq!(app.climate.error.as_deref(), Some("offline"));
+        // A failed poll is reported in both places.
+        assert_eq!(app.traffic.len(), 1);
+        assert_eq!(app.status.as_ref().unwrap().text, "Offline");
         app.on_tick();
         assert!(rx.try_recv().is_err());
         for (width, height) in [(120, 30), (60, 16), (30, 8)] {

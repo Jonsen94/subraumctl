@@ -20,7 +20,8 @@ discarded before requesting the new mode.
 
 `--no-connect` disables automatic reads; explicit refresh and mode changes still
 work. `--dry-run` prevents HTTP requests. The MQTT connection is controlled
-from the **C** menu, as on every tab. Requests and decoded replies appear in the traffic pane.
+from the **C** menu, as on every tab. Reads you start and failed reads appear
+in the traffic pane; successful automatic polls are silent.
 
 Failed refreshes keep the last successful snapshot with a **STALE** error label.
 The table always labels the mode of the displayed snapshot, even while a mode

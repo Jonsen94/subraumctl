@@ -573,7 +573,7 @@ mod tests {
 
         testing::press(&mut app, KeyCode::Char('s'));
         let status = app.status.as_ref().unwrap().text.clone();
-        assert_eq!(status, format!("theme saved to {}", path.display()));
+        assert_eq!(status, format!("Theme saved to {}", path.display()));
         let stored = crate::theme_file::load(&path).unwrap().unwrap();
         assert_eq!(stored.theme(), app.theme);
 
@@ -585,7 +585,7 @@ mod tests {
                 .as_ref()
                 .unwrap()
                 .text
-                .starts_with("theme not saved")
+                .starts_with("Theme not saved")
         );
         let _ = std::fs::remove_dir_all(&directory);
     }

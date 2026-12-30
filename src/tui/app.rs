@@ -174,6 +174,31 @@ pub enum StatusKind {
     Error,
 }
 
+impl StatusKind {
+    /// How long the status bar shows a message of this kind. Errors stay
+    /// longer; they remain readable in the application log afterwards.
+    pub fn timeout(self) -> Duration {
+        match self {
+            Self::Info | Self::Success => Duration::from_secs(12),
+            Self::Error => Duration::from_secs(30),
+        }
+    }
+}
+
+/// Sentence case without a trailing period, whatever a backend sent.
+fn sentence(text: String) -> String {
+    let text = text.trim_end();
+    let text = match text.strip_suffix('.') {
+        Some(stripped) if !stripped.ends_with('.') => stripped,
+        _ => text,
+    };
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) if first.is_lowercase() => first.to_uppercase().chain(chars).collect(),
+        _ => text.to_string(),
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct StatusMessage {
     pub text: String,
@@ -520,7 +545,7 @@ impl App {
             traffic: TrafficLog::default(),
             traffic_selected: None,
             status: Some(StatusMessage {
-                text: "starting…".to_string(),
+                text: "Starting…".to_string(),
                 kind: StatusKind::Info,
                 at: Instant::now(),
             }),
@@ -575,18 +600,17 @@ impl App {
                 app.set_status("MQTT supervisor is not running", StatusKind::Error);
             } else {
                 app.connection = ConnectionState::Connecting { attempt: 0 };
-                app.set_status("connecting…", StatusKind::Info);
+                app.set_status("Connecting…", StatusKind::Info);
             }
         } else {
             app.set_status(
-                "disconnected — press C for the connection menu, ? for help",
+                "Disconnected — press C for the connection menu, ? for help",
                 StatusKind::Info,
             );
         }
 
         // After the connection status, so it is what the status bar shows.
         if let Some(notice) = app.options.theme_notice.take() {
-            tracing::warn!("{notice}");
             app.set_status(notice, StatusKind::Error);
         }
 
@@ -607,9 +631,16 @@ impl App {
         );
     }
 
+    /// Show a message in the status bar. Every message is a sentence without
+    /// a trailing period and expires (see [`StatusKind::timeout`]); errors also
+    /// go to the application log, where they stay.
     pub fn set_status(&mut self, text: impl Into<String>, kind: StatusKind) {
+        let text = sentence(text.into());
+        if kind == StatusKind::Error {
+            tracing::warn!("{text}");
+        }
         self.status = Some(StatusMessage {
-            text: text.into(),
+            text,
             kind,
             at: Instant::now(),
         });
@@ -712,30 +743,30 @@ impl App {
                 if choice.is_confirm() {
                     self.should_quit = true;
                 } else {
-                    self.set_status("quit cancelled", StatusKind::Info);
+                    self.set_status("Quit cancelled", StatusKind::Info);
                 }
             }
             Popup::SafeModeOff { .. } => {
                 if choice.is_confirm() {
                     self.safe_mode = false;
-                    self.set_status("safe mode disabled", StatusKind::Error);
+                    self.set_status("Safe mode disabled", StatusKind::Error);
                 } else {
-                    self.set_status("safe mode remains enabled", StatusKind::Info);
+                    self.set_status("Safe mode remains enabled", StatusKind::Info);
                 }
             }
             Popup::ConfirmCommand { pending, .. } => {
                 if choice.is_confirm() {
                     self.confirm_pending(pending);
                 } else {
-                    self.set_status("command cancelled", StatusKind::Info);
+                    self.set_status("Command cancelled", StatusKind::Info);
                 }
             }
             Popup::ThemeReset { .. } => {
                 if choice.is_confirm() {
                     self.theme = Theme::preset(self.theme_preset);
-                    self.set_status("theme reset", StatusKind::Success);
+                    self.set_status("Theme reset", StatusKind::Success);
                 } else {
-                    self.set_status("theme reset cancelled", StatusKind::Info);
+                    self.set_status("Theme reset cancelled", StatusKind::Info);
                 }
             }
             other => self.popup = Some(other),
@@ -1132,7 +1163,7 @@ impl App {
             if let Popup::ColorPicker { picker } = &popup {
                 self.restore_picker_color(picker);
             }
-            self.set_status("cancelled", StatusKind::Info);
+            self.set_status("Cancelled", StatusKind::Info);
             return;
         }
 
@@ -1149,7 +1180,7 @@ impl App {
                 } else if matches!(key.code, KeyCode::Char('n') | KeyCode::Esc)
                     || (matches!(key.code, KeyCode::Enter) && !selected.is_confirm())
                 {
-                    self.set_status("quit cancelled", StatusKind::Info);
+                    self.set_status("Quit cancelled", StatusKind::Info);
                 } else {
                     next = Some(Popup::Quit { selected });
                 }
@@ -1162,11 +1193,11 @@ impl App {
                     || (matches!(key.code, KeyCode::Enter) && selected.is_confirm())
                 {
                     self.safe_mode = false;
-                    self.set_status("safe mode disabled", StatusKind::Error);
+                    self.set_status("Safe mode disabled", StatusKind::Error);
                 } else if matches!(key.code, KeyCode::Char('n') | KeyCode::Esc)
                     || (matches!(key.code, KeyCode::Enter) && !selected.is_confirm())
                 {
-                    self.set_status("safe mode remains enabled", StatusKind::Info);
+                    self.set_status("Safe mode remains enabled", StatusKind::Info);
                 } else {
                     next = Some(Popup::SafeModeOff { selected });
                 }
@@ -1185,7 +1216,7 @@ impl App {
                 } else if matches!(key.code, KeyCode::Char('n') | KeyCode::Esc)
                     || (matches!(key.code, KeyCode::Enter) && !selected.is_confirm())
                 {
-                    self.set_status("command cancelled", StatusKind::Info);
+                    self.set_status("Command cancelled", StatusKind::Info);
                 } else {
                     next = Some(Popup::ConfirmCommand { pending, selected });
                 }
@@ -1248,20 +1279,20 @@ impl App {
                 PickerOutcome::Reset => {
                     self.theme.set(picker.role, picker.default_color);
                     self.set_status(
-                        format!("theme {} reset", picker.role.title()),
+                        format!("Theme {} reset", picker.role.title()),
                         StatusKind::Info,
                     );
                 }
                 PickerOutcome::Apply => {
                     self.theme.set(picker.role, picker.current_color());
                     self.set_status(
-                        format!("theme {} updated", picker.role.title()),
+                        format!("Theme {} updated", picker.role.title()),
                         StatusKind::Success,
                     );
                 }
                 PickerOutcome::Cancel => {
                     self.restore_picker_color(&picker);
-                    self.set_status("color change cancelled", StatusKind::Info);
+                    self.set_status("Color change cancelled", StatusKind::Info);
                 }
                 PickerOutcome::None => {
                     next = Some(Popup::ColorPicker { picker });
@@ -1297,11 +1328,11 @@ impl App {
                     || (matches!(key.code, KeyCode::Enter) && selected.is_confirm())
                 {
                     self.theme = Theme::preset(self.theme_preset);
-                    self.set_status("theme reset", StatusKind::Success);
+                    self.set_status("Theme reset", StatusKind::Success);
                 } else if matches!(key.code, KeyCode::Char('n') | KeyCode::Esc)
                     || (matches!(key.code, KeyCode::Enter) && !selected.is_confirm())
                 {
-                    self.set_status("theme reset cancelled", StatusKind::Info);
+                    self.set_status("Theme reset cancelled", StatusKind::Info);
                 } else {
                     next = Some(Popup::ThemeReset { selected });
                 }
@@ -1448,7 +1479,7 @@ impl App {
                         let room = AudioRoom::ALL[room_index];
                         if !self.audio.raise_maximum_volume && value > 100 {
                             self.set_status(
-                                "enable 'raise maximum volume' to enter values above 100%",
+                                "Enable 'raise maximum volume' to enter values above 100%",
                                 StatusKind::Error,
                             );
                             self.text_input = Some(state);
@@ -1461,7 +1492,7 @@ impl App {
                             percent: value,
                         });
                     }
-                    _ => self.set_status("volume must be between 0 and 200", StatusKind::Error),
+                    _ => self.set_status("Volume must be between 0 and 200", StatusKind::Error),
                 },
                 _ => {
                     input.handle_event(&Event::Key(key));
@@ -1479,7 +1510,7 @@ impl App {
             }
             KeyCode::Char('t') => {
                 tracing::warn!("test log line");
-                self.set_status("test log line emitted", StatusKind::Info);
+                self.set_status("Test log line emitted", StatusKind::Info);
             }
             _ => {}
         }
@@ -1625,7 +1656,7 @@ impl App {
             }
             KeyCode::Enter => {
                 if visible.is_empty() {
-                    self.set_status("no matching groups", StatusKind::Info);
+                    self.set_status("No matching groups", StatusKind::Info);
                 } else {
                     self.send_dmx();
                 }
@@ -1763,7 +1794,7 @@ impl App {
             .map(|(_, cell)| cell.id.to_string())
             .collect();
         if cells.is_empty() {
-            self.set_status("no white-light cells selected", StatusKind::Error);
+            self.set_status("No white-light cells selected", StatusKind::Error);
             return;
         }
         self.request_command(ControlCommand::WhiteLight {
@@ -1935,7 +1966,7 @@ impl App {
         } else if !self.connection.is_connected() {
             self.lower_audio_maximum(Vec::new());
             self.set_status(
-                "Not connected — rooms above 100% were not lowered.",
+                "Not connected — rooms above 100% were not lowered",
                 StatusKind::Error,
             );
         } else if let Some(actions) = self.expand_commands(&commands) {
@@ -2020,7 +2051,7 @@ impl App {
             }
             (KeyCode::Char('a' | 'd'), None, _) => {
                 self.set_status(
-                    "select a room first (A/D attach/detach all rooms)",
+                    "Select a room first (A/D attach/detach all rooms)",
                     StatusKind::Info,
                 );
             }
@@ -2045,7 +2076,7 @@ impl App {
                             self.request_command(ControlCommand::AudioVolume { room, percent });
                         }
                         None => self
-                            .set_status("choose a volume first (← → or digits)", StatusKind::Info),
+                            .set_status("Choose a volume first (← → or digits)", StatusKind::Info),
                     },
                     1 => {
                         // An unknown state is treated as unmuted, so the first
@@ -2105,18 +2136,18 @@ impl App {
     fn save_theme(&mut self) {
         let Some(path) = self.options.theme_file.clone() else {
             self.set_status(
-                "theme not saved: neither XDG_CONFIG_HOME nor HOME is set",
+                "Theme not saved: neither XDG_CONFIG_HOME nor HOME is set",
                 StatusKind::Error,
             );
             return;
         };
         match crate::theme_file::save(&path, self.theme_preset, &self.theme) {
             Ok(()) => self.set_status(
-                format!("theme saved to {}", path.display()),
+                format!("Theme saved to {}", path.display()),
                 StatusKind::Success,
             ),
             Err(error) => self.set_status(
-                format!("theme not saved to {}: {error}", path.display()),
+                format!("Theme not saved to {}: {error}", path.display()),
                 StatusKind::Error,
             ),
         }
@@ -2313,7 +2344,7 @@ impl App {
             });
         } else {
             self.safe_mode = true;
-            self.set_status("safe mode enabled", StatusKind::Info);
+            self.set_status("Safe mode enabled", StatusKind::Info);
         }
     }
 
@@ -2340,10 +2371,10 @@ impl App {
         match self.section {
             Section::WhiteLight => {
                 if self.options.dry_run {
-                    self.set_status("dry-run: white-light state not requested", StatusKind::Info);
+                    self.set_status("Dry-run: white-light state not requested", StatusKind::Info);
                 } else if self.connection.is_connected() {
                     self.request_white_light_state();
-                    self.set_status("white-light state requested", StatusKind::Info);
+                    self.set_status("White-light state requested", StatusKind::Info);
                 } else {
                     self.set_status("Not connected — nothing refreshed", StatusKind::Error);
                 }
@@ -2364,7 +2395,7 @@ impl App {
             | Section::Smoothie
             | Section::Audio
             | Section::Theme => self.set_status(
-                format!("nothing to refresh in {}", self.section.title()),
+                format!("Nothing to refresh in {}", self.section.title()),
                 StatusKind::Info,
             ),
         }
@@ -2376,7 +2407,7 @@ impl App {
             return;
         }
         self.connection = ConnectionState::Connecting { attempt: 0 };
-        self.set_status("connecting…", StatusKind::Info);
+        self.set_status("Connecting…", StatusKind::Info);
     }
 
     fn request_disconnect(&mut self) {
@@ -2385,7 +2416,7 @@ impl App {
             return;
         }
         self.connection = ConnectionState::Disconnected;
-        self.set_status("disconnected", StatusKind::Info);
+        self.set_status("Disconnected", StatusKind::Info);
     }
 
     fn request_reconnect(&mut self) {
@@ -2394,7 +2425,7 @@ impl App {
             return;
         }
         self.connection = ConnectionState::Connecting { attempt: 0 };
-        self.set_status("reconnecting…", StatusKind::Info);
+        self.set_status("Reconnecting…", StatusKind::Info);
     }
 
     fn request_command(&mut self, command: ControlCommand) {
@@ -2408,7 +2439,7 @@ impl App {
             match command.expand(&self.options.smoothie_url) {
                 Ok(expanded) => actions.extend(expanded),
                 Err(err) => {
-                    self.set_status(format!("error: {err}"), StatusKind::Error);
+                    self.set_status(format!("Error: {err}"), StatusKind::Error);
                     return None;
                 }
             }
@@ -2427,7 +2458,7 @@ impl App {
             .iter()
             .any(|action| action.transport() == Transport::Mqtt);
         if has_mqtt && !self.connection.is_connected() {
-            self.set_status("Not connected — command not sent.", StatusKind::Error);
+            self.set_status("Not connected — command not sent", StatusKind::Error);
             for action in actions
                 .iter()
                 .filter(|action| action.transport() == Transport::Mqtt)
@@ -2527,7 +2558,7 @@ impl App {
                     None,
                 ));
             }
-            self.set_status(format!("dry-run: {count} action(s)"), StatusKind::Info);
+            self.set_status(format!("Dry-run: {count} action(s)"), StatusKind::Info);
             return;
         }
 
@@ -2566,39 +2597,38 @@ impl App {
                 }
             }
         }
-        self.set_status(format!("sent {count} command(s)"), StatusKind::Info);
+        self.set_status(format!("Sent {count} command(s)"), StatusKind::Info);
     }
 
     pub fn handle_mqtt_event(&mut self, event: MqttEvent) {
         match event {
             MqttEvent::Connecting { attempt } => {
                 self.connection = ConnectionState::Connecting { attempt };
-                self.set_status(format!("connecting (attempt {attempt})"), StatusKind::Info);
+                self.set_status(format!("Connecting (attempt {attempt})"), StatusKind::Info);
             }
             MqttEvent::Connected { generation } => {
                 self.mqtt_generation = generation;
                 self.connection = ConnectionState::Connected {
                     since: Instant::now(),
                 };
-                self.set_status("connected", StatusKind::Success);
+                self.set_status("Connected", StatusKind::Success);
                 tracing::info!("mqtt connected (generation {generation})");
                 self.request_white_light_state();
             }
             MqttEvent::ConnectionLost { generation, reason } => {
                 if generation == self.mqtt_generation {
                     self.connection = ConnectionState::Disconnected;
-                    self.set_status(format!("connection lost: {reason}"), StatusKind::Error);
-                    tracing::warn!("mqtt connection lost: {reason}");
+                    self.set_status(format!("Connection lost: {reason}"), StatusKind::Error);
                 }
             }
             MqttEvent::Disconnected { reason } => {
                 self.connection = ConnectionState::Disconnected;
-                self.set_status(format!("disconnected: {reason}"), StatusKind::Info);
+                self.set_status(format!("Disconnected: {reason}"), StatusKind::Info);
             }
             MqttEvent::ConnectFailed { attempt, reason } => {
                 self.connection = ConnectionState::Disconnected;
                 self.set_status(
-                    format!("connect attempt {attempt} failed: {reason}"),
+                    format!("Connect attempt {attempt} failed: {reason}"),
                     StatusKind::Error,
                 );
             }
@@ -2608,7 +2638,7 @@ impl App {
                     retry_at: Instant::now() + delay,
                 };
                 self.set_status(
-                    format!("reconnecting in {}s (attempt {attempt})", delay.as_secs()),
+                    format!("Reconnecting in {}s (attempt {attempt})", delay.as_secs()),
                     StatusKind::Info,
                 );
             }
@@ -2642,7 +2672,7 @@ impl App {
                         self.white_light.levels[index] = Some(levels);
                     }
                 }
-                self.set_status(format!("published {topic}"), StatusKind::Success);
+                self.set_status(format!("Published {topic}"), StatusKind::Success);
                 tracing::debug!("published {topic}: {payload}");
             }
             MqttEvent::PublishFailed {
@@ -2656,8 +2686,10 @@ impl App {
                     &reason,
                     crate::tui::traffic::sections_for_topic(&topic),
                 ));
-                self.set_status(format!("publish failed: {reason}"), StatusKind::Error);
-                tracing::warn!("publish failed for {topic}: {reason}");
+                self.set_status(
+                    format!("Publish to {topic} failed: {reason}"),
+                    StatusKind::Error,
+                );
             }
             MqttEvent::PublishRejected {
                 topic,
@@ -2670,8 +2702,10 @@ impl App {
                     &reason,
                     crate::tui::traffic::sections_for_topic(&topic),
                 ));
-                self.set_status(format!("publish rejected: {reason}"), StatusKind::Error);
-                tracing::warn!("publish rejected for {topic}: {reason}");
+                self.set_status(
+                    format!("Publish to {topic} rejected: {reason}"),
+                    StatusKind::Error,
+                );
             }
         }
     }
@@ -2712,15 +2746,17 @@ impl App {
                 self.smoothie.http_error = None;
                 self.smoothie.last_http = Some(event.description);
                 self.traffic.push(TrafficEntry::http(&url, &event.body));
-                self.set_status("smoothiesaur command sent", StatusKind::Success);
+                self.set_status("Smoothiesaur command sent", StatusKind::Success);
                 tracing::info!("smoothiesaur command sent: {}", event.body.trim_end());
             }
             Err(reason) => {
                 self.smoothie.http_error = Some(reason.clone());
                 self.traffic
                     .push(TrafficEntry::http_error(&url, &event.body, &reason));
-                self.set_status(format!("HTTP error: {reason}"), StatusKind::Error);
-                tracing::warn!("smoothiesaur command failed: {reason}");
+                self.set_status(
+                    format!("Smoothiesaur command failed: {reason}"),
+                    StatusKind::Error,
+                );
             }
         }
     }
@@ -2739,14 +2775,11 @@ impl App {
         #[cfg(feature = "strichliste")]
         self.maybe_refresh_strichliste();
         self.throbber.calc_next();
-        let clear_status = self
+        if self
             .status
             .as_ref()
-            .map(|status| {
-                status.kind != StatusKind::Error && status.at.elapsed() > Duration::from_secs(12)
-            })
-            .unwrap_or(false);
-        if clear_status {
+            .is_some_and(|status| status.at.elapsed() > status.kind.timeout())
+        {
             self.status = None;
         }
     }
@@ -3268,6 +3301,26 @@ mod tests {
         testing::press(&mut app, KeyCode::Enter);
         assert!(matches!(mqtt.try_recv().unwrap(), MqttCommand::Connect));
         assert!(app.popup.is_none());
+    }
+
+    #[test]
+    fn statuses_are_sentences_and_errors_expire_later_than_successes() {
+        let mut app = test_app();
+        app.set_status("connection refused.", StatusKind::Error);
+        assert_eq!(app.status.as_ref().unwrap().text, "Connection refused");
+        app.set_status("Waiting…", StatusKind::Info);
+        assert_eq!(app.status.as_ref().unwrap().text, "Waiting…");
+
+        for (kind, seconds, shown) in [
+            (StatusKind::Success, 13, false),
+            (StatusKind::Error, 13, true),
+            (StatusKind::Error, 31, false),
+        ] {
+            app.set_status("x", kind);
+            app.status.as_mut().unwrap().at = Instant::now() - Duration::from_secs(seconds);
+            app.on_tick();
+            assert_eq!(app.status.is_some(), shown, "{kind:?} after {seconds}s");
+        }
     }
 
     #[test]

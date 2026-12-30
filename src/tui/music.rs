@@ -25,6 +25,8 @@ pub struct State {
     pub updated: Option<Instant>,
     pub last_poll: Option<Instant>,
     pub busy: bool,
+    /// The request in flight was issued by the user, not by the poll.
+    pub announced: bool,
     /// The latest user command issued while busy.
     pub queued: Option<Request>,
     pub error: Option<String>,
@@ -168,8 +170,13 @@ impl App {
             self.set_status("Music worker stopped", StatusKind::Error);
             return;
         }
-        self.traffic.push(entry);
+        // Polls stay out of the traffic pane and the status bar unless they
+        // fail.
+        if announce {
+            self.traffic.push(entry);
+        }
         self.music.busy = true;
+        self.music.announced = announce;
         self.music.last_poll = Some(Instant::now());
         if announce {
             self.music.message = "Talking to MPD…".into();
@@ -181,11 +188,13 @@ impl App {
         self.music.busy = false;
         match event.result {
             Ok(Outcome::Status(status)) => {
-                self.traffic.push(self.music_traffic(
-                    &event.request,
-                    TrafficDirection::Rx,
-                    status.display_title(),
-                ));
+                if self.music.announced {
+                    self.traffic.push(self.music_traffic(
+                        &event.request,
+                        TrafficDirection::Rx,
+                        status.display_title(),
+                    ));
+                }
                 self.music.error = None;
                 self.music.updated = Some(Instant::now());
                 self.music.message =
@@ -200,14 +209,14 @@ impl App {
                 ));
                 self.music.error = None;
                 self.music.message = "Command sent".into();
-                self.set_status("music command sent", StatusKind::Success);
+                self.set_status("Music command sent", StatusKind::Success);
                 if self.music.queued.is_none() {
                     self.request_music(Request::Status, false);
                 }
             }
             Ok(Outcome::DryRun { command }) => {
                 self.music.message = format!("dry-run: {command}");
-                self.set_status(format!("dry-run: {command}"), StatusKind::Info);
+                self.set_status(format!("Dry-run: {command}"), StatusKind::Info);
             }
             Err(error) => {
                 self.traffic.push(self.music_traffic(
@@ -217,7 +226,7 @@ impl App {
                 ));
                 self.music.error = Some(error.clone());
                 self.music.message = error.clone();
-                self.set_status(format!("music error: {error}"), StatusKind::Error);
+                self.set_status(format!("Music error: {error}"), StatusKind::Error);
             }
         }
         if let Some(request) = self.music.queued.take() {

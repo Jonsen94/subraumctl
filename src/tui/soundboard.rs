@@ -121,7 +121,7 @@ impl App {
     /// `r`: repeat the last search.
     pub(super) fn refresh_soundboard(&mut self) {
         let Some(query) = self.soundboard.query.clone() else {
-            self.set_status("nothing to refresh — search first", StatusKind::Info);
+            self.set_status("Nothing to refresh — search first", StatusKind::Info);
             return;
         };
         match Request::search(query) {
