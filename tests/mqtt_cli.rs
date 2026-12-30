@@ -40,3 +40,23 @@ fn retained_messages_sent_with_the_suback_are_not_lost() {
     assert!(output.status.success(), "{output:?}");
     assert!(stdout.contains("Green"), "{stdout}");
 }
+
+#[test]
+fn refused_subscriptions_and_websocket_brokers_fail_clearly() {
+    let broker = Broker::start(Config {
+        refuse_subscribe: true,
+        ..Config::default()
+    });
+    let output = cli(&broker, &["--wait", "1", "subscribe", "x"]);
+    assert!(!output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("failed to subscribe"));
+
+    let output = Command::new(env!("CARGO_BIN_EXE_subraumctl"))
+        .args(["--broker", "ws://127.0.0.1:1", "status"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("WebSocket brokers are not supported")
+    );
+}

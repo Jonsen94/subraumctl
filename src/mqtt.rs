@@ -54,9 +54,27 @@ impl MqttOptions {
             .persistence(paho::PersistenceType::None)
             .finalize();
 
-        let client = paho::Client::new(create).map_err(|err| MqttError::Create(err.to_string()))?;
+        let scheme = self
+            .broker
+            .split_once("://")
+            .map_or("", |(scheme, _)| scheme);
+        if matches!(scheme, "ws" | "wss") {
+            return Err(MqttError::Create(
+                "WebSocket brokers are not supported; use tcp:// or ssl://".into(),
+            ));
+        }
+
+        let mut client =
+            paho::Client::new(create).map_err(|err| MqttError::Create(err.to_string()))?;
+        // Bounds every later publish and subscribe; paho waits five minutes
+        // by default.
+        client.set_timeout(self.connect_timeout);
 
         let mut connect_builder = paho::ConnectOptionsBuilder::new();
+        if matches!(scheme, "ssl" | "mqtts" | "tls") {
+            // Verify the server against the system trust store.
+            connect_builder.ssl_options(paho::SslOptionsBuilder::new().finalize());
+        }
         connect_builder
             .keep_alive_interval(self.keep_alive)
             .clean_session(self.clean_session)
@@ -341,8 +359,20 @@ pub fn spawn_supervisor(
                             // that arrive while no consumer is registered, and
                             // retained messages follow the SUBACK immediately.
                             let new_receiver = new_client.start_consuming();
-                            for topic in STATUS_TOPICS {
-                                let _ = new_client.subscribe(topic, 0);
+                            let subscribed = STATUS_TOPICS
+                                .iter()
+                                .try_for_each(|topic| subscribe(&new_client, topic));
+                            if let Err(err) = subscribed {
+                                // A connection without subscriptions would
+                                // look healthy and never show any status.
+                                disconnect(&new_client);
+                                let reason = err.to_string();
+                                let _ = event_tx.send(MqttEvent::ConnectFailed { attempt, reason });
+                                let delay = backoff;
+                                next_retry = Some(Instant::now() + delay);
+                                let _ = event_tx.send(MqttEvent::Reconnecting { attempt, delay });
+                                backoff = backoff.saturating_mul(2).min(Duration::from_secs(30));
+                                continue;
                             }
                             // Announce the new generation before the drain
                             // below forwards the first retained message.
