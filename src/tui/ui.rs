@@ -303,19 +303,24 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
-    let first = bindings_line(keymap::global_bindings(), &app.theme);
     let context = if app.zone == FocusZone::Content {
         keymap::section_bindings(app.section)
     } else {
         keymap::zone_bindings(app.zone)
     };
-    let second = bindings_line(context, &app.theme);
-    frame.render_widget(Paragraph::new(vec![first, second]), area);
+    let lines: Vec<Line> = [keymap::global_bindings(), context]
+        .into_iter()
+        .map(|bindings| bindings_line(&keymap::footer_hints(bindings, area.width), &app.theme))
+        .collect();
+    frame.render_widget(Paragraph::new(lines), area);
 }
 
 fn bindings_line(bindings: &[KeyBinding], theme: &Theme) -> Line<'static> {
     let mut spans = Vec::new();
     for binding in bindings {
+        if !spans.is_empty() {
+            spans.push(Span::raw(" ".repeat(keymap::FOOTER_GAP)));
+        }
         spans.push(Span::styled(
             binding.keys,
             Style::default()
@@ -323,11 +328,7 @@ fn bindings_line(bindings: &[KeyBinding], theme: &Theme) -> Line<'static> {
                 .add_modifier(Modifier::BOLD),
         ));
         spans.push(Span::raw(" "));
-        spans.push(Span::styled(
-            binding.action,
-            Style::default().fg(theme.muted),
-        ));
-        spans.push(Span::raw("  "));
+        spans.push(Span::styled(binding.hint, Style::default().fg(theme.muted)));
     }
     Line::from(spans)
 }

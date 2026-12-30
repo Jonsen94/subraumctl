@@ -322,6 +322,55 @@ fn every_section_renders_in_every_state_at_every_size() {
     }
 }
 
+/// The footer is two lines of whole hints: nothing is cut off at the right
+/// edge of the smallest supported terminal, on any tab or pane.
+#[test]
+fn footer_hints_fit_two_lines_at_80_columns_for_every_section() {
+    use crate::tui::keymap;
+
+    for section in Section::ALL {
+        for zone in [
+            FocusZone::Content,
+            FocusZone::Sidebar,
+            FocusZone::Traffic,
+            FocusZone::AppLog,
+        ] {
+            let mut app = testing::app(testing::options(TuiView::Overview));
+            app.section = section;
+            app.zone = zone;
+            app.show_log = zone == FocusZone::AppLog;
+            let buffer = testing::render(&mut app, 80, 24);
+            let context = if zone == FocusZone::Content {
+                keymap::section_bindings(section)
+            } else {
+                keymap::zone_bindings(zone)
+            };
+            for (y, bindings) in [(22, keymap::global_bindings()), (23, context)] {
+                let row: String = (0..80).map(|x| buffer[(x, y)].symbol()).collect();
+                let hints = keymap::footer_hints(bindings, 80);
+                let expected: Vec<String> = hints
+                    .iter()
+                    .map(|binding| format!("{} {}", binding.keys, binding.hint))
+                    .collect();
+                assert!(hints.len() >= 2, "{section:?} {zone:?} line {y}: {row:?}");
+                assert_eq!(row.trim_end(), expected.join("  "), "{section:?} {zone:?}");
+            }
+            let first: String = (0..6).map(|x| buffer[(x, 22)].symbol()).collect();
+            assert_eq!(first, "? help", "{section:?} {zone:?}");
+        }
+    }
+
+    // Narrower than a table: the least important hints go, help stays.
+    let global = keymap::global_bindings();
+    let narrow = keymap::footer_hints(global, 30);
+    assert!(narrow.len() < keymap::footer_hints(global, 80).len());
+    assert_eq!(narrow[0].keys, "?");
+    assert_eq!(
+        narrow[..],
+        keymap::footer_hints(global, 200)[..narrow.len()]
+    );
+}
+
 #[test]
 fn every_popup_renders_at_every_size() {
     let popups: [fn(&mut App); 7] = [

@@ -1,451 +1,224 @@
 //! Key binding descriptions for the footer and the help overlay.
+//!
+//! Every binding has a long `action` for the help popup and a short `hint`
+//! for the footer. Each table is ordered by importance: when the footer is too
+//! narrow for a whole table, the hints at the end are the ones left out.
+
+use ratatui::text::Span;
 
 use crate::tui::app::{FocusZone, Section};
 
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct KeyBinding {
     pub keys: &'static str,
+    /// Description in the help popup.
     pub action: &'static str,
+    /// Short label in the footer; empty for bindings only the help lists.
+    pub hint: &'static str,
 }
 
-const GLOBAL: &[KeyBinding] = &[
-    #[cfg(feature = "tui-mouse")]
+/// A binding whose help text is short enough for the footer too.
+const fn key(keys: &'static str, action: &'static str) -> KeyBinding {
     KeyBinding {
-        keys: "Mouse",
-        action: "click/select, scroll",
-    },
-    KeyBinding {
-        keys: "Q",
-        action: "quit now",
-    },
-    KeyBinding {
-        keys: "q",
-        action: "back/quit",
-    },
-    KeyBinding {
-        keys: "Tab",
-        action: "focus",
-    },
-    KeyBinding {
-        keys: "[ ]",
-        action: "section",
-    },
-    KeyBinding {
-        keys: "Enter",
-        action: "activate",
-    },
-    KeyBinding {
-        keys: "?",
-        action: "help",
-    },
-    KeyBinding {
-        keys: "Ctrl+L",
-        action: "log",
-    },
-    KeyBinding {
-        keys: "Ctrl+T",
-        action: "traffic",
-    },
-    KeyBinding {
-        keys: "Ctrl+G",
-        action: "focus log",
-    },
-    KeyBinding {
-        keys: "S",
-        action: "safe",
-    },
-    KeyBinding {
-        keys: "C",
-        action: "connection menu (connect/disconnect/reconnect)",
-    },
-    KeyBinding {
-        keys: "r",
-        action: "refresh the current tab",
-    },
-];
+        keys,
+        action,
+        hint: action,
+    }
+}
 
-const FOOTER_GLOBAL: &[KeyBinding] = &[
+/// A binding with a shorter footer label.
+const fn long(keys: &'static str, action: &'static str, hint: &'static str) -> KeyBinding {
+    KeyBinding { keys, action, hint }
+}
+
+/// A binding listed in the help popup only.
+const fn help_only(keys: &'static str, action: &'static str) -> KeyBinding {
+    KeyBinding {
+        keys,
+        action,
+        hint: "",
+    }
+}
+
+/// The first footer line, the same on every tab. `? help` comes first so it
+/// is never the hint that is left out.
+const GLOBAL: &[KeyBinding] = &[
+    key("?", "help"),
+    long("q", "back/quit", "back"),
+    long("Q", "quit now", "quit"),
+    key("Tab", "focus"),
+    long("[ ]", "previous/next tab", "tab"),
+    long("r", "refresh the current tab", "refresh"),
+    long(
+        "C",
+        "connection menu (connect/disconnect/reconnect)",
+        "conn",
+    ),
+    long("S", "toggle safe mode", "safe"),
+    long("Ctrl+L", "toggle application log", "log"),
+    long("Ctrl+T", "focus traffic pane", "traffic"),
+    help_only("Ctrl+G", "focus application log"),
+    help_only("Enter", "activate"),
     #[cfg(feature = "tui-mouse")]
-    KeyBinding {
-        keys: "Mouse",
-        action: "select/scroll, double-click send",
-    },
-    KeyBinding {
-        keys: "q",
-        action: "back",
-    },
-    KeyBinding {
-        keys: "Q",
-        action: "quit",
-    },
-    KeyBinding {
-        keys: "Tab",
-        action: "focus",
-    },
-    KeyBinding {
-        keys: "[ ]",
-        action: "section",
-    },
-    KeyBinding {
-        keys: "?",
-        action: "help",
-    },
-    KeyBinding {
-        keys: "Ctrl+L",
-        action: "log",
-    },
-    KeyBinding {
-        keys: "S",
-        action: "safe",
-    },
-    KeyBinding {
-        keys: "C",
-        action: "conn",
-    },
+    long(
+        "Mouse",
+        "click/select, scroll, double-click send",
+        "click/scroll",
+    ),
 ];
 
 const SIDEBAR: &[KeyBinding] = &[
-    KeyBinding {
-        keys: "↑ ↓",
-        action: "section",
-    },
-    KeyBinding {
-        keys: "Enter",
-        action: "open content",
-    },
-    KeyBinding {
-        keys: "[ ]",
-        action: "section",
-    },
+    long("↑ ↓", "previous/next tab", "tab"),
+    long("Enter", "open content", "open"),
+    help_only("[ ]", "previous/next tab"),
+    help_only("Home End", "first/last tab"),
 ];
 
 const CONTENT_CLIMATE: &[KeyBinding] = &[
-    KeyBinding {
-        keys: "g",
-        action: "table/overlay/separate graphs",
-    },
-    KeyBinding {
-        keys: "+ -",
-        action: "longer/shorter graph window",
-    },
-    KeyBinding {
-        keys: "t",
-        action: "graph temperature/humidity",
-    },
-    KeyBinding {
-        keys: "← → / m",
-        action: "sampling mode",
-    },
-    KeyBinding {
-        keys: "r",
-        action: "refresh",
-    },
-    KeyBinding {
-        keys: "↑ ↓",
-        action: "scroll rooms/charts",
-    },
+    long("g", "table/overlay/separate graphs", "table/graphs"),
+    long("← → / m", "sampling mode", "mode"),
+    long("+ -", "longer/shorter graph window", "window"),
+    long("t", "graph temperature/humidity", "temp/humidity"),
+    long("↑ ↓", "scroll rooms/charts", "scroll"),
+    help_only("r", "refresh"),
 ];
 
 const CONTENT_POWER: &[KeyBinding] = &[
-    KeyBinding {
-        keys: "g",
-        action: "table/overlay/separate graphs",
-    },
-    KeyBinding {
-        keys: "+ -",
-        action: "longer/shorter graph window",
-    },
-    KeyBinding {
-        keys: "↑ ↓",
-        action: "scroll charts",
-    },
-    KeyBinding {
-        keys: "← → / m",
-        action: "sampling mode",
-    },
-    KeyBinding {
-        keys: "r",
-        action: "refresh",
-    },
+    long("g", "table/overlay/separate graphs", "table/graphs"),
+    long("← → / m", "sampling mode", "mode"),
+    long("+ -", "longer/shorter graph window", "window"),
+    long("↑ ↓", "scroll charts", "scroll"),
+    help_only("r", "refresh"),
 ];
 
 const CONTENT_OVERVIEW: &[KeyBinding] = &[
-    KeyBinding {
-        keys: "↑ ↓",
-        action: "select section",
-    },
-    KeyBinding {
-        keys: "Enter",
-        action: "open",
-    },
+    long("↑ ↓", "select section", "select"),
+    key("Enter", "open"),
 ];
 
 const CONTENT_LIGHTING: &[KeyBinding] = &[
-    KeyBinding {
-        keys: "↑ ↓",
-        action: "group",
-    },
-    KeyBinding {
-        keys: "← →",
-        action: "animation",
-    },
-    KeyBinding {
-        keys: "Enter",
-        action: "send",
-    },
-    KeyBinding {
-        keys: "/",
-        action: "filter",
-    },
+    key("↑ ↓", "group"),
+    key("← →", "animation"),
+    key("Enter", "send"),
+    key("/", "filter"),
 ];
 
 const CONTENT_WHITE_LIGHT: &[KeyBinding] = &[
-    KeyBinding {
-        keys: "↑ ↓",
-        action: "focus",
-    },
-    KeyBinding {
-        keys: "← →",
-        action: "adjust",
-    },
-    KeyBinding {
-        keys: "Space",
-        action: "toggle cell",
-    },
-    KeyBinding {
-        keys: "a n",
-        action: "all/none",
-    },
-    KeyBinding {
-        keys: "w c",
-        action: "warm/cold",
-    },
-    KeyBinding {
-        keys: "r",
-        action: "request cell state",
-    },
-    KeyBinding {
-        keys: "Enter",
-        action: "apply/send",
-    },
-    KeyBinding {
-        keys: "/",
-        action: "filter",
-    },
+    key("↑ ↓", "focus"),
+    key("← →", "adjust"),
+    long("Space", "toggle cell", "cell"),
+    long("Enter", "apply/send", "apply"),
+    key("a n", "all/none"),
+    key("/", "filter"),
+    key("w c", "warm/cold"),
+    help_only("r", "request cell state"),
 ];
 
 const CONTENT_OUTLETS: &[KeyBinding] = &[
-    KeyBinding {
-        keys: "↑ ↓",
-        action: "outlet",
-    },
-    KeyBinding {
-        keys: "← →",
-        action: "on/off",
-    },
-    KeyBinding {
-        keys: "Enter Space",
-        action: "send",
-    },
+    key("↑ ↓", "outlet"),
+    key("← →", "on/off"),
+    key("Enter Space", "send"),
 ];
 
-const CONTENT_ALERTS: &[KeyBinding] = &[
-    KeyBinding {
-        keys: "↑ ↓",
-        action: "action",
-    },
-    KeyBinding {
-        keys: "Enter",
-        action: "send",
-    },
-];
+const CONTENT_ALERTS: &[KeyBinding] = &[key("↑ ↓", "action"), key("Enter", "send")];
 
-const CONTENT_SYSTEM: &[KeyBinding] = &[
-    KeyBinding {
-        keys: "↑ ↓ ← →",
-        action: "choose",
-    },
-    KeyBinding {
-        keys: "Enter",
-        action: "send",
-    },
-];
+const CONTENT_SYSTEM: &[KeyBinding] = &[key("↑ ↓ ← →", "choose"), key("Enter", "send")];
 
 const CONTENT_SMOOTHIE: &[KeyBinding] = &[
-    KeyBinding {
-        keys: "↑ ↓",
-        action: "item",
-    },
-    KeyBinding {
-        keys: "← →",
-        action: "choose",
-    },
-    KeyBinding {
-        keys: "Enter",
-        action: "send",
-    },
-    KeyBinding {
-        keys: "z",
-        action: "laser zero",
-    },
-    KeyBinding {
-        keys: "digits",
-        action: "laser power",
-    },
+    key("↑ ↓", "item"),
+    key("← →", "choose"),
+    key("Enter", "send"),
+    key("z", "laser zero"),
+    long("digits", "laser power", "power"),
 ];
 
 const CONTENT_AUDIO: &[KeyBinding] = &[
-    KeyBinding {
-        keys: "↑ ↓",
-        action: "select room control",
-    },
-    KeyBinding {
-        keys: "← → +/-",
-        action: "adjust focused volume",
-    },
-    KeyBinding {
-        keys: "Enter/Space",
-        action: "activate focused control / toggle max",
-    },
-    KeyBinding {
-        keys: "Home End",
-        action: "volume min/max",
-    },
-    KeyBinding {
-        keys: "digits",
-        action: "set exact volume %",
-    },
-    KeyBinding {
-        keys: "a d",
-        action: "attach/detach focused room",
-    },
-    KeyBinding {
-        keys: "A D",
-        action: "attach/detach all rooms",
-    },
+    long("↑ ↓", "select room control", "control"),
+    long("← → +/-", "adjust focused volume", "volume"),
+    long(
+        "Enter/Space",
+        "activate focused control / toggle max",
+        "send/toggle",
+    ),
+    long("a d", "attach/detach focused room", "attach/detach"),
+    long("A D", "attach/detach all rooms", "all rooms"),
+    long("digits", "set exact volume %", "exact %"),
+    long("Home End", "volume min/max", "min/max"),
 ];
 
 const CONTENT_THEME: &[KeyBinding] = &[
-    KeyBinding {
-        keys: "↑ ↓",
-        action: "role",
-    },
-    KeyBinding {
-        keys: "Enter",
-        action: "color picker",
-    },
-    KeyBinding {
-        keys: "x",
-        action: "reset role",
-    },
-    KeyBinding {
-        keys: "X",
-        action: "reset theme",
-    },
-    KeyBinding {
-        keys: "s",
-        action: "save theme",
-    },
+    key("↑ ↓", "role"),
+    key("Enter", "color picker"),
+    key("x", "reset role"),
+    key("X", "reset theme"),
+    key("s", "save theme"),
 ];
 
 const CONTENT_HEIZUNG: &[KeyBinding] = &[
-    KeyBinding {
-        keys: "↑ ↓",
-        action: "item",
-    },
-    KeyBinding {
-        keys: "← →",
-        action: "adjust",
-    },
-    KeyBinding {
-        keys: "Space",
-        action: "toggle room",
-    },
-    KeyBinding {
-        keys: "a n",
-        action: "all/none",
-    },
-    KeyBinding {
-        keys: "Enter",
-        action: "edit/apply",
-    },
-    KeyBinding {
-        keys: "r",
-        action: "refresh",
-    },
-    KeyBinding {
-        keys: "digits",
-        action: "exact value",
-    },
+    key("↑ ↓", "item"),
+    key("← →", "adjust"),
+    long("Space", "toggle room", "room"),
+    key("Enter", "edit/apply"),
+    key("a n", "all/none"),
+    long("digits", "exact value", "exact"),
+    help_only("r", "refresh"),
 ];
 
 const CONTENT_MUSIC: &[KeyBinding] = &[
-    KeyBinding {
-        keys: "↑ ↓",
-        action: "control/station",
-    },
-    KeyBinding {
-        keys: "Enter",
-        action: "activate",
-    },
-    KeyBinding {
-        keys: "Space",
-        action: "play/pause",
-    },
-    KeyBinding {
-        keys: "n p",
-        action: "next/previous",
-    },
-    KeyBinding {
-        keys: "PgUp PgDn",
-        action: "jump",
-    },
-    KeyBinding {
-        keys: "r",
-        action: "refresh",
-    },
+    long("↑ ↓", "control/station", "select"),
+    key("Enter", "activate"),
+    key("Space", "play/pause"),
+    long("n p", "next/previous", "next/prev"),
+    key("PgUp PgDn", "jump"),
+    help_only("r", "refresh"),
+];
+
+#[cfg(feature = "strichliste")]
+const CONTENT_STRICHLISTE: &[KeyBinding] = &[
+    long("↑ ↓", "action / recipient", "select"),
+    long("Enter", "select / next field / submit", "open/next"),
+    long("t", "transactions / actions", "history"),
+    long("p", "rounded / full balance precision", "precision"),
+    long("n/b", "older / newer transactions", "older/newer"),
+    long("Esc", "cancel form", "cancel"),
+    help_only("/", "clear live recipient search"),
+    help_only("r", "refresh account now (auto every 10s)"),
+    help_only("Ctrl+C", "quit"),
+];
+
+const CONTENT_SOUNDBOARD: &[KeyBinding] = &[
+    long("/", "edit search", "search"),
+    long("Enter", "search / play selected sample", "search/play"),
+    long("↑ ↓ PgUp PgDn", "select search field / result", "select"),
+    long("Esc", "leave search input", "leave input"),
+    help_only("r", "repeat the last search"),
+    help_only("Ctrl+C", "quit"),
+];
+
+const CONTENT_PIZZAMAT: &[KeyBinding] = &[
+    key("↑ ↓", "action"),
+    long("Enter", "run / edit", "run/edit"),
+    key("PgUp PgDn", "scroll reply"),
+    key("Home", "reply top"),
+    help_only("r", "show orders"),
 ];
 
 const TRAFFIC: &[KeyBinding] = &[
-    KeyBinding {
-        keys: "↑ ↓",
-        action: "scroll",
-    },
-    KeyBinding {
-        keys: "PgUp PgDn",
-        action: "page",
-    },
-    KeyBinding {
-        keys: "Enter",
-        action: "detail",
-    },
-    KeyBinding {
-        keys: "Esc q",
-        action: "back",
-    },
+    key("↑ ↓", "scroll"),
+    key("PgUp PgDn", "page"),
+    key("Enter", "detail"),
+    key("Esc q", "back"),
 ];
 
 const APP_LOG: &[KeyBinding] = &[
-    KeyBinding {
-        keys: "Esc q",
-        action: "close log",
-    },
-    KeyBinding {
-        keys: "Ctrl+L",
-        action: "toggle log",
-    },
-    KeyBinding {
-        keys: "Ctrl+↑↓",
-        action: "resize",
-    },
-    KeyBinding {
-        keys: "t",
-        action: "test line",
-    },
+    long("Esc q", "close log", "close"),
+    long("Ctrl+L", "toggle log", "toggle"),
+    key("Ctrl+↑↓", "resize"),
+    key("t", "test line"),
 ];
 
 pub fn global_bindings() -> &'static [KeyBinding] {
-    FOOTER_GLOBAL
+    GLOBAL
 }
 
 pub fn zone_bindings(zone: FocusZone) -> &'static [KeyBinding] {
@@ -473,93 +246,32 @@ pub fn section_bindings(section: Section) -> &'static [KeyBinding] {
         Section::Power => CONTENT_POWER,
         Section::Music => CONTENT_MUSIC,
         #[cfg(feature = "strichliste")]
-        Section::Strichliste => &[
-            KeyBinding {
-                keys: "n/b",
-                action: "older / newer transactions",
-            },
-            KeyBinding {
-                keys: "t",
-                action: "transactions / actions",
-            },
-            KeyBinding {
-                keys: "r",
-                action: "refresh account now (auto every 10s)",
-            },
-            KeyBinding {
-                keys: "p",
-                action: "rounded / full balance precision",
-            },
-            KeyBinding {
-                keys: "↑ ↓",
-                action: "action / recipient",
-            },
-            KeyBinding {
-                keys: "Enter",
-                action: "select / next field / submit",
-            },
-            KeyBinding {
-                keys: "/",
-                action: "clear live recipient search",
-            },
-            KeyBinding {
-                keys: "Esc",
-                action: "cancel form",
-            },
-            KeyBinding {
-                keys: "Ctrl+C",
-                action: "quit",
-            },
-        ],
-        Section::Soundboard => &[
-            KeyBinding {
-                keys: "/",
-                action: "edit search",
-            },
-            KeyBinding {
-                keys: "Enter",
-                action: "search / play selected sample",
-            },
-            KeyBinding {
-                keys: "r",
-                action: "repeat the last search",
-            },
-            KeyBinding {
-                keys: "↑ ↓ PgUp PgDn",
-                action: "select search field / result",
-            },
-            KeyBinding {
-                keys: "Esc",
-                action: "leave search input",
-            },
-            KeyBinding {
-                keys: "Ctrl+C",
-                action: "quit",
-            },
-        ],
-        Section::Pizzamat => &[
-            KeyBinding {
-                keys: "↑ ↓",
-                action: "action",
-            },
-            KeyBinding {
-                keys: "Enter",
-                action: "run / edit",
-            },
-            KeyBinding {
-                keys: "r",
-                action: "show orders",
-            },
-            KeyBinding {
-                keys: "PgUp PgDn",
-                action: "scroll reply",
-            },
-            KeyBinding {
-                keys: "Home",
-                action: "reply top",
-            },
-        ],
+        Section::Strichliste => CONTENT_STRICHLISTE,
+        Section::Soundboard => CONTENT_SOUNDBOARD,
+        Section::Pizzamat => CONTENT_PIZZAMAT,
     }
+}
+
+/// Columns between two footer hints.
+pub const FOOTER_GAP: usize = 2;
+
+/// The footer hints of `bindings` that fit `width` columns on one line: the
+/// longest prefix of the table, so the least important hints go first and no
+/// hint is ever cut in half.
+pub fn footer_hints(bindings: &[KeyBinding], width: u16) -> Vec<KeyBinding> {
+    let mut used = 0;
+    let mut hints = Vec::new();
+    for binding in bindings.iter().filter(|binding| !binding.hint.is_empty()) {
+        let gap = if hints.is_empty() { 0 } else { FOOTER_GAP };
+        // Keys, a space and the label.
+        let needed = Span::raw(binding.keys).width() + 1 + Span::raw(binding.hint).width();
+        if used + gap + needed > usize::from(width) {
+            break;
+        }
+        used += gap + needed;
+        hints.push(*binding);
+    }
+    hints
 }
 
 pub fn help_text() -> String {
