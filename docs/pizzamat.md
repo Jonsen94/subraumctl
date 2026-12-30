@@ -1,7 +1,8 @@
 # Pizzamat
 
-Pizzamat is available in the default TUI build and in MCP-enabled builds. It
-talks directly to EDI over AMQP. Orders remain on the Pizzamat service.
+Pizzamat is available on the command line, in the TUI and in MCP-enabled
+builds. It talks directly to EDI over AMQP. Orders remain on the Pizzamat
+service.
 
 ## Setup
 
@@ -47,6 +48,53 @@ subraumctl --dry-run tui --pizzamat-user alice --view pizzamat --no-connect
 
 The existing `--no-connect` flag starts MQTT disconnected. Pizzamat opens its
 own AMQP connection per request and also works with MQTT disconnected.
+
+## CLI
+
+```sh
+export SUBRAUMCTL_PIZZAMAT_USER='joni'
+subraumctl pizzamat status                 # current orders; `get` is an alias
+subraumctl pizzamat services
+subraumctl pizzamat start pizza-place
+subraumctl pizzamat add Pizza Margherita   # words are joined with spaces
+subraumctl pizzamat add default            # your usual order
+subraumctl pizzamat remove Margherita      # case-sensitive substring
+subraumctl pizzamat commit
+subraumctl pizzamat lock
+```
+
+| Command | EDI command | Arguments |
+|---|---|---|
+| `status` (`get`) | `pizza-list` | none |
+| `services` | `pizza-services` | none |
+| `start <service>` | `pizza-init` | delivery service |
+| `join`, `clear`, `commit` | `pizza-join`, `pizza-clear`, `pizza-commit` | none |
+| `add <food…>` | `pizza-add` | food, or `default` |
+| `remove <food…>` | `pizza-rm` | substring of the food to remove |
+| `lock`, `unlock` | `pizza-lock`, `pizza-unlock` | none |
+| `reset` | `pizza-reset` | none; deletes everyone's orders |
+| `set-default <service> <food…>` | `pizza-set-default` | one-word service, food |
+| `service-add <name>` | `pizza-service-add` | `--display-name`, `--description`, `--order-url`, `--menu-url` (each defaults to `-`, meaning none) |
+| `service-remove <service>` | `pizza-service-rm` | delivery service |
+
+`pizza` is an alias of `pizzamat`. The Pizzamat options (`--pizzamat-user`,
+`--pizzamat-amqp-url`, `--pizzamat-debug`, `--pizzamat-timeout`) follow the
+command name: `subraumctl pizzamat --pizzamat-user alice add Funghi`.
+`status` and `services` work without an identity and then ask as `subraumctl`;
+every other command needs `--pizzamat-user` or `SUBRAUMCTL_PIZZAMAT_USER`.
+
+The service's reply is printed as it is. With `--json` the output is
+`{"command":"pizza-add","message":"…"}`. A reply means the command arrived,
+not that Pizzamat accepted it: read the message.
+
+No command asks for confirmation, including `reset` and `service-remove`.
+Preview any of them with `--dry-run`, which prints the command in the
+[common dry-run format](cli.md#dry-runs) and does not connect:
+
+```console
+$ subraumctl --dry-run pizzamat --pizzamat-user alice reset
+dry-run: amqp publish cmd/pizza-reset {"args":"","cmd":"pizza-reset","user":"alice"}
+```
 
 ## TUI
 

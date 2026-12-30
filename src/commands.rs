@@ -14,8 +14,8 @@ use crate::action::{
     TOPIC_WHITE_LIGHT_STATUS_PREFIX,
 };
 use crate::cli::{
-    AlertCommand, Cli, CliCommand, CompletionsArgs, GlobalArgs, ManArgs, MonitorArgs, MonitorKind,
-    MusicCommand, PublishArgs, SmoothieCommand, SubscribeArgs, SystemCommand, TuiArgs,
+    AlertCommand, AudioCommand, Cli, CliCommand, CompletionsArgs, GlobalArgs, ManArgs, MonitorArgs,
+    MonitorKind, MusicCommand, PublishArgs, SmoothieCommand, SubscribeArgs, SystemCommand, TuiArgs,
     WhiteLightCommand,
 };
 use crate::color::{Theme, ThemeRole, parse_color};
@@ -71,6 +71,32 @@ pub async fn run(cli: Cli) -> Result<()> {
             };
             execute_command(&global, &command).await
         }
+        CliCommand::Audio(args) => {
+            let command = match args.command {
+                AudioCommand::Mute { room } => ControlCommand::AudioMute { room, muted: true },
+                AudioCommand::Unmute { room } => ControlCommand::AudioMute { room, muted: false },
+                AudioCommand::Attach { room } => ControlCommand::AudioDetach {
+                    room,
+                    detached: false,
+                },
+                AudioCommand::Detach { room } => ControlCommand::AudioDetach {
+                    room,
+                    detached: true,
+                },
+                AudioCommand::Volume {
+                    room,
+                    percent,
+                    raise_maximum,
+                } => {
+                    ensure!(
+                        percent <= 100 || raise_maximum,
+                        "volume above 100 percent needs --raise-maximum"
+                    );
+                    ControlCommand::AudioVolume { room, percent }
+                }
+            };
+            execute_command(&global, &command).await
+        }
         CliCommand::Alert(args) => match args.command {
             AlertCommand::Radiation { target } => {
                 execute_command(&global, &ControlCommand::Radiation { target }).await
@@ -106,6 +132,8 @@ pub async fn run(cli: Cli) -> Result<()> {
         },
         CliCommand::Status => status(&global),
         CliCommand::Heizung(args) => heizung(&global, args.command).await,
+        CliCommand::Pizzamat(args) => pizzamat(&global, args.command).await,
+        CliCommand::Soundboard(args) => soundboard(&global, args.command).await,
         CliCommand::Climate(args) => climate(&global, args.command).await,
         CliCommand::Power(args) => power(&global, args.command).await,
         CliCommand::Music(args) => music(&global, args.command).await,
@@ -423,6 +451,126 @@ async fn heizung(global: &GlobalArgs, command: crate::cli::HeizungCommand) -> Re
             }
         }
     }
+}
+
+async fn pizzamat(global: &GlobalArgs, command: crate::cli::PizzamatCommand) -> Result<()> {
+    use crate::cli::PizzamatCommand as Command;
+    use crate::pizzamat::{Operation, Options, Request, transport};
+
+    let (operation, fields) = match command {
+        Command::Status => (Operation::List, vec![]),
+        Command::Services => (Operation::Services, vec![]),
+        Command::Start { service } => (Operation::Init, vec![service]),
+        Command::Join => (Operation::Join, vec![]),
+        Command::Add { food } => (Operation::Add, vec![food.join(" ")]),
+        Command::Remove { food } => (Operation::Remove, vec![food.join(" ")]),
+        Command::Clear => (Operation::Clear, vec![]),
+        Command::Commit => (Operation::Commit, vec![]),
+        Command::Lock => (Operation::Lock, vec![]),
+        Command::Unlock => (Operation::Unlock, vec![]),
+        Command::Reset => (Operation::Reset, vec![]),
+        Command::SetDefault { service, food } => {
+            (Operation::SetDefault, vec![service, food.join(" ")])
+        }
+        Command::ServiceAdd {
+            name,
+            display_name,
+            description,
+            order_url,
+            menu_url,
+        } => (
+            Operation::ServiceAdd,
+            vec![name, display_name, description, order_url, menu_url],
+        ),
+        Command::ServiceRemove { service } => (Operation::ServiceRemove, vec![service]),
+    };
+    let mut options = Options::from_global(global);
+    if options.user.trim().is_empty() {
+        // Reads are not tied to a person; orders are.
+        ensure!(
+            operation.read_only(),
+            "set your Pizzamat identity with --pizzamat-user or SUBRAUMCTL_PIZZAMAT_USER"
+        );
+        options.user = crate::APP_NAME.into();
+    }
+    let request = Request::new(operation, &options.user, &fields)?;
+    if global.dry_run {
+        let command = request.command(options.debug);
+        return DryRun::amqp(
+            "cmd",
+            &command,
+            json!({"cmd": command, "args": request.args, "user": request.user}),
+        )
+        .print(global.json, global.quiet);
+    }
+    let result = transport::execute(&options, &request, false).await?;
+    if global.json {
+        println!(
+            "{}",
+            json!({"command": result["command"], "message": result["message"]})
+        );
+    } else if !global.quiet {
+        println!(
+            "{}",
+            output::escape_control_lines(result["message"].as_str().unwrap_or_default())
+        );
+    }
+    Ok(())
+}
+
+fn soundboard_options(global: &GlobalArgs) -> crate::soundboard::Options {
+    crate::soundboard::Options {
+        amqp_url: global.services.soundboard.soundboard_amqp_url.clone(),
+        timeout: Duration::from_secs(global.services.soundboard.soundboard_timeout),
+    }
+}
+
+async fn soundboard(global: &GlobalArgs, command: crate::cli::SoundboardCommand) -> Result<()> {
+    use crate::cli::SoundboardCommand as Command;
+    use crate::soundboard::{Request, Response, transport};
+
+    let request = match command {
+        Command::Search { query } => Request::search(query)?,
+        Command::Play { sample } => Request::play(sample)?,
+    };
+    if global.dry_run {
+        return DryRun::amqp(
+            "cmd",
+            request.command(),
+            json!({"cmd": request.command(), "args": request.args(), "user": "subraumctl"}),
+        )
+        .print(global.json, global.quiet);
+    }
+    match transport::execute(&soundboard_options(global), &request, false).await? {
+        Response::Search { matches, truncated } => {
+            if global.json {
+                println!("{}", json!({"matches": matches, "truncated": truncated}));
+            } else if !global.quiet {
+                for sample in &matches {
+                    println!("{}", output::escape_control(sample));
+                }
+                if matches.is_empty() {
+                    println!("No matching samples.");
+                }
+                if truncated {
+                    println!("(more matches exist; narrow the search)");
+                }
+            }
+        }
+        // The broker accepted the command; the service sends no reply.
+        Response::PlayPublished => {
+            if global.json {
+                println!("{}", json!({"published": true, "sample": request.args()}));
+            } else if !global.quiet {
+                println!(
+                    "soundboard: sent {} (playback is not confirmed)",
+                    output::escape_control(request.args())
+                );
+            }
+        }
+        Response::DryRun { .. } => {}
+    }
+    Ok(())
 }
 
 fn options_from_global(global: &GlobalArgs) -> MqttOptions {
@@ -1147,10 +1295,7 @@ async fn run_tui(global: GlobalArgs, args: TuiArgs) -> Result<()> {
         music: crate::music::Options::from_global(&global),
         #[cfg(feature = "strichliste")]
         strichliste: crate::strichliste::Options::from_global(&global),
-        soundboard: crate::soundboard::Options {
-            amqp_url: global.services.soundboard.soundboard_amqp_url.clone(),
-            timeout: Duration::from_secs(global.services.soundboard.soundboard_timeout),
-        },
+        soundboard: soundboard_options(&global),
         influx: crate::influx::Options::from_global(&global),
         graph_minutes: args.graph_minutes,
         graph_layout: args.graph_layout,

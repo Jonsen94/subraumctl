@@ -30,6 +30,25 @@ retried automatically. `--no-connect` disables the automatic MQTT connection,
 but does not prevent explicit Soundboard requests. `--dry-run` also prevents
 AMQP access.
 
+## Command line
+
+```sh
+subraumctl soundboard search noot
+subraumctl soundboard play 'noot noot'
+subraumctl --json soundboard search airhorn
+subraumctl --dry-run soundboard play 'noot noot'
+```
+
+`search` prints one match per line, or with `--json` one object
+`{"matches":["…"],"truncated":false}`. `play` expects exactly one sample name
+from a search; names with spaces must be quoted and are sent unchanged. `play`
+does not ask for confirmation and only reports that the broker accepted the
+command (`{"published":true,"sample":"…"}` with `--json`), not that anything
+was audible. `--dry-run` shows the command in the
+[shared dry-run format](cli.md#dry-runs) without connecting. The options
+`--soundboard-amqp-url` and `--soundboard-timeout` follow the command:
+`subraumctl soundboard --soundboard-timeout 5 search noot`.
+
 ## Connection
 
 | Option | Environment | Default |

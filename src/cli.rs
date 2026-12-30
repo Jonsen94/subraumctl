@@ -8,7 +8,9 @@ use std::path::PathBuf;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
-use crate::action::{DmxAnimation, DmxGroup, Outlet, RadiationTarget, SmoothieRelay, SobSound};
+use crate::action::{
+    AudioRoom, DmxAnimation, DmxGroup, Outlet, RadiationTarget, SmoothieRelay, SobSound,
+};
 use crate::color::ThemePreset;
 use crate::mqtt::DEFAULT_BROKER;
 use crate::music::StationId;
@@ -183,6 +185,8 @@ impl Cli {
             }
             CliCommand::Smoothiesaur(args) => services.smoothiesaur = args.options.clone(),
             CliCommand::Heizung(args) => services.heizung = args.options.clone(),
+            CliCommand::Pizzamat(args) => services.pizzamat = args.options.clone(),
+            CliCommand::Soundboard(args) => services.soundboard = args.options.clone(),
             CliCommand::Climate(args) => services.influx = args.options.clone(),
             CliCommand::Power(args) => services.influx = args.options.clone(),
             CliCommand::Music(args) => services.mpd = args.options.clone(),
@@ -504,6 +508,15 @@ pub enum CliCommand {
     )]
     Outlet(OutletArgs),
 
+    /// Mute, attach and set the volume of a room's audio via edi/cmd/*
+    ///
+    /// Payload: {"args":"<room>","user":"subraumctl"}; volume sends
+    /// {"args":"<room> <percent>%","user":"subraumctl"} to edi/cmd/volume.
+    #[command(
+        after_help = "Topics: edi/cmd/mute, edi/cmd/unmute, edi/cmd/ama (attach), edi/cmd/amd (detach), edi/cmd/volume\n\nExamples:\n  subraumctl audio mute hack\n  subraumctl audio attach cook\n  subraumctl audio volume make 60\n  subraumctl --dry-run audio volume elab 120 --raise-maximum"
+    )]
+    Audio(AudioArgs),
+
     /// Radiation emitters, sob sounds and the alert LED condition
     #[command(
         after_help = "Examples:\n  subraumctl alert radiation make\n  subraumctl alert sob noot-noot\n  subraumctl alert status --watch"
@@ -535,6 +548,26 @@ pub enum CliCommand {
         after_help = "Examples:\n  subraumctl heizung rooms\n  subraumctl heizung status\n  subraumctl heizung get hack make\n  subraumctl heizung set hack make 21.5 -d 120\n  subraumctl heizung set --all 20\n  subraumctl heizung status hack --watch"
     )]
     Heizung(HeizungArgs),
+
+    /// Shared food orders on the Pizzamat over EDI AMQP
+    ///
+    /// Publishes pizza-<operation> to exchange cmd and prints the service's
+    /// reply. A reply means the command arrived, not that it was accepted:
+    /// read it. Nothing is retried.
+    #[command(
+        visible_alias = "pizza",
+        after_help = "Examples:\n  subraumctl pizzamat status\n  subraumctl pizzamat services\n  subraumctl pizzamat --pizzamat-user alice start pizza-place\n  subraumctl pizzamat add Pizza Margherita\n  subraumctl pizzamat commit\n  subraumctl --dry-run pizzamat reset"
+    )]
+    Pizzamat(PizzamatArgs),
+
+    /// Search and play soundboard samples over EDI AMQP
+    ///
+    /// Publishes sobfind/sob to exchange cmd. `play` is confirmed by the
+    /// broker only; there is no reply that the sample was audible.
+    #[command(
+        after_help = "Examples:\n  subraumctl soundboard search noot\n  subraumctl soundboard play 'noot noot'\n  subraumctl --json soundboard search airhorn"
+    )]
+    Soundboard(SoundboardArgs),
 
     /// Read measured room temperature and humidity from InfluxDB
     #[command(
@@ -732,6 +765,171 @@ pub struct OutletArgs {
     /// Desired state
     #[arg(value_enum)]
     pub state: OnOff,
+}
+
+#[derive(Args, Debug)]
+pub struct AudioArgs {
+    #[command(subcommand)]
+    pub command: AudioCommand,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum AudioCommand {
+    /// Mute a room (edi/cmd/mute)
+    Mute {
+        #[arg(value_enum)]
+        room: AudioRoom,
+    },
+
+    /// Unmute a room (edi/cmd/unmute)
+    Unmute {
+        #[arg(value_enum)]
+        room: AudioRoom,
+    },
+
+    /// Attach a room to the audio master (edi/cmd/ama)
+    Attach {
+        #[arg(value_enum)]
+        room: AudioRoom,
+    },
+
+    /// Detach a room from the audio master (edi/cmd/amd)
+    Detach {
+        #[arg(value_enum)]
+        room: AudioRoom,
+    },
+
+    /// Set a room's volume in percent (edi/cmd/volume)
+    Volume {
+        #[arg(value_enum)]
+        room: AudioRoom,
+
+        /// Volume in percent (0..=100, or up to 200 with --raise-maximum)
+        #[arg(value_parser = clap::value_parser!(u8).range(0..=200))]
+        percent: u8,
+
+        /// Allow more than 100 percent
+        #[arg(long)]
+        raise_maximum: bool,
+    },
+}
+
+#[derive(Args, Debug)]
+pub struct PizzamatArgs {
+    #[command(flatten)]
+    pub options: PizzamatOpts,
+
+    #[command(subcommand)]
+    pub command: PizzamatCommand,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum PizzamatCommand {
+    /// Show the current orders (pizza-list)
+    #[command(visible_alias = "get", alias = "list")]
+    Status,
+
+    /// Show the known delivery services (pizza-services)
+    Services,
+
+    /// Start an order at a delivery service (pizza-init)
+    #[command(alias = "init")]
+    Start {
+        /// Delivery service name from `pizzamat services`
+        service: String,
+    },
+
+    /// Join the order, or mark your order as not finished (pizza-join)
+    Join,
+
+    /// Add food to your order; `default` adds your usual order (pizza-add)
+    Add {
+        /// Food, taken literally; several words are joined with spaces
+        #[arg(required = true)]
+        food: Vec<String>,
+    },
+
+    /// Remove all your items containing a case-sensitive substring (pizza-rm)
+    #[command(alias = "rm")]
+    Remove {
+        #[arg(required = true)]
+        food: Vec<String>,
+    },
+
+    /// Remove your entire order (pizza-clear)
+    Clear,
+
+    /// Mark your order as finished (pizza-commit)
+    Commit,
+
+    /// End ordering: mark the shared list as ordered (pizza-lock)
+    Lock,
+
+    /// Reopen ordering (pizza-unlock)
+    Unlock,
+
+    /// Delete everyone's orders and the session (pizza-reset)
+    Reset,
+
+    /// Set your usual order at a delivery service (pizza-set-default)
+    SetDefault {
+        /// Delivery service name (one word)
+        service: String,
+
+        #[arg(required = true)]
+        food: Vec<String>,
+    },
+
+    /// Add or update a delivery service (pizza-service-add)
+    ServiceAdd {
+        /// Service name
+        name: String,
+
+        /// Display name
+        #[arg(long, default_value = "-")]
+        display_name: String,
+
+        #[arg(long, default_value = "-")]
+        description: String,
+
+        #[arg(long, default_value = "-")]
+        order_url: String,
+
+        #[arg(long, default_value = "-")]
+        menu_url: String,
+    },
+
+    /// Delete a delivery service (pizza-service-rm)
+    #[command(alias = "service-rm")]
+    ServiceRemove {
+        /// Service name
+        service: String,
+    },
+}
+
+#[derive(Args, Debug)]
+pub struct SoundboardArgs {
+    #[command(flatten)]
+    pub options: SoundboardOpts,
+
+    #[command(subcommand)]
+    pub command: SoundboardCommand,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum SoundboardCommand {
+    /// List the samples matching a search text (sobfind)
+    #[command(alias = "find")]
+    Search {
+        /// Search text, sent literally
+        query: String,
+    },
+
+    /// Play one sample by its exact name (sob)
+    Play {
+        /// Sample name from `soundboard search`; quote names with spaces
+        sample: String,
+    },
 }
 
 #[derive(Args, Debug)]

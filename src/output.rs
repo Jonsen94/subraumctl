@@ -198,6 +198,14 @@ pub fn escape_control(text: &str) -> String {
     escaped
 }
 
+/// [`escape_control`] for multi-line replies: line breaks are kept.
+pub fn escape_control_lines(text: &str) -> String {
+    text.lines()
+        .map(escape_control)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 /// The URL without user name and password.
 pub fn redact_url(url: &str) -> String {
     match reqwest::Url::parse(url) {

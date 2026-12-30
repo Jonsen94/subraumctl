@@ -121,8 +121,8 @@ subraumctl --heizung-timeout 30 heizung status   # error: not a global option
 | `--smoothiesaur-url` | `smoothiesaur`, `tui`, `mcp` |
 | `--influx-url`, `--influx-timeout` | `climate`, `power`, `tui`, `mcp` |
 | `--heizung-amqp-url`, `--heizung-timeout` | `heizung`, `tui`, `mcp` |
-| `--soundboard-amqp-url`, `--soundboard-timeout` | `tui`, `mcp` |
-| `--pizzamat-amqp-url`, `--pizzamat-user`, `--pizzamat-debug`, `--pizzamat-timeout` | `tui`, `mcp` |
+| `--soundboard-amqp-url`, `--soundboard-timeout` | `soundboard`, `tui`, `mcp` |
+| `--pizzamat-amqp-url`, `--pizzamat-user`, `--pizzamat-debug`, `--pizzamat-timeout` | `pizzamat`, `tui`, `mcp` |
 | `--mpd-address`, `--mpd-password`, `--mpd-timeout` | `music`, `tui`, `mcp` |
 
 Each option can also be set through its environment variable,
@@ -139,10 +139,40 @@ Every timeout is given in seconds and range-checked: service timeouts and
 
 Every service's read command is called `status`, with `get` as an alias:
 `white-light`, `alert`, `smoothiesaur`, `heizung`, `climate`, `power` and
-`music` all accept both. `alert led` remains as an alias of `alert status`.
+`music` and `pizzamat` all accept both. `alert led` remains as an alias of
+`alert status`.
 
 `white-light apply` needs an explicit target: `--all` or one or more
 `--cell <ID>`.
 
 `--no-clean-session` resumes the broker-side session of a client id, so it
 requires `--client-id`.
+
+## Audio
+
+`subraumctl audio` sends the same MQTT messages as the TUI's Audio tab. Rooms
+are `hack`, `make`, `cook` and `elab`.
+
+```sh
+subraumctl audio mute hack
+subraumctl audio unmute hack
+subraumctl audio detach cook        # take the room off the audio master
+subraumctl audio attach cook
+subraumctl audio volume make 60
+subraumctl audio volume make 120 --raise-maximum
+```
+
+| Command | Topic | Payload |
+|---|---|---|
+| `mute <room>` | `edi/cmd/mute` | `{"args":"<room>","user":"subraumctl"}` |
+| `unmute <room>` | `edi/cmd/unmute` | same |
+| `attach <room>` | `edi/cmd/ama` | same |
+| `detach <room>` | `edi/cmd/amd` | same |
+| `volume <room> <percent>` | `edi/cmd/volume` | `{"args":"<room> <percent>%","user":"subraumctl"}` |
+
+Volume accepts 0–100 percent, or up to 200 with `--raise-maximum`. There is
+no audio status to read: the rooms do not report their state over MQTT.
+
+The other command groups have their own pages: [Pizzamat](pizzamat.md),
+[Soundboard](soundboard.md), [heating](heizung.md), [climate](climate.md),
+[power](power.md), [music](music.md) and [Strichliste](strichliste.md).

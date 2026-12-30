@@ -8,7 +8,7 @@ Rust CLI and keyboard-driven TUI for the subraum MQTT control system.
 > better.
 > I spend about $1 USD on it with deepseek.
 
-[Command line conventions: errors, exit codes and output](docs/cli.md)
+[Command line conventions: errors, dry runs, JSON output, option placement and audio commands](docs/cli.md)
 
 [MCP server usage and permissions](docs/mcp.md)
 
@@ -18,11 +18,11 @@ Rust CLI and keyboard-driven TUI for the subraum MQTT control system.
 
 [Power consumption readings in the CLI, TUI and MCP](docs/power.md)
 
-[Pizzamat ordering in the TUI and MCP](docs/pizzamat.md)
+[Pizzamat ordering in the CLI, TUI and MCP](docs/pizzamat.md)
 
 [MPD music playback and radio stations in the TUI, CLI and MCP](docs/music.md)
 
-[Searchable Soundboard tab over EDI AMQP](docs/soundboard.md)
+[Soundboard search and playback over EDI AMQP in the CLI and TUI](docs/soundboard.md)
 
 [Strichliste 0.11.0 accounts, payments and transfers in the CLI, TUI and MCP](docs/strichliste.md)
 
