@@ -13,6 +13,8 @@ mod music;
 mod network;
 mod pizzamat;
 mod power;
+#[cfg(feature = "user")]
+mod presence;
 #[cfg(test)]
 mod render_tests;
 mod safe_mode;
@@ -65,6 +67,8 @@ use crate::mqtt::{MqttCommand, MqttEvent, MqttOptions};
 use crate::smoothiesaur::{HttpCommand, HttpEvent};
 
 use self::app::App;
+#[cfg(feature = "user")]
+pub use self::presence::PresenceOptions;
 
 pub struct TuiOptions {
     pub mqtt: MqttOptions,
@@ -83,6 +87,8 @@ pub struct TuiOptions {
     pub heizung: subraumctl_heizung::Options,
     pub music: subraumctl_music::Options,
     pub soundboard: subraumctl_soundboard::Options,
+    #[cfg(feature = "user")]
+    pub presence: PresenceOptions,
     #[cfg(feature = "strichliste")]
     pub strichliste: subraumctl_strichliste::Options,
     pub influx: crate::influx::Options,
@@ -172,6 +178,22 @@ pub async fn run(options: TuiOptions) -> Result<()> {
         soundboard_event_tx,
     );
     app.soundboard.tx = Some(soundboard_tx);
+    let (presence_event_tx, presence_events) = mpsc::unbounded_channel::<PresenceEvent>();
+    #[cfg(feature = "user")]
+    {
+        let (tx, rx) = mpsc::unbounded_channel();
+        presence::spawn_worker(
+            app.options.presence.connection.clone(),
+            app.options.dry_run,
+            rx,
+            presence_event_tx,
+        );
+        app.presence.tx = Some(tx);
+        app.start_presence();
+    }
+    // Without presence the channel is closed and its branch stays inert.
+    #[cfg(not(feature = "user"))]
+    drop(presence_event_tx);
     let (strichliste_event_tx, strichliste_events) = mpsc::unbounded_channel::<StrichlisteEvent>();
     #[cfg(feature = "strichliste")]
     {
@@ -210,6 +232,7 @@ pub async fn run(options: TuiOptions) -> Result<()> {
         heizung: heizung_event_rx,
         music: music_event_rx,
         soundboard: soundboard_event_rx,
+        presence: presence_events,
         climate: climate_event_rx,
         power: power_event_rx,
         graphs: graph_event_rx,
@@ -220,6 +243,19 @@ pub async fn run(options: TuiOptions) -> Result<()> {
     while !app.should_quit {
         events.render(terminal.terminal_mut(), &mut app)?;
         events.pump(&mut app).await;
+    }
+
+    #[cfg(feature = "user")]
+    {
+        // Give the terminal back first: the logout waits for EDI, and its
+        // outcome is printed for the shell.
+        drop(terminal);
+        presence::logout_on_exit(
+            app.exit_logout(),
+            &app.options.presence.connection,
+            app.options.dry_run,
+        )
+        .await;
     }
 
     Ok(())
@@ -248,6 +284,12 @@ type StrichlisteEvent = strichliste::Event;
 #[cfg(not(feature = "strichliste"))]
 type StrichlisteEvent = std::convert::Infallible;
 
+#[cfg(feature = "user")]
+type PresenceEvent = presence::Event;
+/// Nothing sends on this channel in builds without presence.
+#[cfg(not(feature = "user"))]
+type PresenceEvent = std::convert::Infallible;
+
 /// Every channel the event loop listens on.
 struct Inbox {
     ui: UnboundedReceiver<UiEvent>,
@@ -257,6 +299,7 @@ struct Inbox {
     heizung: UnboundedReceiver<heizung::Event>,
     music: UnboundedReceiver<music::Event>,
     soundboard: UnboundedReceiver<soundboard::Event>,
+    presence: UnboundedReceiver<PresenceEvent>,
     climate: UnboundedReceiver<climate::Event>,
     power: UnboundedReceiver<power::Event>,
     graphs: UnboundedReceiver<graphs::Event>,
@@ -306,6 +349,7 @@ impl EventLoop {
             Some(event) = inbox.heizung.recv() => { app.handle_heizung_event(event); true }
             Some(event) = inbox.music.recv() => { app.handle_music_event(event); true }
             Some(event) = inbox.soundboard.recv() => { app.handle_soundboard_event(event); true }
+            Some(event) = inbox.presence.recv() => { handle_presence_event(app, event); true }
             Some(event) = inbox.climate.recv() => { app.handle_climate_event(event); true }
             Some(event) = inbox.power.recv() => { app.handle_power_event(event); true }
             Some(event) = inbox.graphs.recv() => { app.handle_graph_event(event); true }
@@ -344,6 +388,7 @@ impl EventLoop {
         drain!(heizung, |event| app.handle_heizung_event(event));
         drain!(music, |event| app.handle_music_event(event));
         drain!(soundboard, |event| app.handle_soundboard_event(event));
+        drain!(presence, |event| handle_presence_event(app, event));
         drain!(climate, |event| app.handle_climate_event(event));
         drain!(power, |event| app.handle_power_event(event));
         drain!(graphs, |event| app.handle_graph_event(event));
@@ -394,6 +439,16 @@ fn handle_strichliste_event(app: &mut App, event: StrichlisteEvent) {
     #[cfg(feature = "strichliste")]
     app.handle_strichliste_event(event);
     #[cfg(not(feature = "strichliste"))]
+    {
+        let _ = app;
+        match event {}
+    }
+}
+
+fn handle_presence_event(app: &mut App, event: PresenceEvent) {
+    #[cfg(feature = "user")]
+    app.handle_presence_event(event);
+    #[cfg(not(feature = "user"))]
     {
         let _ = app;
         match event {}
@@ -481,6 +536,7 @@ impl EventLoop {
             heizung: closed(),
             music: closed(),
             soundboard: closed(),
+            presence: closed(),
             climate: closed(),
             power: closed(),
             graphs: closed(),

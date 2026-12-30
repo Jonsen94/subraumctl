@@ -158,6 +158,8 @@ pub async fn run(cli: Cli) -> Result<()> {
         CliCommand::Heizung(args) => heizung(&global, args.command).await,
         CliCommand::Pizzamat(args) => pizzamat(&global, args.command).await,
         CliCommand::Soundboard(args) => soundboard(&global, args.command).await,
+        #[cfg(feature = "user")]
+        CliCommand::Presence(args) => crate::presence_cli::run(&global, args.command).await,
         CliCommand::Climate(args) => climate(&global, args.command).await,
         CliCommand::Power(args) => power(&global, args.command).await,
         CliCommand::Music(args) => music(&global, args.command).await,
@@ -1327,6 +1329,14 @@ async fn run_tui(global: GlobalArgs, args: TuiArgs) -> Result<()> {
         #[cfg(feature = "strichliste")]
         strichliste: crate::strichliste::Options::from(&global),
         soundboard: soundboard_options(&global),
+        #[cfg(feature = "user")]
+        presence: tui::PresenceOptions {
+            connection: crate::presence::Options::from(&global),
+            user: global.personal_user().map(str::to_owned),
+            auto_login: args.auto_login,
+            auto_login_allowed: auto_login_allowed(&global),
+            auto_logout: args.auto_logout,
+        },
         influx: crate::influx::Options::from(&global),
         #[cfg(feature = "netdetect")]
         network: crate::netdetect::Options::from(&global),
@@ -1336,6 +1346,15 @@ async fn run_tui(global: GlobalArgs, args: TuiArgs) -> Result<()> {
         dry_run: global.dry_run,
     };
     tui::run(options).await
+}
+
+/// Whether `tui --auto-login` may log the user in where subraumctl runs.
+///
+/// The one place to require more than the option itself, for example being
+/// inside the subraum network. Logging in by hand is not affected.
+#[cfg(feature = "user")]
+fn auto_login_allowed(_global: &GlobalArgs) -> bool {
+    true
 }
 
 fn apply_theme_color(

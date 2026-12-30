@@ -38,6 +38,9 @@ pub enum PendingCommand {
     /// Switching the station, which replaces the MPD queue.
     Music(subraumctl_music::Request),
     Soundboard(subraumctl_soundboard::Request),
+    /// Login and logout, which EDI announces in the room.
+    #[cfg(feature = "user")]
+    Presence(subraumctl_presence::Request),
     #[cfg(feature = "strichliste")]
     Strichliste(super::strichliste::Command),
 }
@@ -81,6 +84,17 @@ impl PendingCommand {
                 return vec![
                     "Play soundboard sample".into(),
                     format!("AMQP cmd/{} {}", request.command(), request.args()),
+                ];
+            }
+            #[cfg(feature = "user")]
+            Self::Presence(request) => {
+                return vec![
+                    format!(
+                        "{} {} (announced in the room)",
+                        request.command(),
+                        request.user()
+                    ),
+                    format!("AMQP cmd/{}", request.command()),
                 ];
             }
             #[cfg(feature = "strichliste")]

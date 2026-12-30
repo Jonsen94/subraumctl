@@ -270,6 +270,11 @@ fn global_shortcuts_sidebar_and_status_rendering_remain_consistent() {
     assert_eq!(app.section, Section::Overview);
     app.zone = FocusZone::Sidebar;
     press(&mut app, KeyCode::End);
+    #[cfg(feature = "user")]
+    {
+        assert_eq!(app.section, Section::Presence);
+        press(&mut app, KeyCode::Up);
+    }
     #[cfg(feature = "strichliste")]
     {
         assert_eq!(app.section, Section::Strichliste);

@@ -6,6 +6,8 @@
 //! commands and re-exports the others under their short names.
 
 pub mod commands;
+#[cfg(feature = "user")]
+mod presence_cli;
 #[cfg(feature = "strichliste")]
 mod strichliste_cli;
 
@@ -25,6 +27,8 @@ pub use subraumctl_music as music;
 pub use subraumctl_netdetect as netdetect;
 pub use subraumctl_pizzamat as pizzamat;
 pub use subraumctl_power as power;
+#[cfg(feature = "user")]
+pub use subraumctl_presence as presence;
 pub use subraumctl_smoothiesaur as smoothiesaur;
 pub use subraumctl_soundboard as soundboard;
 #[cfg(feature = "strichliste")]

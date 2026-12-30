@@ -37,6 +37,15 @@ pub(crate) fn options(view: TuiView) -> TuiOptions {
         },
         music: subraumctl_music::Options::default(),
         soundboard: subraumctl_soundboard::Options::default(),
+        #[cfg(feature = "user")]
+        presence: super::PresenceOptions {
+            // Never the real service: a login there is announced in the room.
+            connection: subraumctl_presence::Options {
+                amqp_url: "invalid://unused".into(),
+                timeout: Duration::from_secs(1),
+            },
+            ..super::PresenceOptions::default()
+        },
         #[cfg(feature = "strichliste")]
         strichliste: subraumctl_strichliste::Options::default(),
         influx: crate::influx::Options::default(),

@@ -195,6 +195,21 @@ const CONTENT_SOUNDBOARD: &[KeyBinding] = &[
     help_only("Ctrl+C", "quit"),
 ];
 
+#[cfg(feature = "user")]
+const CONTENT_PRESENCE: &[KeyBinding] = &[
+    key("↑ ↓", "action"),
+    key("Enter", "run"),
+    long(
+        "l o",
+        "login/logout (announced in the room)",
+        "login/logout",
+    ),
+    long("e u", "set/remove ETA", "ETA set/remove"),
+    long("PgUp PgDn", "scroll the list", "scroll"),
+    help_only("r", "read who is here"),
+    help_only("Esc", "cancel ETA input"),
+];
+
 const CONTENT_PIZZAMAT: &[KeyBinding] = &[
     key("↑ ↓", "action"),
     long("Enter", "run / edit", "run/edit"),
@@ -248,6 +263,8 @@ pub fn section_bindings(section: Section) -> &'static [KeyBinding] {
         #[cfg(feature = "strichliste")]
         Section::Strichliste => CONTENT_STRICHLISTE,
         Section::Soundboard => CONTENT_SOUNDBOARD,
+        #[cfg(feature = "user")]
+        Section::Presence => CONTENT_PRESENCE,
         Section::Pizzamat => CONTENT_PIZZAMAT,
     }
 }
@@ -339,6 +356,13 @@ pub fn help_text() -> String {
     text.push_str("  Soundboard playback requires safe-mode confirmation; searches do not.\n");
     #[cfg(feature = "strichliste")]
     text.push_str("  Payments and transfers use safe-mode confirmation; reads do not.\n");
+    #[cfg(feature = "user")]
+    {
+        text.push_str("\nPresence\n");
+        text.push_str("  EDI announces every login and logout in the room: speech, a chat\n");
+        text.push_str("  message and per-user scripts. Safe mode confirms both; ETAs and the\n");
+        text.push_str("  list are not confirmed. --auto-login and --auto-logout do not ask.\n");
+    }
     text
 }
 

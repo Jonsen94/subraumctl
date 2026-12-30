@@ -10,6 +10,8 @@ use subraumctl_influx as influx;
 use subraumctl_mqtt::{self as mqtt, action};
 use subraumctl_music as music;
 use subraumctl_pizzamat as pizzamat;
+#[cfg(feature = "user")]
+use subraumctl_presence as presence;
 use subraumctl_smoothiesaur as smoothiesaur;
 use subraumctl_soundboard as soundboard;
 #[cfg(feature = "strichliste")]
@@ -68,6 +70,8 @@ const INFLUX: &str = "InfluxDB options";
 const HEIZUNG: &str = "Heizung options";
 const SOUNDBOARD: &str = "Soundboard options";
 const PIZZAMAT: &str = "Pizzamat options";
+#[cfg(feature = "user")]
+const PRESENCE: &str = "Presence options";
 const MPD: &str = "MPD options";
 
 /// Options every command accepts, before or after the command name.
@@ -319,6 +323,8 @@ impl Cli {
             CliCommand::Heizung(args) => services.heizung = args.options.clone(),
             CliCommand::Pizzamat(args) => services.pizzamat = args.options.clone(),
             CliCommand::Soundboard(args) => services.soundboard = args.options.clone(),
+            #[cfg(feature = "user")]
+            CliCommand::Presence(args) => services.presence = args.options.clone(),
             CliCommand::Climate(args) => services.influx = args.options.clone(),
             CliCommand::Power(args) => services.influx = args.options.clone(),
             CliCommand::Music(args) => services.mpd = args.options.clone(),
@@ -350,6 +356,10 @@ pub struct ServiceArgs {
 
     #[command(flatten)]
     pub pizzamat: PizzamatOpts,
+
+    #[cfg(feature = "user")]
+    #[command(flatten)]
+    pub presence: PresenceOpts,
 
     #[command(flatten)]
     pub mpd: MpdOpts,
@@ -561,6 +571,41 @@ impl Default for PizzamatOpts {
     }
 }
 
+#[cfg(feature = "user")]
+#[derive(Args, Clone, Debug)]
+pub struct PresenceOpts {
+    /// Presence EDI AMQP endpoint (independent of MQTT and other EDI services)
+    #[arg(
+        long,
+        global = true,
+        env = "SUBRAUMCTL_PRESENCE_AMQP_URL",
+        default_value = crate::presence::DEFAULT_AMQP_URL,
+        help_heading = PRESENCE
+    )]
+    pub presence_amqp_url: String,
+
+    /// Presence request timeout in seconds (1..=120)
+    #[arg(
+        long,
+        global = true,
+        env = "SUBRAUMCTL_PRESENCE_TIMEOUT",
+        default_value_t = 15,
+        value_parser = clap::value_parser!(u64).range(1..=120),
+        help_heading = PRESENCE
+    )]
+    pub presence_timeout: u64,
+}
+
+#[cfg(feature = "user")]
+impl Default for PresenceOpts {
+    fn default() -> Self {
+        Self {
+            presence_amqp_url: crate::presence::DEFAULT_AMQP_URL.into(),
+            presence_timeout: 15,
+        }
+    }
+}
+
 #[derive(Args, Clone, Debug)]
 pub struct MpdOpts {
     /// MPD server address (host or host:port; port defaults to 6600)
@@ -700,6 +745,17 @@ pub enum CliCommand {
         after_help = "Examples:\n  subraumctl soundboard search noot\n  subraumctl soundboard play 'noot noot'\n  subraumctl --json soundboard search airhorn"
     )]
     Soundboard(SoundboardArgs),
+
+    /// Log in and out of the subraum, announce an ETA, list who is there
+    ///
+    /// Publishes login, logout, ul, eta or uneta to exchange cmd as --user and
+    /// prints EDI's reply. EDI announces every login and logout in the room
+    /// (speech, chat, per-user scripts). Everything but `list` needs --user.
+    #[cfg(feature = "user")]
+    #[command(
+        after_help = "Examples:\n  subraumctl presence list\n  subraumctl --user alice presence login\n  subraumctl --user alice presence eta 18:30\n  subraumctl --user alice presence uneta\n  subraumctl --user alice presence logout\n  subraumctl --json presence ul"
+    )]
+    Presence(PresenceArgs),
 
     /// Read measured room temperature and humidity from InfluxDB
     #[command(
@@ -1089,6 +1145,39 @@ pub enum SoundboardCommand {
     },
 }
 
+#[cfg(feature = "user")]
+#[derive(Args, Debug)]
+pub struct PresenceArgs {
+    #[command(flatten)]
+    pub options: PresenceOpts,
+
+    #[command(subcommand)]
+    pub command: PresenceCommand,
+}
+
+#[cfg(feature = "user")]
+#[derive(Subcommand, Debug)]
+pub enum PresenceCommand {
+    /// Log in as --user; EDI greets you audibly in the room (login)
+    Login,
+
+    /// Log out --user; EDI announces it in the room (logout)
+    Logout,
+
+    /// List who is logged in and who announced an ETA (ul)
+    #[command(visible_alias = "ul")]
+    List,
+
+    /// Announce when --user will arrive (eta)
+    Eta {
+        /// Time of day: HHMM, HH:MM, HH:MM:SS or HHMMSS
+        time: String,
+    },
+
+    /// Withdraw the ETA of --user (uneta)
+    Uneta,
+}
+
 #[derive(Args, Debug)]
 pub struct AlertArgs {
     #[command(subcommand)]
@@ -1407,6 +1496,9 @@ pub enum TuiView {
     Music,
     /// Search and play soundboard samples over EDI AMQP
     Soundboard,
+    /// Who is logged in, ETAs, login and logout over EDI AMQP
+    #[cfg(feature = "user")]
+    Presence,
     /// Strichliste balance, purchase rank, payments and transfers
     #[cfg(feature = "strichliste")]
     Strichliste,
@@ -1445,6 +1537,17 @@ pub struct TuiArgs {
     /// Start with safe mode disabled (commands send without confirmation)
     #[arg(long)]
     pub no_safe_mode: bool,
+
+    /// Log --user in when the TUI starts; EDI greets you audibly in the room
+    #[cfg(feature = "user")]
+    #[arg(long, env = "SUBRAUMCTL_AUTO_LOGIN")]
+    pub auto_login: bool,
+
+    /// Log --user out when the TUI exits, if this TUI logged them in;
+    /// EDI announces the logout in the room
+    #[cfg(feature = "user")]
+    #[arg(long, env = "SUBRAUMCTL_AUTO_LOGOUT")]
+    pub auto_logout: bool,
 
     /// Theme preset [default: the saved theme's preset, else dark]
     ///
@@ -1631,6 +1734,16 @@ impl From<&GlobalArgs> for subraumctl_netdetect::Options {
     }
 }
 
+#[cfg(feature = "user")]
+impl From<&GlobalArgs> for crate::presence::Options {
+    fn from(global: &GlobalArgs) -> Self {
+        Self {
+            amqp_url: global.services.presence.presence_amqp_url.clone(),
+            timeout: Duration::from_secs(global.services.presence.presence_timeout),
+        }
+    }
+}
+
 #[cfg(feature = "strichliste")]
 impl From<&GlobalArgs> for crate::strichliste::Options {
     fn from(global: &GlobalArgs) -> Self {
@@ -1735,6 +1848,50 @@ mod tests {
             assert_eq!(soundboard, "amqp://soundboard");
             assert_ne!(soundboard, services.pizzamat.pizzamat_amqp_url);
             assert_ne!(soundboard, services.heizung.heizung_amqp_url);
+        }
+    }
+
+    #[test]
+    fn presence_is_part_of_the_user_feature() {
+        let list = Cli::try_parse_from(["subraumctl", "presence", "ul"]);
+        let tui = Cli::try_parse_from(["subraumctl", "tui", "--auto-login", "--auto-logout"]);
+        #[cfg(not(feature = "user"))]
+        assert!(list.is_err() && tui.is_err());
+        #[cfg(feature = "user")]
+        {
+            assert!(matches!(
+                list.unwrap().command,
+                CliCommand::Presence(PresenceArgs {
+                    command: PresenceCommand::List,
+                    ..
+                })
+            ));
+            assert!(matches!(
+                tui.unwrap().command,
+                CliCommand::Tui(TuiArgs {
+                    auto_login: true,
+                    auto_logout: true,
+                    ..
+                })
+            ));
+            // Both are off unless asked for, and the name is never changed.
+            let cli = Cli::try_parse_from([
+                "subraumctl",
+                "--user",
+                " Alice B. ",
+                "presence",
+                "eta",
+                "18:30",
+                "--presence-timeout",
+                "7",
+            ])
+            .unwrap();
+            let global = cli.resolved_global();
+            assert_eq!(global.personal_user(), Some(" Alice B. "));
+            assert_eq!(global.services.presence.presence_timeout, 7);
+            assert!(
+                Cli::try_parse_from(["subraumctl", "--presence-timeout", "7", "status"]).is_err()
+            );
         }
     }
 

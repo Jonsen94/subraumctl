@@ -422,9 +422,9 @@ mod tests {
         assert_eq!(Section::Soundboard.bit(), 0x4000);
         assert_eq!(
             Section::ALL.len(),
-            15 + cfg!(feature = "strichliste") as usize
+            15 + cfg!(feature = "strichliste") as usize + cfg!(feature = "user") as usize
         );
-        #[cfg(not(feature = "strichliste"))]
+        #[cfg(not(any(feature = "strichliste", feature = "user")))]
         assert_eq!(Section::Soundboard.next(), Section::Overview);
         #[cfg(feature = "strichliste")]
         assert_eq!(Section::Soundboard.next(), Section::Strichliste);

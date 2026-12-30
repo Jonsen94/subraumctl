@@ -59,10 +59,13 @@ pub enum Section {
     Soundboard,
     #[cfg(feature = "strichliste")]
     Strichliste,
+    #[cfg(feature = "user")]
+    Presence,
 }
 
 impl Section {
-    pub const ALL: [Self; 15 + cfg!(feature = "strichliste") as usize] = [
+    pub const ALL: [Self;
+        15 + cfg!(feature = "strichliste") as usize + cfg!(feature = "user") as usize] = [
         Self::Overview,
         Self::Lighting,
         Self::WhiteLight,
@@ -80,6 +83,8 @@ impl Section {
         Self::Soundboard,
         #[cfg(feature = "strichliste")]
         Self::Strichliste,
+        #[cfg(feature = "user")]
+        Self::Presence,
     ];
 
     pub fn index(self) -> usize {
@@ -101,6 +106,9 @@ impl Section {
             Self::Soundboard => 14,
             #[cfg(feature = "strichliste")]
             Self::Strichliste => 15,
+            // The last tab, after Strichliste when that is built in.
+            #[cfg(feature = "user")]
+            Self::Presence => 15 + cfg!(feature = "strichliste") as usize,
         }
     }
 
@@ -127,6 +135,8 @@ impl Section {
             Self::Soundboard => "Soundboard",
             #[cfg(feature = "strichliste")]
             Self::Strichliste => "Strichliste",
+            #[cfg(feature = "user")]
+            Self::Presence => "Presence",
         }
     }
 
@@ -157,6 +167,8 @@ impl Section {
             TuiView::Soundboard => Self::Soundboard,
             #[cfg(feature = "strichliste")]
             TuiView::Strichliste => Self::Strichliste,
+            #[cfg(feature = "user")]
+            TuiView::Presence => Self::Presence,
         }
     }
 }
@@ -505,6 +517,8 @@ pub struct App {
     pub music_tx: Option<UnboundedSender<subraumctl_music::Request>>,
     pub music: super::music::State,
     pub soundboard: super::soundboard::State,
+    #[cfg(feature = "user")]
+    pub presence: super::presence::State,
     #[cfg(feature = "strichliste")]
     pub strichliste: super::strichliste::State,
     pub network: super::network::State,
@@ -579,6 +593,8 @@ impl App {
             music_tx: None,
             music: super::music::State::default(),
             soundboard: super::soundboard::State::default(),
+            #[cfg(feature = "user")]
+            presence: super::presence::State::default(),
             #[cfg(feature = "strichliste")]
             strichliste: super::strichliste::State::default(),
             network: super::network::State::default(),
@@ -1013,6 +1029,8 @@ impl App {
             Section::Soundboard => self.handle_soundboard_click(mouse, double_click),
             #[cfg(feature = "strichliste")]
             Section::Strichliste => self.handle_strichliste_click(mouse, double_click),
+            #[cfg(feature = "user")]
+            Section::Presence => self.handle_presence_click(mouse, double_click),
         }
     }
 
@@ -1054,6 +1072,15 @@ impl App {
             && self.soundboard.editing
         {
             self.handle_soundboard_input(key);
+            return;
+        }
+        #[cfg(feature = "user")]
+        if self.popup.is_none()
+            && self.section == Section::Presence
+            && self.zone == FocusZone::Content
+            && self.presence.eta.is_some()
+        {
+            self.handle_presence_input(key);
             return;
         }
         if self.popup.is_none() && self.text_input.is_some() && !ctrl {
@@ -1630,6 +1657,8 @@ impl App {
             Section::Soundboard => self.handle_soundboard_key(key),
             #[cfg(feature = "strichliste")]
             Section::Strichliste => self.handle_strichliste_key(key),
+            #[cfg(feature = "user")]
+            Section::Presence => self.handle_presence_key(key),
         }
     }
 
@@ -2024,6 +2053,8 @@ impl App {
             PendingCommand::Soundboard(request) => self.send_soundboard(request),
             #[cfg(feature = "strichliste")]
             PendingCommand::Strichliste(request) => self.send_strichliste(request),
+            #[cfg(feature = "user")]
+            PendingCommand::Presence(request) => self.send_presence(request),
         }
     }
 
@@ -2322,6 +2353,10 @@ impl App {
         if section != self.section {
             self.strichliste.form = None;
         }
+        #[cfg(feature = "user")]
+        if section != self.section {
+            self.presence.eta = None;
+        }
         self.section = section;
         self.text_input = None;
         self.traffic_selected = None;
@@ -2336,6 +2371,8 @@ impl App {
         self.maybe_refresh_music();
         #[cfg(feature = "strichliste")]
         self.maybe_refresh_strichliste();
+        #[cfg(feature = "user")]
+        self.maybe_refresh_presence();
     }
 
     fn go_back(&mut self) {
@@ -2419,6 +2456,8 @@ impl App {
             Section::Soundboard => self.refresh_soundboard(),
             #[cfg(feature = "strichliste")]
             Section::Strichliste => self.refresh_strichliste(),
+            #[cfg(feature = "user")]
+            Section::Presence => self.refresh_presence(),
             Section::Overview
             | Section::Lighting
             | Section::Outlets

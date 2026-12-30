@@ -254,6 +254,28 @@ fn load(app: &mut App) {
         }),
     });
 
+    #[cfg(feature = "user")]
+    app.handle_presence_event(super::presence::Event {
+        request: subraumctl_presence::Request::list("someone").unwrap(),
+        result: Ok(subraumctl_presence::Response::List(
+            subraumctl_presence::Listing {
+                entries: Some(
+                    (0..40i64)
+                        .map(|index| {
+                            let time = chrono::DateTime::from_timestamp(1_798_646_400 + index, 0);
+                            subraumctl_presence::Entry {
+                                user: format!("someone with a fairly long name {index}"),
+                                since: time.filter(|_| index % 2 == 0),
+                                eta: time.filter(|_| index % 2 == 1),
+                            }
+                        })
+                        .collect(),
+                ),
+                message: "Logged in: someone".into(),
+            },
+        )),
+    });
+
     #[cfg(feature = "strichliste")]
     app.handle_strichliste_event(super::strichliste::Event {
         command: super::strichliste::Command::Refresh,
@@ -292,6 +314,10 @@ fn fail(app: &mut App) {
     app.heizung.message = error.into();
     app.music.error = Some(error.into());
     app.soundboard.error = Some(error.into());
+    #[cfg(feature = "user")]
+    {
+        app.presence.error = Some(error.into());
+    }
     app.smoothie.http_error = Some(error.into());
     #[cfg(feature = "strichliste")]
     {

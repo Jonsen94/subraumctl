@@ -158,5 +158,7 @@ fn description(section: Section) -> &'static str {
         Section::Soundboard => "search and play EDI sound samples",
         #[cfg(feature = "strichliste")]
         Section::Strichliste => "balance, purchase rank, payments and transfers",
+        #[cfg(feature = "user")]
+        Section::Presence => "who is here, ETAs, login and logout",
     }
 }

@@ -47,6 +47,8 @@ pub enum Hit {
     ThemeRoles,
     SoundboardSearch,
     SoundboardResults,
+    #[cfg(feature = "user")]
+    PresenceActions,
     #[cfg(feature = "strichliste")]
     StrichlisteList,
 }
