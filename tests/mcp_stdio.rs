@@ -102,6 +102,8 @@ fn real_stdio_keeps_warnings_and_paho_trace_off_the_protocol_stream() {
             "pizzamat_services",
             "power_history",
             "power_status",
+            #[cfg(feature = "user")]
+            "presence_list",
             "publish",
             "smoothiesaur_status",
             "status",

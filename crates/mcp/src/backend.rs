@@ -35,6 +35,13 @@ pub(super) trait Backend: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Value>> + Send {
         async { Err(eyre!("Strichliste is not configured")) }
     }
+    #[cfg(feature = "user")]
+    fn presence_list(
+        &self,
+        _context: RequestContext<RoleServer>,
+    ) -> impl Future<Output = Result<Value>> + Send {
+        async { Err(eyre!("presence is not configured")) }
+    }
     fn history(
         &self,
         domain: crate::history::Domain,
@@ -148,6 +155,11 @@ pub(super) struct DeviceBackend {
     pizzamat_edi: crate::edi::Client,
     // Keeps its MPD connection between calls; the gate already serializes them.
     music: Mutex<crate::music::Client>,
+    #[cfg(feature = "user")]
+    presence: crate::edi::Client,
+    /// The sender name of the list request; the list is the same for everyone.
+    #[cfg(feature = "user")]
+    presence_user: String,
     #[cfg(feature = "strichliste")]
     strichliste: crate::strichliste::Options,
     // Built on first use, as it needs a configured user.
@@ -184,6 +196,10 @@ impl DeviceBackend {
             music: Mutex::new(crate::music::Client::new(crate::music::Options::from(
                 global,
             ))),
+            #[cfg(feature = "user")]
+            presence: crate::presence::transport::client(&crate::presence::Options::from(global)),
+            #[cfg(feature = "user")]
+            presence_user: global.user_name().to_owned(),
             #[cfg(feature = "strichliste")]
             strichliste: crate::strichliste::Options::from(global),
             #[cfg(feature = "strichliste")]
@@ -308,6 +324,30 @@ impl Backend for DeviceBackend {
             result = crate::climate::read(&self.influx, mode) => result.map(|snapshot| snapshot.json()),
             _ = context.ct.cancelled() => Err(eyre!("request cancelled")),
         }
+    }
+
+    #[cfg(feature = "user")]
+    async fn presence_list(&self, context: RequestContext<RoleServer>) -> Result<Value> {
+        use crate::presence::{Request, Response, transport};
+        let _guard = tokio::select! {
+            guard = self.gate.lock() => guard,
+            _ = context.ct.cancelled() => return Err(eyre!("request cancelled")),
+        };
+        ensure!(!context.ct.is_cancelled(), "request cancelled");
+        let request = Request::list(&self.presence_user)?;
+        if self.dry_run {
+            return Ok(json!({"command": request.command(), "payload": request.preview()}));
+        }
+        // Finish the bounded exchange and remove its reply queue even if the
+        // caller cancels.
+        let mut list = match transport::execute_with(&self.presence, &request, false).await? {
+            Response::List(listing) => listing.json(),
+            _ => return Err(eyre!("unexpected presence reply")),
+        };
+        // Names and the service text come from other people.
+        bound_strings(&mut list["users"], MAX_FIELD_CHARS);
+        bound_strings(&mut list["message"], MAX_REPLY_CHARS);
+        Ok(list)
     }
 
     async fn heizung(

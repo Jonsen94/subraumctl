@@ -22,6 +22,8 @@ use subraumctl_mqtt::{self as mqtt, action, decode, white_light};
 use subraumctl_music as music;
 use subraumctl_pizzamat as pizzamat;
 use subraumctl_power as power;
+#[cfg(feature = "user")]
+use subraumctl_presence as presence;
 use subraumctl_smoothiesaur as smoothiesaur;
 #[cfg(feature = "strichliste")]
 use subraumctl_strichliste as strichliste;
@@ -72,7 +74,7 @@ Tool groups, by name prefix: dmx (coloured light animations), white_light_* (cei
 cells), alert_* (alert state, beacon, sounds), system_telinit (room systems on/off), heizung_* \
 (heating targets), climate_* (measured temperature and humidity), power_* (electricity meter), \
 music_* (MPD playback), pizzamat_* (shared food orders), strichliste_* (the operator's own \
-drinks account), smoothiesaur_* (laser cutter), outlet (mains outlets), status (connectivity), \
+drinks account), presence_list (who is logged in at the space), smoothiesaur_* (laser cutter), outlet (mains outlets), status (connectivity), \
 publish (raw MQTT).
 
 Permissions: the operator sets each group to read-only (the default), read-write or disabled. \
@@ -282,5 +284,7 @@ mod tests;
 mod history_tests;
 #[cfg(test)]
 mod music_tests;
+#[cfg(all(test, feature = "user"))]
+mod presence_tests;
 #[cfg(all(test, feature = "strichliste"))]
 mod strichliste_tests;

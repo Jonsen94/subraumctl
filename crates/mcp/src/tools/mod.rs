@@ -10,6 +10,8 @@ mod music;
 mod opt_in;
 mod pizzamat;
 mod power;
+#[cfg(feature = "user")]
+mod presence;
 mod reads;
 #[cfg(feature = "strichliste")]
 mod strichliste;
@@ -154,6 +156,8 @@ pub(super) fn register<B: super::backend::Backend>(
     #[cfg(feature = "strichliste")]
     strichliste::register(server, backend.clone())?;
     pizzamat::register(server, backend.clone())?;
+    #[cfg(feature = "user")]
+    presence::register(server, backend.clone())?;
     reads::register(server, backend)?;
     add(
         server,

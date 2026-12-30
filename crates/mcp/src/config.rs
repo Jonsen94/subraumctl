@@ -40,10 +40,11 @@ pub enum Group {
     Pizzamat,
     Music,
     Strichliste,
+    Presence,
 }
 
 impl Group {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Dmx,
         Self::WhiteLight,
         Self::Outlet,
@@ -58,6 +59,7 @@ impl Group {
         Self::Pizzamat,
         Self::Music,
         Self::Strichliste,
+        Self::Presence,
     ];
 
     pub fn name(self) -> &'static str {
@@ -76,6 +78,7 @@ impl Group {
             Self::Pizzamat => "pizzamat",
             Self::Music => "music",
             Self::Strichliste => "strichliste",
+            Self::Presence => "presence",
         }
     }
 
@@ -93,8 +96,14 @@ impl Group {
                     | Self::Pizzamat
                     | Self::Music
                     | Self::Strichliste
+                    | Self::Presence
             ),
-            Access::Write => !matches!(self, Self::Status | Self::Climate | Self::Power),
+            // Presence is read-only on purpose: a login is announced in the
+            // room and belongs to a person, not to an agent.
+            Access::Write => !matches!(
+                self,
+                Self::Status | Self::Climate | Self::Power | Self::Presence
+            ),
         }
     }
 
@@ -116,7 +125,8 @@ impl Group {
             | Self::Power
             | Self::Pizzamat
             | Self::Music
-            | Self::Strichliste => Permission::Read,
+            | Self::Strichliste
+            | Self::Presence => Permission::Read,
         }
     }
 }

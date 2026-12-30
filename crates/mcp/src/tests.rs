@@ -762,6 +762,8 @@ async fn read_only_groups_expose_bounded_reads_without_topic_or_watch_arguments(
         assert_eq!(names, [
             "alert_led", "climate_history", "climate_status", "heizung_rooms",
             "heizung_status", "music_stations", "music_status", "power_history", "power_status",
+            #[cfg(feature = "user")]
+            "presence_list",
             "smoothiesaur_status", "status",
             #[cfg(feature = "strichliste")]
             "strichliste_balance",
