@@ -7,6 +7,7 @@ use ratatui::widgets::{Clear, LineGauge, List, ListItem, Paragraph};
 
 use crate::color::{Theme, ThemeRole, color_to_hex};
 use crate::tui::app::{App, FocusZone};
+use crate::tui::hits::{Hit, list_rows};
 use crate::tui::theme::ColorPicker;
 
 use super::{focused_border, list_state, panel, selection_style};
@@ -40,7 +41,10 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         )
         .highlight_style(selection_style(&app.theme))
         .highlight_symbol("> ");
-    frame.render_stateful_widget(list, rows[0], &mut list_state(Some(app.theme_view.focus)));
+    let mut state = list_state(Some(app.theme_view.focus));
+    frame.render_stateful_widget(list, rows[0], &mut state);
+    app.hits
+        .set_rows(Hit::ThemeRoles, list_rows(rows[0]), state.offset());
 
     let hint = vec![
         Line::from("Enter opens the keyboard color picker for the selected role."),

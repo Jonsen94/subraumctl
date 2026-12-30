@@ -5,6 +5,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{List, ListItem, Paragraph};
 
 use crate::tui::app::{App, FocusZone};
+use crate::tui::hits::{Hit, list_rows};
 
 use super::{focused_border, list_state, panel, selection_style};
 
@@ -45,5 +46,8 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         )
         .highlight_style(selection_style(&app.theme))
         .highlight_symbol("> ");
-    frame.render_stateful_widget(list, rows[1], &mut list_state(Some(app.system.focus)));
+    let mut state = list_state(Some(app.system.focus));
+    frame.render_stateful_widget(list, rows[1], &mut state);
+    app.hits
+        .set_rows(Hit::SystemActions, list_rows(rows[1]), state.offset());
 }

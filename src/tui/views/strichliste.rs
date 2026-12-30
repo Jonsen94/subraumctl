@@ -7,10 +7,11 @@ use ratatui::{
 };
 
 use super::super::app::{App, FocusZone};
+use super::super::hits::{Hit, list_rows};
 use super::super::strichliste::{ACTIONS, Step};
 use super::{focused_border, list_state, panel, selection_style};
 
-pub(crate) fn areas(area: Rect) -> std::rc::Rc<[Rect]> {
+fn areas(area: Rect) -> std::rc::Rc<[Rect]> {
     Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -22,7 +23,7 @@ pub(crate) fn areas(area: Rect) -> std::rc::Rc<[Rect]> {
         .split(area)
 }
 
-pub(crate) fn search_areas(area: Rect) -> std::rc::Rc<[Rect]> {
+fn search_areas(area: Rect) -> std::rc::Rc<[Rect]> {
     Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(3), Constraint::Min(3)])
@@ -120,6 +121,11 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
                     parts[1],
                     &mut form.selection,
                 );
+                app.hits.set_rows(
+                    Hit::StrichlisteList,
+                    list_rows(parts[1]),
+                    form.selection.offset(),
+                );
             }
         } else {
             let label = match form.step {
@@ -204,6 +210,11 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
                     rows[2],
                     &mut state.transaction_selection,
                 );
+                app.hits.set_rows(
+                    Hit::StrichlisteList,
+                    list_rows(rows[2]),
+                    state.transaction_selection.offset(),
+                );
             }
             transactions => {
                 frame.render_widget(
@@ -227,6 +238,9 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
             rows[2],
             &mut list_state(Some(state.focus)),
         );
+        // All actions always fit, so the list never scrolls.
+        app.hits
+            .set_rows(Hit::StrichlisteList, list_rows(rows[2]), 0);
     }
     frame.render_widget(
         Paragraph::new(if state.show_transactions {

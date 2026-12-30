@@ -215,21 +215,14 @@ impl App {
     pub(super) fn handle_soundboard_click(
         &mut self,
         mouse: crossterm::event::MouseEvent,
-        area: ratatui::layout::Rect,
         double_click: bool,
     ) {
-        let rows = super::views::soundboard::areas(area);
-        let point = ratatui::layout::Position::new(mouse.column, mouse.row);
-        if rows[0].contains(point) {
+        use super::hits::Hit;
+        let (column, row) = (mouse.column, mouse.row);
+        if self.hits.contains(Hit::SoundboardSearch, column, row) {
             self.soundboard.focus = 0;
             self.soundboard.editing = true;
-        } else if rows[3].contains(point)
-            && mouse.row > rows[3].y
-            && mouse.row < rows[3].bottom().saturating_sub(1)
-        {
-            let height = rows[3].height.saturating_sub(2) as usize;
-            let start = self.soundboard.focus.saturating_sub(height.max(1));
-            let index = start + mouse.row.saturating_sub(rows[3].y + 1) as usize;
+        } else if let Some(index) = self.hits.row(Hit::SoundboardResults, column, row) {
             if index < self.soundboard.matches.len() {
                 self.soundboard.editing = false;
                 self.soundboard.focus = index + 1;
@@ -477,18 +470,15 @@ mod tests {
         let (mut app, mut rx, _) = app();
         app.soundboard.editing = false;
         results(&mut app);
-        let area = ratatui::layout::Rect::new(0, 0, 100, 40);
         for (column, sends) in [(15, false), (25, true)] {
             press(&mut app, KeyCode::Enter);
-            app.handle_mouse(
-                MouseEvent {
-                    kind: MouseEventKind::Down(MouseButton::Left),
-                    column,
-                    row: 14,
-                    modifiers: KeyModifiers::NONE,
-                },
-                area,
-            );
+            testing::render(&mut app, 100, 40);
+            app.handle_mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column,
+                row: 14,
+                modifiers: KeyModifiers::NONE,
+            });
             if sends {
                 assert_eq!(rx.try_recv().unwrap(), Request::play(" sample 0 ").unwrap());
             } else {

@@ -5,6 +5,7 @@ mod climate;
 mod events;
 mod graphs;
 mod heizung;
+mod hits;
 mod keymap;
 mod music;
 mod pizzamat;
@@ -259,10 +260,9 @@ impl EventLoop {
     /// Wait for one event or tick, then handle everything else that is
     /// already queued (up to [`DRAIN_LIMIT`]) so the caller draws once.
     async fn pump(&mut self, app: &mut App) {
-        let area = self.area;
         let inbox = &mut self.inbox;
         let handled_event = tokio::select! {
-            Some(event) = inbox.ui.recv() => { handle_ui_event(app, event, area); true }
+            Some(event) = inbox.ui.recv() => { handle_ui_event(app, event); true }
             Some(event) = inbox.mqtt.recv() => { app.handle_mqtt_event(event); true }
             Some(event) = inbox.http.recv() => { app.handle_http_event(event); true }
             Some(event) = inbox.pizzamat.recv() => { app.handle_pizzamat_event(event); true }
@@ -286,7 +286,6 @@ impl EventLoop {
     /// Handle what is already queued without waiting. Input goes first so a
     /// key press is never stuck behind a burst from another channel.
     fn drain(&mut self, app: &mut App) {
-        let area = self.area;
         let mut budget = DRAIN_LIMIT;
         macro_rules! drain {
             ($receiver:ident, |$event:ident| $handle:expr) => {
@@ -300,7 +299,7 @@ impl EventLoop {
                 }
             };
         }
-        drain!(ui, |event| handle_ui_event(app, event, area));
+        drain!(ui, |event| handle_ui_event(app, event));
         drain!(mqtt, |event| app.handle_mqtt_event(event));
         drain!(http, |event| app.handle_http_event(event));
         drain!(pizzamat, |event| app.handle_pizzamat_event(event));
@@ -341,18 +340,15 @@ impl EventLoop {
     }
 }
 
-fn handle_ui_event(app: &mut App, event: UiEvent, area: Rect) {
+fn handle_ui_event(app: &mut App, event: UiEvent) {
     #[cfg(feature = "tui-mouse")]
     match event {
         Event::Key(key) => app.handle_key(key),
-        Event::Mouse(mouse) => app.handle_mouse(mouse, area),
+        Event::Mouse(mouse) => app.handle_mouse(mouse),
         _ => {}
     }
     #[cfg(not(feature = "tui-mouse"))]
-    {
-        let _ = area;
-        app.handle_key(event);
-    }
+    app.handle_key(event);
 }
 
 fn handle_strichliste_event(app: &mut App, event: StrichlisteEvent) {

@@ -774,21 +774,16 @@ impl App {
     pub(super) fn handle_strichliste_click(
         &mut self,
         mouse: crossterm::event::MouseEvent,
-        area: ratatui::layout::Rect,
         double_click: bool,
     ) {
-        let rows = super::views::strichliste::areas(area);
-        let list = if self.strichliste.form.is_some() {
-            super::views::strichliste::search_areas(rows[2])[1]
-        } else {
-            rows[2]
-        };
-        if mouse.row <= list.y || mouse.row >= list.bottom().saturating_sub(1) {
+        // Whichever list was drawn: transactions, recipients or actions.
+        let Some(index) = self
+            .hits
+            .row(super::hits::Hit::StrichlisteList, mouse.column, mouse.row)
+        else {
             return;
-        }
-        let row = mouse.row.saturating_sub(list.y + 1) as usize;
+        };
         if self.strichliste.show_transactions {
-            let index = self.strichliste.transaction_selection.offset() + row;
             let count = self.strichliste.transactions.as_ref().map_or(0, Vec::len)
                 + usize::from(self.strichliste.transaction_next.is_some())
                 + usize::from(!self.strichliste.transaction_previous.is_empty());
@@ -801,19 +796,15 @@ impl App {
             return;
         }
         if let Some(form) = &mut self.strichliste.form {
-            if form.step != Step::Recipients {
-                return;
-            }
-            let index = form.selection.offset() + row;
-            if index >= form.recipients.len() {
+            if form.step != Step::Recipients || index >= form.recipients.len() {
                 return;
             }
             form.selection.select(Some(index));
             if double_click {
                 self.handle_strichliste_input(KeyEvent::from(KeyCode::Enter));
             }
-        } else if row < ACTIONS.len() {
-            self.strichliste.focus = row;
+        } else if index < ACTIONS.len() {
+            self.strichliste.focus = index;
             if double_click {
                 self.handle_strichliste_key(KeyEvent::from(KeyCode::Enter));
             }

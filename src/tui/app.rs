@@ -6,7 +6,7 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 #[cfg(feature = "tui-mouse")]
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 #[cfg(feature = "tui-mouse")]
-use ratatui::layout::{Constraint, Direction, Layout, Position, Rect};
+use ratatui::layout::Rect;
 use ratatui::style::Color;
 use throbber_widgets_tui::ThrobberState;
 use tokio::sync::mpsc::UnboundedSender;
@@ -30,6 +30,9 @@ use crate::decode::{
 use crate::mqtt::{MqttCommand, MqttEvent};
 use crate::smoothiesaur::{HttpCommand, HttpEvent, SmoothieStatus};
 use crate::tui::TuiOptions;
+#[cfg(feature = "tui-mouse")]
+use crate::tui::hits::Hit;
+use crate::tui::hits::HitAreas;
 use crate::tui::safe_mode::{ConfirmChoice, PendingCommand};
 use crate::tui::theme::{ColorPicker, PickerOutcome};
 use crate::tui::traffic::{TrafficDirection, TrafficEntry, TrafficLog, sections_for_action};
@@ -425,6 +428,8 @@ pub struct App {
     pub audio: AudioState,
     pub theme_view: ThemeViewState,
     pub text_input: Option<TextInputState>,
+    /// Areas of the last drawn frame, for mouse hit-testing.
+    pub hits: HitAreas,
     #[cfg(feature = "tui-mouse")]
     last_mouse_click: Option<(Instant, u16, u16, Section)>,
 }
@@ -527,6 +532,7 @@ impl App {
             },
             theme_view: ThemeViewState::default(),
             text_input: None,
+            hits: HitAreas::default(),
             #[cfg(feature = "tui-mouse")]
             last_mouse_click: None,
         };
@@ -559,96 +565,64 @@ impl App {
         });
     }
 
+    /// Mouse input is resolved against the areas recorded by the last draw
+    /// (`self.hits`), never against a recomputed layout.
     #[cfg(feature = "tui-mouse")]
-    pub fn handle_mouse(&mut self, mouse: MouseEvent, area: Rect) {
+    pub fn handle_mouse(&mut self, mouse: MouseEvent) {
+        let scroll = match mouse.kind {
+            MouseEventKind::ScrollUp => Some(-1),
+            MouseEventKind::ScrollDown => Some(1),
+            _ => None,
+        };
+        let (column, row) = (mouse.column, mouse.row);
         if self.popup.is_some() {
             if matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left)) {
-                self.handle_popup_mouse(mouse, area);
-            } else if mouse.kind == MouseEventKind::ScrollUp
-                || mouse.kind == MouseEventKind::ScrollDown
+                self.handle_popup_mouse(mouse);
+            } else if let (Some(direction), Some(Popup::Help { scroll })) =
+                (scroll, &mut self.popup)
             {
-                let direction = if mouse.kind == MouseEventKind::ScrollUp {
-                    -1
+                *scroll = if direction < 0 {
+                    scroll.saturating_sub(3)
                 } else {
-                    1
+                    scroll.saturating_add(3)
                 };
-                self.handle_scroll(mouse, area, direction);
             }
             return;
         }
-        if matches!(
-            mouse.kind,
-            MouseEventKind::ScrollUp | MouseEventKind::ScrollDown
-        ) {
-            if self.popup.is_some() {
-                let direction = if mouse.kind == MouseEventKind::ScrollUp {
-                    -1
-                } else {
-                    1
-                };
-                self.handle_scroll(mouse, area, direction);
-                return;
-            }
-            if self.text_input.is_some() {
-                return;
-            }
-            let (_, _, traffic, log, _, _) = layout_areas(area, self.show_log, self.log_height_pct);
-            let point = Position::new(mouse.column, mouse.row);
-            if traffic.contains(point) || (self.show_log && log.contains(point)) {
-                return;
-            }
-            let direction = if mouse.kind == MouseEventKind::ScrollUp {
-                -1
-            } else {
-                1
-            };
-            self.handle_scroll(mouse, area, direction);
+        if self.text_input.is_some() {
+            return;
+        }
+        if let Some(direction) = scroll {
+            self.handle_scroll(column, row, direction);
             return;
         }
         let pressed = matches!(mouse.kind, MouseEventKind::Down(MouseButton::Left));
         let dragging = matches!(mouse.kind, MouseEventKind::Drag(MouseButton::Left));
         let double_click = pressed && self.is_double_click(mouse);
-        if (!pressed && !dragging) || self.popup.is_some() || self.text_input.is_some() {
+        if !pressed && !dragging {
             return;
         }
 
-        let (header, body, traffic, log, _, _) =
-            layout_areas(area, self.show_log, self.log_height_pct);
-        if header.contains(Position::new(mouse.column, mouse.row)) {
+        if self.hits.contains(Hit::Header, column, row) {
             self.zone = FocusZone::Content;
-            return;
-        }
-        if traffic.contains(Position::new(mouse.column, mouse.row)) {
+        } else if self.hits.contains(Hit::Traffic, column, row) {
             self.zone = FocusZone::Traffic;
-            self.select_traffic_row(mouse.row, traffic);
-            return;
-        }
-        if self.show_log && log.contains(Position::new(mouse.column, mouse.row)) {
+            self.select_traffic_row(column, row);
+        } else if self.hits.contains(Hit::Log, column, row) {
             self.zone = FocusZone::AppLog;
-            return;
-        }
-        let body_columns = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Length(24), Constraint::Min(20)])
-            .split(body);
-        if body_columns[0].contains(Position::new(mouse.column, mouse.row)) {
+        } else if self.hits.contains(Hit::Sidebar, column, row) {
             self.zone = FocusZone::Sidebar;
-            let visible = body_columns[0].height.saturating_sub(2) as usize;
-            let start = self
-                .section
-                .index()
-                .saturating_sub(visible.saturating_sub(1));
-            let index = start
-                + mouse
-                    .row
-                    .saturating_sub(body_columns[0].y.saturating_add(1)) as usize;
-            if index < Section::ALL.len() {
-                self.change_section(Section::ALL[index]);
+            if let Some(section) = self
+                .hits
+                .row(Hit::SidebarRows, column, row)
+                .and_then(|index| Section::ALL.get(index))
+            {
+                self.change_section(*section);
             }
-            return;
+        } else if self.hits.contains(Hit::Content, column, row) {
+            self.zone = FocusZone::Content;
+            self.handle_content_click(mouse, dragging, double_click);
         }
-        self.zone = FocusZone::Content;
-        self.handle_content_click(mouse, body_columns[1], dragging, double_click);
     }
 
     #[cfg(feature = "tui-mouse")]
@@ -666,13 +640,21 @@ impl App {
     }
 
     #[cfg(feature = "tui-mouse")]
-    fn handle_popup_mouse(&mut self, mouse: MouseEvent, area: Rect) {
-        let Some(popup) = self.popup.take() else {
+    fn handle_popup_mouse(&mut self, mouse: MouseEvent) {
+        let choice = if self
+            .hits
+            .contains(Hit::PopupConfirm, mouse.column, mouse.row)
+        {
+            ConfirmChoice::Confirm
+        } else if self
+            .hits
+            .contains(Hit::PopupCancel, mouse.column, mouse.row)
+        {
+            ConfirmChoice::Cancel
+        } else {
             return;
         };
-        let choice = popup_button_choice(&popup, mouse, area);
-        let Some(choice) = choice else {
-            self.popup = Some(popup);
+        let Some(popup) = self.popup.take() else {
             return;
         };
         match popup {
@@ -710,42 +692,11 @@ impl App {
         }
     }
 
+    /// Wheel scrolling over the sidebar or the content. The traffic and log
+    /// panes do not react to the wheel.
     #[cfg(feature = "tui-mouse")]
-    fn handle_scroll(&mut self, mouse: MouseEvent, area: Rect, direction: i32) {
-        if self.popup.is_some() {
-            if let Some(Popup::Help { scroll }) = &mut self.popup {
-                *scroll = if direction < 0 {
-                    scroll.saturating_sub(3)
-                } else {
-                    scroll.saturating_add(3)
-                };
-            }
-            return;
-        }
-        if self.text_input.is_some() {
-            return;
-        }
-
-        let point = Position::new(mouse.column, mouse.row);
-        let (_, body, traffic, log, _, _) = layout_areas(area, self.show_log, self.log_height_pct);
-        let body_columns = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Length(24), Constraint::Min(20)])
-            .split(body);
-        if traffic.contains(point) {
-            self.zone = FocusZone::Traffic;
-            let len = self.traffic.filtered(self.section).len();
-            if len > 0 {
-                let current = self.traffic_selected.unwrap_or_else(|| len - 1);
-                self.traffic_selected = Some(if direction < 0 {
-                    current.saturating_sub(3)
-                } else {
-                    (current + 3).min(len - 1)
-                });
-            }
-        } else if self.show_log && log.contains(point) {
-            self.zone = FocusZone::AppLog;
-        } else if body_columns[0].contains(point) {
+    fn handle_scroll(&mut self, column: u16, row: u16, direction: i32) {
+        if self.hits.contains(Hit::Sidebar, column, row) {
             self.zone = FocusZone::Sidebar;
             for _ in 0..3 {
                 self.change_section(if direction < 0 {
@@ -754,7 +705,7 @@ impl App {
                     self.section.next()
                 });
             }
-        } else if body_columns[1].contains(point) {
+        } else if self.hits.contains(Hit::Content, column, row) {
             self.zone = FocusZone::Content;
             let key = KeyEvent::new(
                 if direction < 0 {
@@ -771,59 +722,34 @@ impl App {
     }
 
     #[cfg(feature = "tui-mouse")]
-    fn select_traffic_row(&mut self, row: u16, area: Rect) {
-        if row <= area.y || row >= area.y + area.height.saturating_sub(1) {
+    fn select_traffic_row(&mut self, column: u16, row: u16) {
+        let Some(index) = self.hits.row(Hit::TrafficRows, column, row) else {
             return;
-        }
-        let len = self.traffic.filtered(self.section).len();
-        let visible_height = area.height.saturating_sub(2) as usize;
-        if len == 0 || visible_height == 0 {
-            return;
-        }
-        let selected = self.traffic_selected.map(|index| index.min(len - 1));
-        let start = if let Some(selected) = selected {
-            selected.saturating_sub(visible_height.saturating_sub(1))
-        } else {
-            len.saturating_sub(visible_height)
         };
-        let index = start + row.saturating_sub(area.y.saturating_add(1)) as usize;
-        if index < len {
+        let entry = self
+            .traffic
+            .filtered(self.section)
+            .get(index)
+            .copied()
+            .cloned();
+        if let Some(entry) = entry {
             self.traffic_selected = Some(index);
-            if self.popup.is_some() {
-                return;
-            }
-            if let Some(entry) = self.traffic.filtered(self.section).get(index) {
-                self.popup = Some(Popup::TrafficDetail {
-                    entry: (*entry).clone(),
-                });
-            }
+            self.popup = Some(Popup::TrafficDetail { entry });
         }
     }
 
     #[cfg(feature = "tui-mouse")]
-    fn handle_content_click(
-        &mut self,
-        mouse: MouseEvent,
-        area: Rect,
-        dragging: bool,
-        double_click: bool,
-    ) {
+    fn handle_content_click(&mut self, mouse: MouseEvent, dragging: bool, double_click: bool) {
+        // Only sliders follow a drag; everything else reacts to a press.
         if dragging && !matches!(self.section, Section::WhiteLight | Section::Smoothie) {
             return;
         }
-        let point = Position::new(mouse.column, mouse.row);
+        let (column, row) = (mouse.column, mouse.row);
+        let at = |hit| self.hits.contains(hit, column, row);
+        let row_of = |hit| self.hits.row(hit, column, row);
         match self.section {
             Section::Overview => {
-                let rows = Layout::default()
-                    .direction(Direction::Vertical)
-                    .constraints([
-                        Constraint::Length(7),
-                        Constraint::Length(6),
-                        Constraint::Min(5),
-                    ])
-                    .split(area);
-                if rows[2].contains(point) {
-                    let index = mouse.row.saturating_sub(rows[2].y) as usize;
+                if let Some(index) = row_of(Hit::OverviewSections) {
                     if index < Section::ALL.len() {
                         self.overview.focus = index;
                         self.change_section(Section::ALL[index]);
@@ -831,189 +757,127 @@ impl App {
                 }
             }
             Section::Lighting => {
-                let rows = Layout::default()
-                    .direction(Direction::Vertical)
-                    .constraints([Constraint::Min(5), Constraint::Length(2)])
-                    .split(area);
-                let columns = Layout::default()
-                    .direction(Direction::Horizontal)
-                    .constraints([Constraint::Percentage(45), Constraint::Percentage(55)])
-                    .split(rows[0]);
-                if columns[0].contains(point) {
-                    let visible = self.visible_lighting_groups();
-                    let index = mouse.row.saturating_sub(columns[0].y.saturating_add(1)) as usize;
-                    if let Some(group) = visible.get(index) {
+                if let Some(index) = row_of(Hit::LightingGroups) {
+                    if let Some(group) = self.visible_lighting_groups().get(index) {
                         self.lighting.group = *group;
                         if double_click {
                             self.send_dmx();
                         }
                     }
-                } else if columns[1].contains(point) {
-                    let index = mouse.row.saturating_sub(columns[1].y.saturating_add(2)) as usize;
+                } else if let Some(index) = row_of(Hit::LightingAnimations) {
                     if index < DmxAnimation::ALL.len() {
                         self.lighting.animation = index;
                         if double_click {
                             self.send_dmx();
                         }
                     }
-                } else if rows[1].contains(point) && double_click {
+                } else if at(Hit::LightingSend) && double_click {
                     self.send_dmx();
                 }
             }
             Section::WhiteLight => {
-                let rows = Layout::default()
-                    .direction(Direction::Vertical)
-                    .constraints([
-                        Constraint::Length(3),
-                        Constraint::Length(1),
-                        Constraint::Min(5),
-                    ])
-                    .split(area);
-                let gauges = Layout::default()
-                    .direction(Direction::Horizontal)
-                    .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-                    .split(rows[0]);
-                if gauges[0].contains(point)
-                    || (dragging && self.white_light.focus == 0 && rows[0].contains(point))
-                {
+                let sliders = at(Hit::WhiteSliders);
+                if at(Hit::WhiteWarm) || (dragging && self.white_light.focus == 0 && sliders) {
                     self.white_light.focus = 0;
-                    let ratio = mouse.column.saturating_sub(gauges[0].x.saturating_add(1)) as f64
-                        / gauges[0].width.saturating_sub(2).max(1) as f64;
-                    self.white_light.warm = (ratio.clamp(0.0, 1.0) * 255.0).round() as u8;
+                    self.white_light.warm = gauge_value(self.hits.rect(Hit::WhiteWarm), column);
                     self.white_light.dirty = true;
-                } else if gauges[1].contains(point)
-                    || (dragging && self.white_light.focus == 1 && rows[0].contains(point))
+                } else if at(Hit::WhiteCold) || (dragging && self.white_light.focus == 1 && sliders)
                 {
                     self.white_light.focus = 1;
-                    let ratio = mouse.column.saturating_sub(gauges[1].x.saturating_add(1)) as f64
-                        / gauges[1].width.saturating_sub(2).max(1) as f64;
-                    self.white_light.cold = (ratio.clamp(0.0, 1.0) * 255.0).round() as u8;
+                    self.white_light.cold = gauge_value(self.hits.rect(Hit::WhiteCold), column);
                     self.white_light.dirty = true;
-                } else if rows[1].contains(point) {
+                } else if dragging {
+                    // A drag only moves sliders.
+                } else if at(Hit::WhiteApply) {
                     self.apply_white_light();
-                } else if rows[2].contains(point) {
-                    let visible = self.visible_white_light_cells();
-                    let selected = self
-                        .white_light
-                        .focus
-                        .checked_sub(3)
-                        .and_then(|focus| visible.iter().position(|cell| *cell == focus));
-                    let visible_rows = rows[2].height.saturating_sub(3) as usize;
-                    let start = selected
-                        .map(|index| index.saturating_sub(visible_rows.saturating_sub(1)))
-                        .unwrap_or(0);
-                    if let Some(index) =
-                        white_light_row_index(rows[2], mouse.row).map(|index| start + index)
-                    {
-                        if let Some(cell) = visible.get(index) {
-                            self.white_light.focus = 3 + *cell;
-                            if double_click {
-                                self.white_light.selected[*cell] = true;
-                                self.white_light.selection_changed();
-                                self.apply_white_light();
-                            } else {
-                                self.white_light.selected[*cell] =
-                                    !self.white_light.selected[*cell];
-                                self.white_light.selection_changed();
-                            }
-                        }
+                } else if let Some(cell) = row_of(Hit::WhiteCells)
+                    .and_then(|index| self.visible_white_light_cells().get(index).copied())
+                {
+                    self.white_light.focus = 3 + cell;
+                    if double_click {
+                        self.white_light.selected[cell] = true;
+                        self.white_light.selection_changed();
+                        self.apply_white_light();
+                    } else {
+                        self.white_light.selected[cell] = !self.white_light.selected[cell];
+                        self.white_light.selection_changed();
                     }
                 }
             }
             Section::Outlets => {
-                let row = mouse.row.saturating_sub(area.y.saturating_add(2)) as usize;
-                if row < Outlet::ALL.len() {
-                    self.outlets.row = row;
-                    if let Some(action) = outlet_action_at(area, mouse.column) {
-                        self.outlets.action = action;
-                    }
-                    if double_click {
-                        self.send_outlet();
+                if let Some(index) = row_of(Hit::OutletRows) {
+                    if index < Outlet::ALL.len() {
+                        self.outlets.row = index;
+                        if at(Hit::OutletOn) {
+                            self.outlets.action = 0;
+                        } else if at(Hit::OutletOff) {
+                            self.outlets.action = 1;
+                        }
+                        if double_click {
+                            self.send_outlet();
+                        }
                     }
                 }
             }
             Section::Alerts => {
-                let rows = Layout::default()
-                    .direction(Direction::Vertical)
-                    .constraints([Constraint::Length(5), Constraint::Min(5)])
-                    .split(area);
-                let index = mouse.row.saturating_sub(rows[1].y.saturating_add(1)) as usize;
-                if rows[1].contains(point) && index < 6 {
-                    self.alerts.focus = index;
-                    if double_click {
-                        self.send_alert();
+                if let Some(index) = row_of(Hit::AlertActions) {
+                    if index < 6 {
+                        self.alerts.focus = index;
+                        if double_click {
+                            self.send_alert();
+                        }
                     }
                 }
             }
             Section::System => {
-                let rows = Layout::default()
-                    .direction(Direction::Vertical)
-                    .constraints([Constraint::Length(7), Constraint::Min(4)])
-                    .split(area);
-                let index = mouse.row.saturating_sub(rows[1].y.saturating_add(1)) as usize;
-                if rows[1].contains(point) && index < 2 {
-                    self.system.focus = index;
-                    if double_click {
-                        self.request_command(ControlCommand::Telinit { on: index == 0 });
+                if let Some(index) = row_of(Hit::SystemActions) {
+                    if index < 2 {
+                        self.system.focus = index;
+                        if double_click {
+                            self.request_command(ControlCommand::Telinit { on: index == 0 });
+                        }
                     }
                 }
             }
             Section::Smoothie => {
-                let columns = Layout::default()
-                    .direction(Direction::Horizontal)
-                    .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-                    .split(area);
-                let left = Layout::default()
-                    .direction(Direction::Vertical)
-                    .constraints([Constraint::Length(10), Constraint::Min(5)])
-                    .split(columns[0]);
-                let relays_row = mouse.row.saturating_sub(left[0].y.saturating_add(1)) as usize;
-                if left[0].contains(point) && relays_row < 7 {
-                    self.smoothie.focus = relays_row;
-                    self.smoothie.relay_choice[relays_row] =
-                        mouse.column < left[0].x + left[0].width * 3 / 4;
-                    if double_click {
-                        self.send_smoothie();
+                if let Some(relay) = row_of(Hit::SmoothieRelays).filter(|_| !dragging) {
+                    if relay < 7 {
+                        self.smoothie.focus = relay;
+                        if at(Hit::SmoothieRelayOn) {
+                            self.smoothie.relay_choice[relay] = true;
+                        } else if at(Hit::SmoothieRelayOff) {
+                            self.smoothie.relay_choice[relay] = false;
+                        }
+                        if double_click {
+                            self.send_smoothie();
+                        }
                     }
-                } else if left[1].contains(point) {
-                    let chunks = Layout::default()
-                        .direction(Direction::Vertical)
-                        .constraints([Constraint::Length(3), Constraint::Min(2)])
-                        .split(left[1]);
-                    if chunks[0].contains(point)
-                        || (dragging && self.smoothie.focus == 7 && left[1].contains(point))
-                    {
+                } else if at(Hit::SmoothieLaserPanel) {
+                    if at(Hit::SmoothieLaser) || (dragging && self.smoothie.focus == 7) {
                         self.smoothie.focus = 7;
-                        let ratio = mouse.column.saturating_sub(chunks[0].x.saturating_add(1))
-                            as f64
-                            / chunks[0].width.saturating_sub(2).max(1) as f64;
-                        self.smoothie.laser = (ratio.clamp(0.0, 1.0) * 255.0).round() as u8;
-                    } else if chunks[1].contains(point) {
-                        self.smoothie.focus = if mouse.column < chunks[1].x + 14 {
-                            7
-                        } else {
-                            8
-                        };
+                        self.smoothie.laser =
+                            gauge_value(self.hits.rect(Hit::SmoothieLaser), column);
+                    } else if at(Hit::SmoothieApply) {
+                        self.smoothie.focus = 7;
+                    } else if at(Hit::SmoothieZero) {
+                        self.smoothie.focus = 8;
                     }
-                    if double_click && (left[0].contains(point) || left[1].contains(point)) {
+                    if double_click {
                         self.send_smoothie();
                     }
                 }
             }
             Section::Theme => {
-                let rows = Layout::default()
-                    .direction(Direction::Vertical)
-                    .constraints([Constraint::Min(6), Constraint::Length(3)])
-                    .split(area);
-                let index = mouse.row.saturating_sub(rows[0].y.saturating_add(2)) as usize;
-                if rows[0].contains(point) && index < ThemeRole::ALL.len() {
-                    self.theme_view.focus = index;
-                    let role = ThemeRole::ALL[index];
-                    let current = self.theme.get(role);
-                    let default = Theme::preset(self.theme_preset).get(role);
-                    self.popup = Some(Popup::ColorPicker {
-                        picker: ColorPicker::new(role, current, default),
-                    });
+                if let Some(index) = row_of(Hit::ThemeRoles) {
+                    if index < ThemeRole::ALL.len() {
+                        self.theme_view.focus = index;
+                        let role = ThemeRole::ALL[index];
+                        let current = self.theme.get(role);
+                        let default = Theme::preset(self.theme_preset).get(role);
+                        self.popup = Some(Popup::ColorPicker {
+                            picker: ColorPicker::new(role, current, default),
+                        });
+                    }
                 }
             }
             // Mouse interaction is not implemented for these sections yet.
@@ -1023,9 +887,9 @@ impl App {
             | Section::Power
             | Section::Audio
             | Section::Music => {}
-            Section::Soundboard => self.handle_soundboard_click(mouse, area, double_click),
+            Section::Soundboard => self.handle_soundboard_click(mouse, double_click),
             #[cfg(feature = "strichliste")]
-            Section::Strichliste => self.handle_strichliste_click(mouse, area, double_click),
+            Section::Strichliste => self.handle_strichliste_click(mouse, double_click),
         }
     }
 
@@ -2794,114 +2658,12 @@ impl App {
     }
 }
 
+/// The 0..=255 value a click at `column` selects on a bordered gauge.
 #[cfg(feature = "tui-mouse")]
-fn outlet_action_at(area: Rect, column: u16) -> Option<usize> {
-    let inner_x = area.x.saturating_add(1);
-    let inner_width = area.width.saturating_sub(2);
-    let fixed_columns = 5 + 5 + 8;
-    let spacing = 3;
-    let first_column = inner_width.saturating_sub(fixed_columns + spacing);
-    let on_start = inner_x.saturating_add(first_column).saturating_add(1);
-    let off_start = on_start.saturating_add(6);
-    if column >= on_start && column < on_start.saturating_add(5) {
-        Some(0)
-    } else if column >= off_start && column < off_start.saturating_add(5) {
-        Some(1)
-    } else {
-        None
-    }
-}
-
-#[cfg(feature = "tui-mouse")]
-fn white_light_row_index(area: Rect, row: u16) -> Option<usize> {
-    let inner_top = area.y.saturating_add(1);
-    let inner_bottom = area.bottom().saturating_sub(1);
-    if area.height < 4 || row < inner_top.saturating_add(1) || row >= inner_bottom {
-        None
-    } else {
-        Some(row.saturating_sub(inner_top.saturating_add(1)) as usize)
-    }
-}
-
-#[cfg(feature = "tui-mouse")]
-fn popup_button_choice(popup: &Popup, mouse: MouseEvent, area: Rect) -> Option<ConfirmChoice> {
-    let (percent_x, percent_y, button_line, confirm_width) = match popup {
-        Popup::Quit { .. } => (50, 30, 2, 8),
-        Popup::SafeModeOff { .. } => (58, 32, 3, 11),
-        Popup::ConfirmCommand { pending, .. } => (80, 50, pending.preview_lines(4).len() + 1, 8),
-        Popup::ThemeReset { .. } => (56, 32, 3, 9),
-        _ => return None,
-    };
-    let popup_area = centered_rect(percent_x, percent_y, area);
-    let inner = Rect::new(
-        popup_area.x.saturating_add(1),
-        popup_area.y.saturating_add(1),
-        popup_area.width.saturating_sub(2),
-        popup_area.height.saturating_sub(2),
-    );
-    if mouse.row != inner.y.saturating_add(button_line as u16) {
-        return None;
-    }
-    let x = mouse.column.saturating_sub(inner.x);
-    let confirm_start = 13;
-    if x <= 9 || (x >= confirm_start && x < confirm_start + confirm_width) {
-        Some(if x >= confirm_start {
-            ConfirmChoice::Confirm
-        } else {
-            ConfirmChoice::Cancel
-        })
-    } else {
-        None
-    }
-}
-
-#[cfg(feature = "tui-mouse")]
-fn centered_rect(percent_x: u16, percent_y: u16, area: Rect) -> Rect {
-    let vertical = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Percentage((100 - percent_y) / 2),
-            Constraint::Percentage(percent_y),
-            Constraint::Percentage((100 - percent_y) / 2),
-        ])
-        .split(area);
-    let horizontal = Layout::default()
-        .direction(Direction::Horizontal)
-        .constraints([
-            Constraint::Percentage((100 - percent_x) / 2),
-            Constraint::Percentage(percent_x),
-            Constraint::Percentage((100 - percent_x) / 2),
-        ])
-        .split(vertical[1]);
-    horizontal[1]
-}
-
-#[cfg(feature = "tui-mouse")]
-fn layout_areas(
-    area: Rect,
-    show_log: bool,
-    log_height_pct: u16,
-) -> (Rect, Rect, Rect, Rect, Rect, Rect) {
-    let log_height = if show_log {
-        (area.height as u32 * log_height_pct as u32 / 100) as u16
-    } else {
-        0
-    };
-    let traffic_height = (area.height / 6).clamp(5, 10);
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1),
-            Constraint::Min(5),
-            Constraint::Length(traffic_height),
-            Constraint::Length(log_height),
-            Constraint::Length(1),
-            Constraint::Length(2),
-        ])
-        .split(area);
-    (
-        chunks[0], chunks[1], chunks[2], chunks[3], chunks[4], chunks[5],
-    )
+fn gauge_value(gauge: Rect, column: u16) -> u8 {
+    let ratio = column.saturating_sub(gauge.x.saturating_add(1)) as f64
+        / gauge.width.saturating_sub(2).max(1) as f64;
+    (ratio.clamp(0.0, 1.0) * 255.0).round() as u8
 }
 
 fn next_in(list: &[usize], current: usize, forward: bool) -> usize {
@@ -3200,21 +2962,52 @@ mod tests {
         assert!(app.should_quit);
     }
 
+    /// Draw a 100x40 frame, then send a mouse event at this position.
+    #[cfg(feature = "tui-mouse")]
+    fn mouse(app: &mut App, kind: MouseEventKind, column: u16, row: u16) {
+        testing::render(app, 100, 40);
+        app.handle_mouse(MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        });
+    }
+
+    #[cfg(feature = "tui-mouse")]
+    fn click(app: &mut App, column: u16, row: u16) {
+        mouse(app, MouseEventKind::Down(MouseButton::Left), column, row);
+    }
+
+    /// Position of the first occurrence of `text` in a 100x40 frame.
+    #[cfg(feature = "tui-mouse")]
+    fn find(app: &mut App, text: &str) -> (u16, u16) {
+        let screen: Vec<char> = testing::screen(app, 100, 40).chars().collect();
+        let needle: Vec<char> = text.chars().collect();
+        let index = screen
+            .windows(needle.len())
+            .position(|window| window == needle)
+            .unwrap_or_else(|| panic!("{text:?} is not on screen"));
+        ((index % 100) as u16, (index / 100) as u16)
+    }
+
     #[cfg(feature = "tui-mouse")]
     #[test]
     fn mouse_click_on_sidebar_changes_section() {
         let mut app = test_app();
-        app.handle_mouse(
-            MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: 3,
-                row: 3,
-                modifiers: KeyModifiers::NONE,
-            },
-            Rect::new(0, 0, 100, 40),
-        );
+        click(&mut app, 3, 3);
         assert_eq!(app.section, Section::Lighting);
         assert_eq!(app.zone, FocusZone::Sidebar);
+    }
+
+    #[cfg(feature = "tui-mouse")]
+    #[test]
+    fn overview_click_opens_the_section_under_the_pointer() {
+        let mut app = test_app();
+        // Skip the sidebar, which lists the same titles further left.
+        let (_, row) = find(&mut app, "simple power outlets");
+        click(&mut app, 40, row);
+        assert_eq!(app.section, Section::Outlets);
     }
 
     #[cfg(feature = "tui-mouse")]
@@ -3222,43 +3015,16 @@ mod tests {
     fn outlet_mouse_click_can_switch_from_off_back_to_on() {
         let mut app = test_app();
         app.section = Section::Outlets;
-        let terminal = Rect::new(0, 0, 100, 40);
-        let (_, body, _, _, _, _) = layout_areas(terminal, app.show_log, app.log_height_pct);
-        let content = Layout::default()
-            .direction(Direction::Horizontal)
-            .constraints([Constraint::Length(24), Constraint::Min(20)])
-            .split(body)[1];
-        // Match the table's column widths: 1-cell border, 1-cell column gaps,
-        // then the two 5-cell action columns and the 8-cell status column.
-        let inner_width = content.width.saturating_sub(2);
-        let first_width = inner_width.saturating_sub(5 + 5 + 8 + 3);
-        let on_column = content.x + 1 + first_width + 1;
-        let off_column = on_column + 6;
-        let row = content.y + 2;
-        let click = |column| MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column,
-            row,
-            modifiers: KeyModifiers::NONE,
-        };
+        // The header row shows where the action columns are.
+        let (on_column, header_row) = find(&mut app, "On    Off");
+        let (off_column, row) = (on_column + 6, header_row + 2);
 
-        app.handle_mouse(click(off_column), terminal);
-        assert_eq!(app.outlets.action, 1);
-        app.handle_mouse(click(on_column), terminal);
+        click(&mut app, off_column, row);
+        assert_eq!((app.outlets.row, app.outlets.action), (1, 1));
+        click(&mut app, on_column, row);
         assert_eq!(app.outlets.action, 0);
-        app.handle_mouse(click(off_column), terminal);
+        click(&mut app, off_column, row);
         assert_eq!(app.outlets.action, 1);
-    }
-
-    #[cfg(feature = "tui-mouse")]
-    #[test]
-    fn white_light_mouse_rows_skip_table_border_and_header() {
-        let table = Rect::new(10, 20, 40, 10);
-        assert_eq!(white_light_row_index(table, 20), None);
-        assert_eq!(white_light_row_index(table, 21), None);
-        assert_eq!(white_light_row_index(table, 22), Some(0));
-        assert_eq!(white_light_row_index(table, 23), Some(1));
-        assert_eq!(white_light_row_index(table, 29), None);
     }
 
     #[cfg(feature = "tui-mouse")]
@@ -3269,19 +3035,8 @@ mod tests {
         app.popup = Some(Popup::SafeModeOff {
             selected: ConfirmChoice::Cancel,
         });
-        let area = Rect::new(0, 0, 100, 40);
-        let popup_area = centered_rect(58, 32, area);
-        let inner_x = popup_area.x + 1;
-        let inner_y = popup_area.y + 1;
-        app.handle_mouse(
-            MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: inner_x + 13,
-                row: inner_y + 3,
-                modifiers: KeyModifiers::NONE,
-            },
-            area,
-        );
+        let (column, row) = find(&mut app, "[ Disable ]");
+        click(&mut app, column, row);
         assert!(!app.safe_mode);
         assert!(app.popup.is_none());
     }
@@ -3294,17 +3049,10 @@ mod tests {
             since: Instant::now(),
         };
         app.section = Section::Alerts;
-        let area = Rect::new(0, 0, 100, 40);
-        let click = MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column: 30,
-            row: 7,
-            modifiers: KeyModifiers::NONE,
-        };
-        app.handle_mouse(click, area);
+        click(&mut app, 30, 7);
         assert_eq!(app.alerts.focus, 0);
         assert!(app.traffic.filtered(Section::Alerts).is_empty());
-        app.handle_mouse(click, area);
+        click(&mut app, 30, 7);
         assert!(!app.traffic.filtered(Section::Alerts).is_empty());
     }
 
@@ -3317,15 +3065,8 @@ mod tests {
         };
         app.safe_mode = true;
         app.section = Section::Alerts;
-        let area = Rect::new(0, 0, 100, 40);
-        let click = MouseEvent {
-            kind: MouseEventKind::Down(MouseButton::Left),
-            column: 30,
-            row: 7,
-            modifiers: KeyModifiers::NONE,
-        };
-        app.handle_mouse(click, area);
-        app.handle_mouse(click, area);
+        click(&mut app, 30, 7);
+        click(&mut app, 30, 7);
         assert!(matches!(app.popup, Some(Popup::ConfirmCommand { .. })));
     }
 
@@ -3334,25 +3075,9 @@ mod tests {
     fn mouse_drag_adjusts_a_slider() {
         let mut app = test_app();
         app.section = Section::WhiteLight;
-        app.handle_mouse(
-            MouseEvent {
-                kind: MouseEventKind::Down(MouseButton::Left),
-                column: 30,
-                row: 2,
-                modifiers: KeyModifiers::NONE,
-            },
-            Rect::new(0, 0, 100, 40),
-        );
+        click(&mut app, 30, 2);
         let first = app.white_light.warm;
-        app.handle_mouse(
-            MouseEvent {
-                kind: MouseEventKind::Drag(MouseButton::Left),
-                column: 50,
-                row: 2,
-                modifiers: KeyModifiers::NONE,
-            },
-            Rect::new(0, 0, 100, 40),
-        );
+        mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), 50, 2);
         assert!(app.white_light.warm > first);
     }
 

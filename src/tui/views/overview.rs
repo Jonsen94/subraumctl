@@ -7,6 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{List, ListItem, Paragraph};
 
 use super::super::app::{App, FocusZone, Section};
+use super::super::hits::{Hit, list_rows};
 use super::{focused_border, list_state, panel, selection_style};
 
 pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
@@ -126,7 +127,10 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         )
         .highlight_style(selection_style(&app.theme))
         .highlight_symbol("> ");
-    frame.render_stateful_widget(list, rows[2], &mut list_state(Some(app.overview.focus)));
+    let mut state = list_state(Some(app.overview.focus));
+    frame.render_stateful_widget(list, rows[2], &mut state);
+    app.hits
+        .set_rows(Hit::OverviewSections, list_rows(rows[2]), state.offset());
 }
 
 fn description(section: Section) -> &'static str {

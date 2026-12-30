@@ -6,6 +6,7 @@ use ratatui::widgets::{List, ListItem, Paragraph};
 
 use crate::action::{ControlCommand, DmxAnimation, DmxGroup};
 use crate::tui::app::{App, FocusZone};
+use crate::tui::hits::{Hit, list_rows};
 
 use super::{focused_border, list_state, panel, selection_style};
 
@@ -46,7 +47,10 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
             )
             .highlight_style(selection_style(&app.theme))
             .highlight_symbol("> ");
-        frame.render_stateful_widget(list, columns[0], &mut list_state(selected));
+        let mut state = list_state(selected);
+        frame.render_stateful_widget(list, columns[0], &mut state);
+        app.hits
+            .set_rows(Hit::LightingGroups, list_rows(columns[0]), state.offset());
     }
 
     let animation_items: Vec<ListItem> = DmxAnimation::ALL
@@ -60,11 +64,14 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         )
         .highlight_style(selection_style(&app.theme))
         .highlight_symbol("> ");
-    frame.render_stateful_widget(
-        animation_list,
-        columns[1],
-        &mut list_state(Some(app.lighting.animation)),
+    let mut state = list_state(Some(app.lighting.animation));
+    frame.render_stateful_widget(animation_list, columns[1], &mut state);
+    app.hits.set_rows(
+        Hit::LightingAnimations,
+        list_rows(columns[1]),
+        state.offset(),
     );
+    app.hits.set(Hit::LightingSend, rows[1]);
 
     let command = ControlCommand::Dmx {
         group: DmxGroup::ALL[app.lighting.group],
