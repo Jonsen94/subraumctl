@@ -3803,6 +3803,7 @@ dependencies = [
  "clap",
  "clap_complete",
  "subraumctl-audio",
+ "subraumctl-core",
  "subraumctl-heizung",
  "subraumctl-influx",
  "subraumctl-mqtt",
@@ -3998,6 +3999,7 @@ version = "0.1.0"
 dependencies = [
  "eyre",
  "serde_json",
+ "subraumctl-core",
  "subraumctl-edi",
  "tokio",
 ]

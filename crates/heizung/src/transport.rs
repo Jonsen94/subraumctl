@@ -21,13 +21,18 @@ pub fn client(options: &Options) -> Client {
 /// One request on its own connection, for one-shot callers.
 pub async fn execute(options: &Options, request: &Request, dry_run: bool) -> Result<Value> {
     let client = client(options);
-    let result = execute_with(&client, request, dry_run).await;
+    let result = execute_with(&client, options, request, dry_run).await;
     client.close().await;
     result
 }
 
 /// Dry runs perform no I/O. Requests are never retried once published.
-pub async fn execute_with(client: &Client, request: &Request, dry_run: bool) -> Result<Value> {
+pub async fn execute_with(
+    client: &Client,
+    options: &Options,
+    request: &Request,
+    dry_run: bool,
+) -> Result<Value> {
     if dry_run {
         return Ok(
             json!({"dry_run": true, "submitted": false, "command": "heizung", "args": request.args()}),
@@ -36,7 +41,7 @@ pub async fn execute_with(client: &Client, request: &Request, dry_run: bool) -> 
     let reply = client
         .request(Call {
             routing_key: "heizung",
-            payload: &|source| request.payload(source),
+            payload: &|source| request.payload(&options.user, source),
             expect_reply: true,
         })
         .await?;

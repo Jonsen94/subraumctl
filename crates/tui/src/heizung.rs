@@ -177,8 +177,8 @@ pub fn spawn_worker(
         let client = transport::client(&options);
         while let Some(request) = rx.recv().await {
             let result = execute_request(&request, dry_run, |request| {
-                let client = &client;
-                async move { transport::execute_with(client, &request, dry_run).await }
+                let (client, options) = (&client, &options);
+                async move { transport::execute_with(client, options, &request, dry_run).await }
             })
             .await
             .map_err(|error| error.to_string());

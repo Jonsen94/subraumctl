@@ -20,7 +20,7 @@ pub fn client(options: &Options) -> Client {
 /// One request on its own connection, for one-shot callers.
 pub async fn execute(options: &Options, request: &Request, dry_run: bool) -> Result<Response> {
     let client = client(options);
-    let result = execute_with(&client, request, dry_run).await;
+    let result = execute_with(&client, options, request, dry_run).await;
     client.close().await;
     result
 }
@@ -28,7 +28,12 @@ pub async fn execute(options: &Options, request: &Request, dry_run: bool) -> Res
 /// Execute once, without retries. Dry runs perform no I/O, even with invalid options.
 /// Search waits for one bounded EDI JSON `msg` string; Play waits only for a
 /// mandatory publisher confirmation. Errors never include backend text or URLs.
-pub async fn execute_with(client: &Client, request: &Request, dry_run: bool) -> Result<Response> {
+pub async fn execute_with(
+    client: &Client,
+    options: &Options,
+    request: &Request,
+    dry_run: bool,
+) -> Result<Response> {
     if dry_run {
         return Ok(Response::DryRun {
             command: request.command(),
@@ -38,7 +43,7 @@ pub async fn execute_with(client: &Client, request: &Request, dry_run: bool) -> 
     let reply = client
         .request(Call {
             routing_key: request.command(),
-            payload: &|source| request.payload(source),
+            payload: &|source| request.payload(&options.user, source),
             expect_reply: request.read_only(),
         })
         .await?;
@@ -210,6 +215,7 @@ mod tests {
     async fn dry_runs_do_not_connect_or_validate_connection_options() {
         let options = Options {
             amqp_url: "invalid://PRIVATE:SECRET@invalid".into(),
+            user: "subraumctl".into(),
             timeout: std::time::Duration::ZERO,
         };
         for request in [

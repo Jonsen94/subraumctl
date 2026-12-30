@@ -20,6 +20,7 @@ user = ["dep:subraumctl-presence"]
 clap.workspace = true
 clap_complete.workspace = true
 subraumctl-audio = { workspace = true, optional = true }
+subraumctl-core.workspace = true
 subraumctl-heizung.workspace = true
 subraumctl-influx.workspace = true
 subraumctl-mqtt.workspace = true

@@ -26,7 +26,9 @@ No username/password configuration is needed for the default deployment. The
 URL omits credentials; the AMQP library uses its default guest authentication.
 MQTT's `--broker`, `--username` and `--password` apply only to MQTT.
 
-`--pizzamat-user` is the equivalent identity flag. Identity is the exact key
+`--pizzamat-user` is the equivalent identity flag. Without either, the global
+`--user` (`SUBRAUMCTL_USER`) is the identity, so one name serves every
+command. Identity is the exact key
 Pizzamat uses for personal orders and defaults, not a broker login. Set it to
 the same identity used by your chat bot to manage those orders. MCP uses the
 startup identity for every call; tool arguments cannot select another user.
@@ -81,7 +83,8 @@ subraumctl pizzamat lock
 `--pizzamat-amqp-url`, `--pizzamat-debug`, `--pizzamat-timeout`) follow the
 command name: `subraumctl pizzamat --pizzamat-user alice add Funghi`.
 `status` and `services` work without an identity and then ask as `subraumctl`;
-every other command needs `--pizzamat-user` or `SUBRAUMCTL_PIZZAMAT_USER`.
+every other command needs `--pizzamat-user`, `SUBRAUMCTL_PIZZAMAT_USER` or the
+global `--user`.
 
 The service's reply is printed as it is. With `--json` the output is
 `{"command":"pizza-add","message":"…"}`. A reply means the command arrived,

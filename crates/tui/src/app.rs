@@ -2578,7 +2578,7 @@ impl App {
     fn expand_commands(&mut self, commands: &[ControlCommand]) -> Option<Vec<Action>> {
         let mut actions = Vec::new();
         for command in commands {
-            match command.expand(&self.options.smoothie_url) {
+            match command.expand(&self.options.smoothie_url, &self.options.user) {
                 Ok(expanded) => actions.extend(expanded),
                 Err(err) => {
                     self.set_status(format!("Error: {err}"), StatusKind::Error);
@@ -3043,6 +3043,20 @@ mod tests {
         assert_eq!(app.traffic.len(), 0);
         testing::press(&mut app, KeyCode::Left);
         assert_eq!(app.audio.volumes[0], Some(99));
+    }
+
+    #[test]
+    fn commands_carry_the_configured_user() {
+        let mut app = testing::app(TuiOptions {
+            safe_mode: false,
+            dry_run: true,
+            user: "joni".into(),
+            ..testing::options(TuiView::Audio)
+        });
+        app.audio.focus = AudioRoom::Elab.index() * 4;
+        testing::press(&mut app, KeyCode::Char('d'));
+        let entries = app.traffic.filtered(Section::Audio);
+        assert_eq!(entries[0].payload, r#"{"args":"elab","user":"joni"}"#);
     }
 
     #[test]

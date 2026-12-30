@@ -89,6 +89,9 @@ pub struct TuiOptions {
     /// A problem with the saved theme, shown once on start.
     pub theme_notice: Option<String>,
     pub smoothie_url: String,
+    /// The name sent as `user` with MQTT commands; the EDI services carry
+    /// theirs in their own options.
+    pub user: String,
     pub pizzamat: subraumctl_pizzamat::Options,
     pub heizung: subraumctl_heizung::Options,
     pub music: subraumctl_music::Options,

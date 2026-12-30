@@ -435,16 +435,17 @@ async fn heizung(global: &GlobalArgs, command: crate::cli::HeizungCommand) -> Re
         return DryRun::amqp(
             "cmd",
             "heizung",
-            serde_json::json!({"cmd": "heizung", "args": request.args(), "user": "subraumctl"}),
+            serde_json::json!({"cmd": "heizung", "args": request.args(), "user": global.user_name()}),
         )
         .print(global.json, global.quiet);
     }
     // Watching reuses one connection; it is only opened by the first request.
-    let client = transport::client(&Options::from(global));
+    let options = Options::from(global);
+    let client = transport::client(&options);
     let shutdown = tokio::signal::ctrl_c();
     tokio::pin!(shutdown);
     loop {
-        let operation = transport::execute_with(&client, &request, false);
+        let operation = transport::execute_with(&client, &options, &request, false);
         tokio::pin!(operation);
         let result = if watch {
             tokio::select! {
@@ -532,7 +533,7 @@ async fn pizzamat(global: &GlobalArgs, command: crate::cli::PizzamatCommand) -> 
             operation.read_only(),
             "set your Pizzamat identity with --pizzamat-user or SUBRAUMCTL_PIZZAMAT_USER"
         );
-        options.user = subraumctl_core::APP_NAME.into();
+        options.user = global.user_name().into();
     }
     let request = Request::new(operation, &options.user, &fields)?;
     if global.dry_run {
@@ -562,6 +563,7 @@ async fn pizzamat(global: &GlobalArgs, command: crate::cli::PizzamatCommand) -> 
 fn soundboard_options(global: &GlobalArgs) -> crate::soundboard::Options {
     crate::soundboard::Options {
         amqp_url: global.services.soundboard.soundboard_amqp_url.clone(),
+        user: global.user_name().to_owned(),
         timeout: Duration::from_secs(global.services.soundboard.soundboard_timeout),
     }
 }
@@ -578,7 +580,7 @@ async fn soundboard(global: &GlobalArgs, command: crate::cli::SoundboardCommand)
         return DryRun::amqp(
             "cmd",
             request.command(),
-            json!({"cmd": request.command(), "args": request.args(), "user": "subraumctl"}),
+            json!({"cmd": request.command(), "args": request.args(), "user": global.user_name()}),
         )
         .print(global.json, global.quiet);
     }
@@ -634,7 +636,10 @@ fn wait_deadline(seconds: u64) -> Deadline {
 }
 
 async fn execute_command(global: &GlobalArgs, command: &ControlCommand) -> Result<()> {
-    let actions = command.expand(&global.services.smoothiesaur.smoothiesaur_url)?;
+    let actions = command.expand(
+        &global.services.smoothiesaur.smoothiesaur_url,
+        global.user_name(),
+    )?;
 
     if global.dry_run {
         for action in &actions {
@@ -1332,6 +1337,7 @@ async fn run_tui(global: GlobalArgs, args: TuiArgs) -> Result<()> {
         theme_file,
         theme_notice: resolved.notice,
         smoothie_url: global.services.smoothiesaur.smoothiesaur_url.clone(),
+        user: global.user_name().to_owned(),
         pizzamat: crate::pizzamat::Options::from(&global),
         heizung: crate::heizung::Options::from(&global),
         music: crate::music::Options::from(&global),

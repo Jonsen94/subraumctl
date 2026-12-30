@@ -10,10 +10,12 @@ use std::time::Duration;
 
 use eyre::{Result, ensure};
 use serde_json::{Value, json};
+use subraumctl_core::DEFAULT_USER;
 
 pub mod transport;
 
 pub const DEFAULT_AMQP_URL: &str = "amqp://amqp.subraum.c3pb.de:5672/%2f";
+
 pub const MAX_ARGUMENT_BYTES: usize = 4096;
 pub const MAX_REPLY_BYTES: usize = 64 * 1024;
 pub const MAX_RESULTS: usize = 500;
@@ -22,6 +24,8 @@ pub const MAX_RESULTS: usize = 500;
 #[derive(Clone)]
 pub struct Options {
     pub amqp_url: String,
+    /// The sender's name, sent as `user` with every request.
+    pub user: String,
     /// Shared deadline for connection, setup, publication and the search reply.
     /// Removing the reply queue may take up to half a second more on a failing link.
     pub timeout: Duration,
@@ -31,6 +35,7 @@ impl Default for Options {
     fn default() -> Self {
         Self {
             amqp_url: DEFAULT_AMQP_URL.into(),
+            user: DEFAULT_USER.into(),
             timeout: Duration::from_secs(15),
         }
     }
@@ -79,8 +84,8 @@ impl Request {
         self.operation == Operation::Search
     }
 
-    fn payload(&self, source: &str) -> Value {
-        json!({"cmd": self.command(), "args": self.args(), "user": "subraumctl",
+    fn payload(&self, user: &str, source: &str) -> Value {
+        json!({"cmd": self.command(), "args": self.args(), "user": user,
             "src": source, "dst": null})
     }
 }
@@ -138,7 +143,7 @@ mod tests {
         assert_eq!(request.command(), "sob");
         assert!(!request.read_only());
         assert_eq!(
-            request.payload("subraumctl.recv.test"),
+            request.payload(DEFAULT_USER, "subraumctl.recv.test"),
             json!({
                 "cmd": "sob", "args": sample, "user": "subraumctl",
                 "src": "subraumctl.recv.test", "dst": null
@@ -147,6 +152,7 @@ mod tests {
         let search = Request::search("a sample").unwrap();
         assert_eq!(search.command(), "sobfind");
         assert!(search.read_only());
-        assert_eq!(search.payload("test")["args"], "a sample");
+        assert_eq!(search.payload("joni", "test")["args"], "a sample");
+        assert_eq!(search.payload("joni", "test")["user"], "joni");
     }
 }

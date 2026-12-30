@@ -58,7 +58,7 @@ pub fn spawn_worker(
         // One connection for the session, opened by the first request.
         let client = transport::client(&options);
         while let Some(request) = rx.recv().await {
-            let result = transport::execute_with(&client, &request, dry_run)
+            let result = transport::execute_with(&client, &options, &request, dry_run)
                 .await
                 .map_err(|error| error.to_string());
             if tx.send(Event { request, result }).is_err() {
@@ -291,6 +291,7 @@ mod tests {
         let Harness { mut app, mqtt, .. } = testing::harness(TuiOptions {
             soundboard: Options {
                 amqp_url: "invalid://PRIVATE:SECRET@unused".into(),
+                user: "subraumctl".into(),
                 timeout: std::time::Duration::ZERO,
             },
             ..testing::options(TuiView::Soundboard)
@@ -449,6 +450,7 @@ mod tests {
         let (events, mut replies) = mpsc::unbounded_channel();
         let options = Options {
             amqp_url: "invalid://PRIVATE:SECRET@unused".into(),
+            user: "subraumctl".into(),
             timeout: std::time::Duration::ZERO,
         };
         spawn_worker(options.clone(), true, rx, events);

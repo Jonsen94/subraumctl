@@ -147,8 +147,11 @@ fn bound_strings(value: &mut Value, max: usize) {
 pub(super) struct DeviceBackend {
     mqtt: MqttOptions,
     smoothie_url: String,
+    // The name sent as `user` with MQTT commands.
+    user: String,
     // EDI clients connect on first use and keep their connection.
     heizung: crate::edi::Client,
+    heizung_options: crate::heizung::Options,
     // One HTTP client per service for the lifetime of the server.
     influx: crate::influx::Client,
     pizzamat: crate::pizzamat::Options,
@@ -186,10 +189,13 @@ impl DeviceBackend {
         mqtt.keep_alive = Duration::from_secs(global.keep_alive.max(1));
         mqtt.connect_timeout = Duration::from_secs(global.connect_timeout.clamp(1, 30));
         let pizzamat = crate::pizzamat::Options::from(global);
+        let heizung_options = crate::heizung::Options::from(global);
         Ok(Self {
             mqtt,
             smoothie_url: global.services.smoothiesaur.smoothiesaur_url.clone(),
-            heizung: crate::heizung::transport::client(&crate::heizung::Options::from(global)),
+            user: global.user_name().to_owned(),
+            heizung: crate::heizung::transport::client(&heizung_options),
+            heizung_options,
             influx: crate::influx::Client::new(crate::influx::Options::from(global))?,
             pizzamat_edi: crate::pizzamat::transport::client(&pizzamat),
             pizzamat,
@@ -362,7 +368,13 @@ impl Backend for DeviceBackend {
         ensure!(!context.ct.is_cancelled(), "request cancelled");
         // Finish the bounded exchange and remove its reply queue even if
         // the caller cancels after submission. Never replay a setting.
-        crate::heizung::transport::execute_with(&self.heizung, &request, self.dry_run).await
+        crate::heizung::transport::execute_with(
+            &self.heizung,
+            &self.heizung_options,
+            &request,
+            self.dry_run,
+        )
+        .await
     }
 
     fn pizzamat_user(&self) -> &str {
@@ -460,7 +472,7 @@ impl Backend for DeviceBackend {
         command: ControlCommand,
         context: RequestContext<RoleServer>,
     ) -> Result<Value> {
-        let actions = command.expand(&self.smoothie_url)?;
+        let actions = command.expand(&self.smoothie_url, &self.user)?;
         let count = actions.len();
         if self.dry_run {
             return Ok(json!({"dry_run": true, "actions": count, "submitted": false}));
@@ -524,6 +536,22 @@ impl Backend for DeviceBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn the_configured_user_reaches_every_transport() {
+        use clap::Parser;
+        let user = |args: &[&str]| {
+            let cli = crate::cli::Cli::try_parse_from(args).ok()?;
+            let backend = DeviceBackend::new(&cli.resolved_global()).unwrap();
+            Some((backend.user, backend.heizung_options.user))
+        };
+        let default = user(&["subraumctl", "mcp"]).unwrap();
+        assert_eq!(default, ("subraumctl".into(), "subraumctl".into()));
+        // `--user` only exists in builds with the cli's `user` feature.
+        if let Some(named) = user(&["subraumctl", "--user", "joni", "mcp"]) {
+            assert_eq!(named, ("joni".into(), "joni".into()));
+        }
+    }
 
     #[test]
     fn foreign_text_is_bounded_and_loses_control_characters() {

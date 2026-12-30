@@ -611,10 +611,10 @@ async fn lighting_validates_before_device_io() {
         }
         let commands = backend.0.lock().unwrap().clone();
         assert_eq!(
-            commands[0].expand("").unwrap()[0].payload(),
+            commands[0].expand("", "subraumctl").unwrap()[0].payload(),
             r#"{"args":"subraum.all rainbow"}"#
         );
-        assert_eq!(commands[1].expand("").unwrap().len(), 15);
+        assert_eq!(commands[1].expand("", "subraumctl").unwrap().len(), 15);
         drop(client);
         task.await.unwrap();
     })
@@ -655,11 +655,11 @@ async fn control_writes_use_domain_commands_and_respect_read_only_groups() {
         let commands = backend.0.lock().unwrap().clone();
         assert_eq!(commands.len(), 2);
         assert_eq!(
-            commands[0].expand("").unwrap()[0].target(),
+            commands[0].expand("", "subraumctl").unwrap()[0].target(),
             crate::action::TOPIC_SOB
         );
         assert_eq!(
-            commands[1].expand("").unwrap()[0].target(),
+            commands[1].expand("", "subraumctl").unwrap()[0].target(),
             crate::action::TOPIC_RADIATION_MAKE
         );
         drop(client);
@@ -733,7 +733,7 @@ async fn opt_ins_are_disabled_by_default_and_publish_is_unfiltered_when_enabled(
                 }
                 let commands = backend.0.lock().unwrap().clone();
                 assert_eq!(commands.len(), 4);
-                let publish = &commands[0].expand("").unwrap()[0];
+                let publish = &commands[0].expand("", "subraumctl").unwrap()[0];
                 assert_eq!(publish.target(), "edi/cmd/act");
                 assert_eq!(publish.payload(), "unfiltered");
                 assert!(publish.retain());

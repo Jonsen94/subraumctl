@@ -69,6 +69,8 @@ Exchange `cmd`, routing key `sobfind` or `sob`:
 {"cmd":"sobfind","args":"search text","user":"subraumctl","src":"subraumctl.recv.<private-queue>","dst":null}
 ```
 
+`user` is `subraumctl` unless `--user` or `SUBRAUMCTL_USER` names the sender.
+
 Before publishing, a private exclusive auto-delete queue is bound to exchange
 `msg`. The reply address replaces `recv` with `send`. Replies are matched by
 exchange and routing key, not by the JSON field `user`. The string `msg`

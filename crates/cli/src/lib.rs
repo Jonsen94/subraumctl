@@ -250,8 +250,7 @@ pub struct GlobalArgs {
     pub strichliste_mcp_writes: bool,
 }
 
-/// The user sent with commands while no personal name is configured.
-pub const DEFAULT_USER: &str = "subraumctl";
+pub use subraumctl_core::DEFAULT_USER;
 
 /// A user name EDI can carry: not blank and without control characters.
 /// Unusual characters are allowed; see [`greeting_scripts_accept`].
@@ -553,7 +552,8 @@ pub struct PizzamatOpts {
     )]
     pub pizzamat_amqp_url: String,
 
-    /// Pizzamat order identity; use the same identity as your existing bot orders
+    /// Pizzamat order identity [default: --user]; use the same identity as
+    /// your existing bot orders
     #[arg(long, global = true, env = "SUBRAUMCTL_PIZZAMAT_USER", help_heading = PIZZAMAT)]
     pub pizzamat_user: Option<String>,
 
@@ -761,8 +761,9 @@ pub enum CliCommand {
 
     /// Mute, attach and set the volume of a room's audio via edi/cmd/*
     ///
-    /// Payload: {"args":"<room>","user":"subraumctl"}; volume sends
-    /// {"args":"<room> <percent>%","user":"subraumctl"} to edi/cmd/volume.
+    /// Payload: {"args":"<room>","user":"<user>"}; volume sends
+    /// {"args":"<room> <percent>%","user":"<user>"} to edi/cmd/volume.
+    /// <user> is subraumctl unless --user is set.
     #[command(
         after_help = "Topics: edi/cmd/mute, edi/cmd/unmute, edi/cmd/ama (attach), edi/cmd/amd (detach), edi/cmd/volume\n\nExamples:\n  subraumctl audio mute hack\n  subraumctl audio attach cook\n  subraumctl audio volume make 60\n  subraumctl --dry-run audio volume elab 120 --raise-maximum"
     )]
@@ -1835,6 +1836,7 @@ impl From<&GlobalArgs> for crate::heizung::Options {
     fn from(global: &GlobalArgs) -> Self {
         Self {
             amqp_url: global.services.heizung.heizung_amqp_url.clone(),
+            user: global.user_name().to_owned(),
             timeout: Duration::from_secs(global.services.heizung.heizung_timeout),
         }
     }
@@ -1866,12 +1868,16 @@ impl From<&GlobalArgs> for crate::pizzamat::Options {
     fn from(global: &GlobalArgs) -> Self {
         Self {
             amqp_url: global.services.pizzamat.pizzamat_amqp_url.clone(),
+            // Orders belong to a person: without --pizzamat-user they are
+            // placed under the personal name, never under the default one.
             user: global
                 .services
                 .pizzamat
                 .pizzamat_user
-                .clone()
-                .unwrap_or_default(),
+                .as_deref()
+                .or(global.personal_user())
+                .unwrap_or_default()
+                .to_owned(),
             debug: global.services.pizzamat.pizzamat_debug,
             timeout: Duration::from_secs(global.services.pizzamat.pizzamat_timeout),
         }

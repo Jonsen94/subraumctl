@@ -133,6 +133,7 @@ async fn edi_round_trip_isolation_failures_and_queue_cleanup() {
         });
         let options = Options {
             amqp_url: address,
+            user: "subraumctl".into(),
             timeout: Duration::from_secs(2),
         };
         let hack = Request::get(vec![Room::Hack]).unwrap();

@@ -20,6 +20,7 @@ fn app() -> (
     } = testing::harness(TuiOptions {
         heizung: Options {
             amqp_url: "invalid://PRIVATE".into(),
+            user: "subraumctl".into(),
             timeout: Duration::from_secs(1),
         },
         ..testing::options(TuiView::Heizung)

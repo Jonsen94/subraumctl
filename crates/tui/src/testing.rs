@@ -30,9 +30,11 @@ pub(crate) fn options(view: TuiView) -> TuiOptions {
         theme_file: None,
         theme_notice: None,
         smoothie_url: String::new(),
+        user: "subraumctl".into(),
         pizzamat: subraumctl_pizzamat::Options::default(),
         heizung: subraumctl_heizung::Options {
             amqp_url: "invalid://unused".into(),
+            user: "subraumctl".into(),
             timeout: Duration::from_secs(1),
         },
         music: subraumctl_music::Options::default(),

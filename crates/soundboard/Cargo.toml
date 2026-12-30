@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 eyre.workspace = true
 serde_json.workspace = true
+subraumctl-core.workspace = true
 subraumctl-edi.workspace = true
 
 [dev-dependencies]

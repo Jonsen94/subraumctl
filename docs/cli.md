@@ -150,6 +150,22 @@ variables are `SUBRAUMCTL_BROKER`, `SUBRAUMCTL_USERNAME`,
 reads `SUBRAUMCTL_NETWORK_PROBE`, `SUBRAUMCTL_NETWORK_SSID` and
 `SUBRAUMCTL_NETWORK_TIMEOUT`.
 
+## User name
+
+Commands that reach EDI carry the name of their sender in the payload field
+`user`: the audio commands, `alert sob`, heating, Soundboard and Pizzamat.
+`--user <name>` or `SUBRAUMCTL_USER` sets it, for the CLI, the TUI and the MCP
+server alike. Without it the name is `subraumctl`, and the payloads in these
+pages show that default.
+
+```console
+$ subraumctl --dry-run --user joni audio mute hack
+dry-run: mqtt publish edi/cmd/mute {"args":"hack","user":"joni"}
+```
+
+The name must not be empty or contain control characters. Pizzamat orders use
+`--pizzamat-user` if given and this name otherwise.
+
 Every timeout is given in seconds and range-checked: service timeouts and
 `--connect-timeout` and `--network-timeout` accept 1–120, `--keep-alive` 1–3600 and `--wait` 1–86400.
 
@@ -183,11 +199,13 @@ subraumctl audio volume make 120 --raise-maximum
 
 | Command | Topic | Payload |
 |---|---|---|
-| `mute <room>` | `edi/cmd/mute` | `{"args":"<room>","user":"subraumctl"}` |
+| `mute <room>` | `edi/cmd/mute` | `{"args":"<room>","user":"<user>"}` |
 | `unmute <room>` | `edi/cmd/unmute` | same |
 | `attach <room>` | `edi/cmd/ama` | same |
 | `detach <room>` | `edi/cmd/amd` | same |
-| `volume <room> <percent>` | `edi/cmd/volume` | `{"args":"<room> <percent>%","user":"subraumctl"}` |
+| `volume <room> <percent>` | `edi/cmd/volume` | `{"args":"<room> <percent>%","user":"<user>"}` |
+
+`<user>` is `subraumctl` unless [`--user`](#user-name) is set.
 
 Volume accepts 0–100 percent, or up to 200 with `--raise-maximum`.
 

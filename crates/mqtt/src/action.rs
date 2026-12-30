@@ -521,7 +521,9 @@ pub enum ActionError {
 }
 
 impl ControlCommand {
-    pub fn expand(&self, smoothie_url: &str) -> Result<Vec<Action>, ActionError> {
+    /// The wire actions of this command. `user` is the sender's name in the
+    /// EDI payloads that carry one.
+    pub fn expand(&self, smoothie_url: &str, user: &str) -> Result<Vec<Action>, ActionError> {
         match self {
             Self::Dmx { group, animation } => Ok(vec![Action::Publish {
                 topic: TOPIC_DMX.to_string(),
@@ -569,7 +571,7 @@ impl ControlCommand {
                 payload: json!({
                     "cmd": "sob",
                     "args": sound.payload_arg(),
-                    "user": "subraumctl",
+                    "user": user,
                     "src": "na"
                 })
                 .to_string(),
@@ -614,7 +616,7 @@ impl ControlCommand {
                 .to_string(),
                 payload: json!({
                     "args": room.as_str(),
-                    "user": "subraumctl"
+                    "user": user
                 })
                 .to_string(),
                 retain: false,
@@ -628,7 +630,7 @@ impl ControlCommand {
                 .to_string(),
                 payload: json!({
                     "args": room.as_str(),
-                    "user": "subraumctl"
+                    "user": user
                 })
                 .to_string(),
                 retain: false,
@@ -637,7 +639,7 @@ impl ControlCommand {
                 topic: TOPIC_AUDIO_VOLUME.to_string(),
                 payload: json!({
                     "args": format!("{} {}%", room.as_str(), percent),
-                    "user": "subraumctl"
+                    "user": user
                 })
                 .to_string(),
                 retain: false,
@@ -735,7 +737,7 @@ mod tests {
             group: DmxGroup::SubraumAll,
             animation: DmxAnimation::Rainbow,
         }
-        .expand("http://example/command")
+        .expand("http://example/command", "subraumctl")
         .unwrap();
         assert_eq!(actions.len(), 1);
         assert_eq!(
@@ -754,7 +756,7 @@ mod tests {
             outlet: Outlet::Dodekaeder,
             on: true,
         }
-        .expand("http://example/command")
+        .expand("http://example/command", "subraumctl")
         .unwrap();
         assert_eq!(
             actions[0],
@@ -776,7 +778,7 @@ mod tests {
                 "LM3_18FE34FE4C87".to_string(),
             ],
         }
-        .expand("http://example/command")
+        .expand("http://example/command", "subraumctl")
         .unwrap();
         assert_eq!(actions.len(), 2);
         assert_eq!(
@@ -797,7 +799,7 @@ mod tests {
                 cold: 2,
                 cells: vec![],
             }
-            .expand("http://example/command"),
+            .expand("http://example/command", "subraumctl"),
             Err(ActionError::NoCellsSelected)
         ));
         assert!(matches!(
@@ -806,7 +808,7 @@ mod tests {
                 cold: 2,
                 cells: vec!["nope".to_string()],
             }
-            .expand("http://example/command"),
+            .expand("http://example/command", "subraumctl"),
             Err(ActionError::UnknownCell(_))
         ));
     }
@@ -816,13 +818,13 @@ mod tests {
         let make = ControlCommand::Radiation {
             target: RadiationTarget::Make,
         }
-        .expand("http://example/command")
+        .expand("http://example/command", "subraumctl")
         .unwrap();
         assert_eq!(make[0].target(), TOPIC_RADIATION_MAKE);
         let hack = ControlCommand::Radiation {
             target: RadiationTarget::Hack,
         }
-        .expand("http://example/command")
+        .expand("http://example/command", "subraumctl")
         .unwrap();
         assert_eq!(hack[0].target(), TOPIC_RADIATION_HACK);
     }
@@ -832,7 +834,7 @@ mod tests {
         let actions = ControlCommand::Sob {
             sound: SobSound::NootNoot,
         }
-        .expand("http://example/command")
+        .expand("http://example/command", "subraumctl")
         .unwrap();
         assert_eq!(actions[0].target(), TOPIC_SOB);
         let value: serde_json::Value =
@@ -846,11 +848,11 @@ mod tests {
     #[test]
     fn telinit_uses_the_expected_values() {
         let on = ControlCommand::Telinit { on: true }
-            .expand("http://example/command")
+            .expand("http://example/command", "subraumctl")
             .unwrap();
         assert_eq!(on[0].payload(), r#"{"args":"4"}"#);
         let off = ControlCommand::Telinit { on: false }
-            .expand("http://example/command")
+            .expand("http://example/command", "subraumctl")
             .unwrap();
         assert_eq!(off[0].payload(), r#"{"args":"0"}"#);
         assert!(ControlCommand::Telinit { on: false }.destructive());
@@ -862,7 +864,7 @@ mod tests {
             relay: SmoothieRelay::PumpPrimary,
             on: true,
         }
-        .expand("http://device/command")
+        .expand("http://device/command", "subraumctl")
         .unwrap();
         assert_eq!(
             relay[0],
@@ -872,11 +874,11 @@ mod tests {
             }
         );
         let laser = ControlCommand::SmoothieLaser { power: 10 }
-            .expand("http://device/command")
+            .expand("http://device/command", "subraumctl")
             .unwrap();
         assert_eq!(laser[0].payload(), "M771I19P0a0a\n");
         let zero = ControlCommand::SmoothieLaserZero
-            .expand("http://device/command")
+            .expand("http://device/command", "subraumctl")
             .unwrap();
         assert_eq!(zero[0].payload(), "M771I19P0000\n");
     }
@@ -899,7 +901,7 @@ mod tests {
             room: AudioRoom::Hack,
             muted: true,
         }
-        .expand("")
+        .expand("", "subraumctl")
         .unwrap();
         assert_eq!(mute[0].target(), TOPIC_AUDIO_MUTE);
         assert_eq!(mute[0].payload(), r#"{"args":"hack","user":"subraumctl"}"#);
@@ -908,7 +910,7 @@ mod tests {
             room: AudioRoom::Make,
             muted: false,
         }
-        .expand("")
+        .expand("", "subraumctl")
         .unwrap();
         assert_eq!(unmute[0].target(), TOPIC_AUDIO_UNMUTE);
         assert_eq!(
@@ -920,7 +922,7 @@ mod tests {
             room: AudioRoom::Cook,
             detached: true,
         }
-        .expand("")
+        .expand("", "subraumctl")
         .unwrap();
         assert_eq!(detach[0].target(), TOPIC_AUDIO_DETACH);
         assert_eq!(
@@ -931,7 +933,7 @@ mod tests {
             room: AudioRoom::Elab,
             detached: false,
         }
-        .expand("")
+        .expand("", "subraumctl")
         .unwrap();
         assert_eq!(attach[0].target(), TOPIC_AUDIO_ATTACH);
         assert_eq!(
@@ -943,12 +945,32 @@ mod tests {
             room: AudioRoom::Cook,
             percent: 65,
         }
-        .expand("")
+        .expand("", "subraumctl")
         .unwrap();
         assert_eq!(volume[0].target(), TOPIC_AUDIO_VOLUME);
         assert_eq!(
             volume[0].payload(),
             r#"{"args":"cook 65%","user":"subraumctl"}"#
+        );
+    }
+
+    #[test]
+    fn payloads_carry_the_configured_user() {
+        let mute = ControlCommand::AudioMute {
+            room: AudioRoom::Hack,
+            muted: true,
+        }
+        .expand("", "joni")
+        .unwrap();
+        assert_eq!(mute[0].payload(), r#"{"args":"hack","user":"joni"}"#);
+        let sob = ControlCommand::Sob {
+            sound: SobSound::NootNoot,
+        }
+        .expand("", "joni")
+        .unwrap();
+        assert_eq!(
+            sob[0].payload(),
+            r#"{"args":"noot noot","cmd":"sob","src":"na","user":"joni"}"#
         );
     }
 }

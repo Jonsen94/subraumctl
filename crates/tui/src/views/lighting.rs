@@ -78,7 +78,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         animation: DmxAnimation::ALL[app.lighting.animation],
     };
     let preview = command
-        .expand(&app.options.smoothie_url)
+        .expand(&app.options.smoothie_url, &app.options.user)
         .ok()
         .and_then(|actions| actions.first().map(|action| action.describe()))
         .unwrap_or_default();

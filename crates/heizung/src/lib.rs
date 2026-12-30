@@ -16,6 +16,8 @@ pub const MAX_DURATION: u32 = i32::MAX as u32 / 60_000;
 #[derive(Clone)]
 pub struct Options {
     pub amqp_url: String,
+    /// The sender's name, sent as `user` with every request.
+    pub user: String,
     pub timeout: Duration,
 }
 
@@ -98,8 +100,8 @@ impl Request {
         }
     }
 
-    pub fn payload(&self, source: &str) -> Value {
-        json!({"cmd": "heizung", "args": self.args(), "user": "subraumctl", "src": source, "dst": null})
+    pub fn payload(&self, user: &str, source: &str) -> Value {
+        json!({"cmd": "heizung", "args": self.args(), "user": user, "src": source, "dst": null})
     }
 
     /// Decode only the documented service reply, never arbitrary backend text.
@@ -215,12 +217,13 @@ mod tests {
     fn service_vocabulary_and_wire_envelope() {
         let request = Request::set(vec![Room::Hack, Room::Make], 21.5, DEFAULT_DURATION).unwrap();
         assert_eq!(
-            request.payload("subraumctl.recv.test"),
+            request.payload("subraumctl", "subraumctl.recv.test"),
             json!({
                 "cmd": "heizung", "args": "set hack make 21.5 -d 180", "user": "subraumctl",
                 "src": "subraumctl.recv.test", "dst": null
             })
         );
+        assert_eq!(request.payload("joni", "test")["user"], "joni");
         assert_eq!(
             Request::get(vec![]).unwrap().args(),
             "get make hack cook elab shit storage"

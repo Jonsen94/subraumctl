@@ -158,6 +158,7 @@ async fn kept_connection_is_reused_cleaned_up_and_reestablished() {
         let (relay, relay_address) = Relay::start(upstream.to_string());
         let options = Options {
             amqp_url: format!("{scheme}://{userinfo}{relay_address}/{vhost}"),
+            user: "subraumctl".into(),
             timeout: Duration::from_secs(5),
         };
         let client = transport::client(&options);
@@ -169,14 +170,14 @@ async fn kept_connection_is_reused_cleaned_up_and_reestablished() {
 
         // Requests share one connection.
         assert_eq!(
-            transport::execute_with(&client, &search, false)
+            transport::execute_with(&client, &options, &search, false)
                 .await
                 .unwrap(),
             found
         );
         let play = Request::play("airhorn").unwrap();
         assert_eq!(
-            transport::execute_with(&client, &play, false)
+            transport::execute_with(&client, &options, &play, false)
                 .await
                 .unwrap(),
             Response::PlayPublished
@@ -186,7 +187,7 @@ async fn kept_connection_is_reused_cleaned_up_and_reestablished() {
         // A dropped connection is replaced without the caller noticing.
         relay.cut();
         assert_eq!(
-            transport::execute_with(&client, &search, false)
+            transport::execute_with(&client, &options, &search, false)
                 .await
                 .unwrap(),
             found
@@ -196,7 +197,7 @@ async fn kept_connection_is_reused_cleaned_up_and_reestablished() {
         // With the broker unreachable, the one attempt fails clearly.
         relay.refuse.store(true, Ordering::SeqCst);
         relay.cut();
-        let error = transport::execute_with(&client, &play, false)
+        let error = transport::execute_with(&client, &options, &play, false)
             .await
             .unwrap_err();
         let error = format!("{error:?}");
@@ -206,7 +207,7 @@ async fn kept_connection_is_reused_cleaned_up_and_reestablished() {
         // The next request connects again by itself.
         relay.refuse.store(false, Ordering::SeqCst);
         assert_eq!(
-            transport::execute_with(&client, &search, false)
+            transport::execute_with(&client, &options, &search, false)
                 .await
                 .unwrap(),
             found
