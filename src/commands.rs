@@ -29,6 +29,25 @@ use crate::smoothiesaur::{
 use crate::tui::{self, TuiOptions};
 use crate::white_light;
 
+/// Ends the process with this status and without an error line: the command
+/// worked and the status is its answer, as with `network status` outside the
+/// subraum.
+#[derive(Debug)]
+pub struct ExitStatus(pub u8);
+
+impl std::fmt::Display for ExitStatus {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "exit status {}", self.0)
+    }
+}
+
+impl std::error::Error for ExitStatus {}
+
+/// `network status` when no probe target answered.
+pub const EXIT_NETWORK_OUTSIDE: u8 = 3;
+/// `network status` when detection is off or has nothing to probe.
+pub const EXIT_NETWORK_UNKNOWN: u8 = 4;
+
 pub async fn run(cli: Cli) -> Result<()> {
     let is_tui = matches!(&cli.command, &CliCommand::Tui(_));
     if !is_tui {
@@ -132,6 +151,10 @@ pub async fn run(cli: Cli) -> Result<()> {
             SmoothieCommand::Status { watch } => smoothie_status(&global, watch).await,
         },
         CliCommand::Status => status(&global).await,
+        #[cfg(feature = "netdetect")]
+        CliCommand::Network(args) => match args.command {
+            crate::cli::NetworkCommand::Status => network_status(&global).await,
+        },
         CliCommand::Heizung(args) => heizung(&global, args.command).await,
         CliCommand::Pizzamat(args) => pizzamat(&global, args.command).await,
         CliCommand::Soundboard(args) => soundboard(&global, args.command).await,
@@ -1139,6 +1162,66 @@ async fn status(global: &GlobalArgs) -> Result<()> {
         ),
     }
     .print(None, global.json, global.quiet)
+}
+
+#[cfg(feature = "netdetect")]
+async fn network_status(global: &GlobalArgs) -> Result<()> {
+    use crate::netdetect::{self, NetworkState};
+
+    let options = netdetect::Options::from(global);
+    if global.dry_run {
+        if !options.enabled {
+            return Ok(());
+        }
+        for target in &options.targets {
+            DryRun::tcp_connect(&target.to_string()).print(global.json, global.quiet)?;
+        }
+        if !options.ssids.is_empty() {
+            DryRun::process("nmcli", "-t -f active,ssid dev wifi")
+                .print(global.json, global.quiet)?;
+        }
+        return Ok(());
+    }
+
+    let report = netdetect::detect(&options).await;
+    let targets: Vec<String> = report.targets.iter().map(ToString::to_string).collect();
+    let mut text = format!("network: {}", report.state);
+    if !options.enabled {
+        text.push_str("\ndetection: off (--no-network-detect)");
+    } else {
+        let answered = report.answered.as_ref().map(ToString::to_string);
+        text.push_str(&format!(
+            "\nanswered: {}\nprobed: {}",
+            answered.as_deref().unwrap_or("(none)"),
+            if targets.is_empty() {
+                "(nothing)".to_owned()
+            } else {
+                targets.join(", ")
+            }
+        ));
+        if let Some(hint) = &report.ssid {
+            let verdict = if hint.matches {
+                "matches --network-ssid"
+            } else {
+                "not a --network-ssid"
+            };
+            text.push_str(&format!(
+                "\nwifi: {} ({verdict})",
+                output::escape_control(&hint.ssid)
+            ));
+        }
+        text.push_str(&format!("\nelapsed: {} ms", report.elapsed.as_millis()));
+    }
+    Event {
+        json: report.json(),
+        text,
+    }
+    .print(None, global.json, global.quiet)?;
+    match report.state {
+        NetworkState::Inside => Ok(()),
+        NetworkState::Outside => Err(ExitStatus(EXIT_NETWORK_OUTSIDE).into()),
+        NetworkState::Unknown => Err(ExitStatus(EXIT_NETWORK_UNKNOWN).into()),
+    }
 }
 
 async fn publish(global: &GlobalArgs, args: PublishArgs) -> Result<()> {

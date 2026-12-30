@@ -34,6 +34,9 @@ async fn main() -> ExitCode {
     match subraumctl::commands::run(cli).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(report) => {
+            if let Some(status) = report.downcast_ref::<subraumctl::commands::ExitStatus>() {
+                return ExitCode::from(status.0);
+            }
             if verbose {
                 eprintln!("Error: {report:?}");
             } else {

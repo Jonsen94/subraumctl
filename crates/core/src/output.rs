@@ -85,6 +85,16 @@ impl DryRun {
         Self::new("mpd", "command", address.into(), json!(command))
     }
 
+    /// A plain TCP connection to `host:port` that sends nothing.
+    pub fn tcp_connect(address: &str) -> Self {
+        Self::new("tcp", "connect", address.into(), Value::Null)
+    }
+
+    /// A local program that would be run with `arguments`.
+    pub fn process(program: &str, arguments: &str) -> Self {
+        Self::new("process", "run", program.into(), json!(arguments))
+    }
+
     pub fn json(&self) -> Value {
         let mut value = json!({
             "dry_run": true,

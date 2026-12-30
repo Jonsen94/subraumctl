@@ -21,6 +21,8 @@ pub use subraumctl_influx as influx;
 pub use subraumctl_mcp as mcp;
 pub use subraumctl_mqtt::{self as mqtt, action, decode, white_light};
 pub use subraumctl_music as music;
+#[cfg(feature = "netdetect")]
+pub use subraumctl_netdetect as netdetect;
 pub use subraumctl_pizzamat as pizzamat;
 pub use subraumctl_power as power;
 pub use subraumctl_smoothiesaur as smoothiesaur;

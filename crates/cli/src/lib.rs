@@ -59,6 +59,8 @@ pub struct Cli {
 
 const MQTT: &str = "MQTT options";
 const GLOBAL: &str = "Global options";
+#[cfg(feature = "netdetect")]
+const NETWORK: &str = "Network detection options";
 #[cfg(feature = "strichliste")]
 const STRICHLISTE: &str = "Strichliste options";
 const SMOOTHIESAUR: &str = "Smoothiesaur options";
@@ -148,6 +150,68 @@ pub struct GlobalArgs {
     #[cfg_attr(not(feature = "user"), arg(skip))]
     pub user: Option<String>,
 
+    /// HOST:PORT that only answers inside the subraum network; repeatable
+    /// (default: host and port of --broker)
+    #[cfg_attr(
+        feature = "netdetect",
+        arg(
+            long,
+            global = true,
+            env = "SUBRAUMCTL_NETWORK_PROBE",
+            value_name = "HOST:PORT",
+            value_delimiter = ',',
+            value_parser = parse_network_probe,
+            help_heading = NETWORK
+        )
+    )]
+    #[cfg_attr(not(feature = "netdetect"), arg(skip))]
+    pub network_probe: Vec<String>,
+
+    /// WiFi name of the subraum, reported as a hint (needs nmcli); repeatable
+    #[cfg_attr(
+        feature = "netdetect",
+        arg(
+            long,
+            global = true,
+            env = "SUBRAUMCTL_NETWORK_SSID",
+            value_name = "NAME",
+            help_heading = NETWORK
+        )
+    )]
+    #[cfg_attr(not(feature = "netdetect"), arg(skip))]
+    pub network_ssid: Vec<String>,
+
+    /// Count a matching --network-ssid as inside even when no probe answers
+    #[cfg_attr(
+        feature = "netdetect",
+        arg(long, global = true, help_heading = NETWORK)
+    )]
+    #[cfg_attr(not(feature = "netdetect"), arg(skip))]
+    pub network_trust_ssid: bool,
+
+    /// Time for the network check in seconds (1..=120)
+    #[cfg_attr(
+        feature = "netdetect",
+        arg(
+            long,
+            global = true,
+            env = "SUBRAUMCTL_NETWORK_TIMEOUT",
+            default_value_t = 1,
+            value_parser = clap::value_parser!(u64).range(1..=120),
+            help_heading = NETWORK
+        )
+    )]
+    #[cfg_attr(not(feature = "netdetect"), arg(skip))]
+    pub network_timeout: u64,
+
+    /// Do not check whether this computer is in the subraum network
+    #[cfg_attr(
+        feature = "netdetect",
+        arg(long, global = true, help_heading = NETWORK)
+    )]
+    #[cfg_attr(not(feature = "netdetect"), arg(skip))]
+    pub no_network_detect: bool,
+
     /// Preview wire actions without publishing or sending them
     #[arg(long, global = true, help_heading = GLOBAL)]
     pub dry_run: bool,
@@ -189,6 +253,15 @@ fn parse_user(value: &str) -> Result<String, String> {
         return Err("the user name must not contain control characters".into());
     }
     Ok(value.to_owned())
+}
+
+/// Checked here so a typo is a usage error; kept as text because the option
+/// exists in builds without network detection too.
+#[cfg(feature = "netdetect")]
+fn parse_network_probe(value: &str) -> Result<String, String> {
+    value
+        .parse::<subraumctl_netdetect::Target>()
+        .map(|target| target.to_string())
 }
 
 /// EDI's greeting scripts only run for names made of ASCII letters, digits,
@@ -652,6 +725,16 @@ pub enum CliCommand {
     /// Connect, print broker information and the alert condition
     Status,
 
+    /// Tell whether this computer is in the subraum network
+    ///
+    /// Connects to the --network-probe targets (default: the MQTT broker) and
+    /// exits with 0 inside, 3 outside and 4 when that cannot be told.
+    #[cfg(feature = "netdetect")]
+    #[command(
+        after_help = "Examples:\n  subraumctl network status\n  subraumctl --json network status\n  subraumctl network status --network-probe heizung.subraum.c3pb.de:5672\n  subraumctl network status --network-ssid subraum --network-trust-ssid\n  subraumctl network status -q && subraumctl tui"
+    )]
+    Network(NetworkArgs),
+
     /// Publish an arbitrary MQTT message
     ///
     /// The payload is taken from the positional argument or from
@@ -690,6 +773,21 @@ pub enum CliCommand {
         after_help = "Examples:\n  subraumctl completions bash\n  subraumctl completions zsh"
     )]
     Completions(CompletionsArgs),
+}
+
+#[cfg(feature = "netdetect")]
+#[derive(Args, Debug)]
+pub struct NetworkArgs {
+    #[command(subcommand)]
+    pub command: NetworkCommand,
+}
+
+#[cfg(feature = "netdetect")]
+#[derive(Subcommand, Debug)]
+pub enum NetworkCommand {
+    /// Probe once and print inside, outside or unknown
+    #[command(visible_alias = "get")]
+    Status,
 }
 
 #[cfg(feature = "strichliste")]
@@ -1507,6 +1605,32 @@ impl From<&GlobalArgs> for crate::influx::Options {
     }
 }
 
+#[cfg(feature = "netdetect")]
+impl From<&GlobalArgs> for subraumctl_netdetect::Options {
+    fn from(global: &GlobalArgs) -> Self {
+        use subraumctl_netdetect::Target;
+
+        // Probes given by the user replace the broker: it may be a public one.
+        let targets = if global.network_probe.is_empty() {
+            Target::from_broker(&global.broker).into_iter().collect()
+        } else {
+            global
+                .network_probe
+                .iter()
+                .filter_map(|probe| probe.parse().ok())
+                .collect()
+        };
+        Self {
+            enabled: !global.no_network_detect,
+            targets,
+            timeout: Duration::from_secs(global.network_timeout),
+            ssids: global.network_ssid.clone(),
+            trust_ssid: global.network_trust_ssid,
+            ..Self::disabled()
+        }
+    }
+}
+
 #[cfg(feature = "strichliste")]
 impl From<&GlobalArgs> for crate::strichliste::Options {
     fn from(global: &GlobalArgs) -> Self {
@@ -1697,6 +1821,67 @@ mod tests {
             assert!(
                 Cli::try_parse_from(["subraumctl", "heizung"].into_iter().chain(args)).is_err()
             );
+        }
+    }
+
+    #[test]
+    fn network_detection_is_feature_gated() {
+        let status = Cli::try_parse_from(["subraumctl", "network", "status"]);
+        assert_eq!(status.is_ok(), cfg!(feature = "netdetect"));
+        let option = Cli::try_parse_from(["subraumctl", "--no-network-detect", "status"]);
+        assert_eq!(option.is_ok(), cfg!(feature = "netdetect"));
+    }
+
+    #[cfg(feature = "netdetect")]
+    #[test]
+    fn network_options_become_probe_targets() {
+        use subraumctl_netdetect::Options;
+
+        let options = |arguments: &[&str]| {
+            let cli =
+                Cli::try_parse_from([&["subraumctl", "network", "status"], arguments].concat())
+                    .unwrap();
+            Options::from(&cli.resolved_global())
+        };
+        let targets = |options: &Options| {
+            let targets = options.targets.iter().map(ToString::to_string);
+            targets.collect::<Vec<_>>().join(" ")
+        };
+
+        let default = options(&["--broker", "ssl://broker.example"]);
+        assert!(default.enabled && !default.trust_ssid && default.ssids.is_empty());
+        assert_eq!(targets(&default), "broker.example:8883");
+        assert_eq!(default.timeout, Duration::from_secs(1));
+
+        // Given probes replace the broker; commas separate as in the variable.
+        let given = options(&[
+            "--network-probe",
+            "a:1,b:2",
+            "--network-probe",
+            "[::1]:3",
+            "--network-ssid",
+            "subraum",
+            "--network-ssid",
+            "sub, raum",
+            "--network-trust-ssid",
+            "--network-timeout",
+            "2",
+        ]);
+        assert_eq!(targets(&given), "a:1 b:2 [::1]:3");
+        assert_eq!(given.ssids, ["subraum", "sub, raum"]);
+        assert!(given.trust_ssid);
+        assert_eq!(given.timeout, Duration::from_secs(2));
+
+        assert!(!options(&["--no-network-detect"]).enabled);
+        for invalid in ["host", "host:0", "host:port"] {
+            let arguments = [
+                "subraumctl",
+                "network",
+                "status",
+                "--network-probe",
+                invalid,
+            ];
+            assert!(Cli::try_parse_from(arguments).is_err(), "{invalid}");
         }
     }
 

@@ -69,8 +69,12 @@ license.workspace = true
 workspace = true
 
 [features]
-default = ["strichliste", "user"]
+default = ["netdetect", "strichliste", "user"]
 mcp = ["dep:subraumctl-mcp", "subraumctl-cli/mcp"]
+netdetect = [
+  "dep:subraumctl-netdetect",
+  "subraumctl-cli/netdetect",
+]
 strichliste = [
   "dep:subraumctl-strichliste",
   "subraumctl-cli/strichliste",
@@ -92,6 +96,7 @@ subraumctl-influx.workspace = true
 subraumctl-mcp = { workspace = true, optional = true }
 subraumctl-mqtt.workspace = true
 subraumctl-music.workspace = true
+subraumctl-netdetect = { workspace = true, optional = true }
 subraumctl-pizzamat.workspace = true
 subraumctl-power.workspace = true
 subraumctl-smoothiesaur.workspace = true
