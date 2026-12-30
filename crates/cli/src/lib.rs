@@ -139,6 +139,15 @@ pub struct GlobalArgs {
     )]
     pub wait: u64,
 
+    /// Your name in the subraum, sent as the user of every command
+    /// (default: subraumctl); login, logout and ETAs require it
+    #[cfg_attr(
+        feature = "user",
+        arg(long, global = true, env = "SUBRAUMCTL_USER", value_parser = parse_user, help_heading = GLOBAL)
+    )]
+    #[cfg_attr(not(feature = "user"), arg(skip))]
+    pub user: Option<String>,
+
     /// Preview wire actions without publishing or sending them
     #[arg(long, global = true, help_heading = GLOBAL)]
     pub dry_run: bool,
@@ -164,6 +173,43 @@ pub struct GlobalArgs {
     #[cfg(all(feature = "strichliste", feature = "mcp"))]
     #[arg(skip)]
     pub strichliste_mcp_writes: bool,
+}
+
+/// The user sent with commands while no personal name is configured.
+pub const DEFAULT_USER: &str = "subraumctl";
+
+/// A user name EDI can carry: not blank and without control characters.
+/// Unusual characters are allowed; see [`greeting_scripts_accept`].
+#[cfg_attr(not(feature = "user"), allow(dead_code))]
+fn parse_user(value: &str) -> Result<String, String> {
+    if value.trim().is_empty() {
+        return Err("the user name must not be empty".into());
+    }
+    if value.chars().any(char::is_control) {
+        return Err("the user name must not contain control characters".into());
+    }
+    Ok(value.to_owned())
+}
+
+/// EDI's greeting scripts only run for names made of ASCII letters, digits,
+/// spaces, `.` and `-`. Other names still log in, silently.
+pub fn greeting_scripts_accept(user: &str) -> bool {
+    !user.is_empty()
+        && user
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '-'))
+}
+
+impl GlobalArgs {
+    /// The name sent as `user` with every command.
+    pub fn user_name(&self) -> &str {
+        self.user.as_deref().unwrap_or(DEFAULT_USER)
+    }
+
+    /// The configured personal name; presence commands refuse to run without.
+    pub fn personal_user(&self) -> Option<&str> {
+        self.user.as_deref()
+    }
 }
 
 impl Cli {

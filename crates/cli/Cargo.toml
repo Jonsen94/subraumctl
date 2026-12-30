@@ -11,6 +11,7 @@ workspace = true
 [features]
 mcp = []
 strichliste = ["dep:subraumctl-strichliste"]
+user = []
 
 [dependencies]
 clap.workspace = true
