@@ -95,6 +95,13 @@ pub async fn run(cli: Cli) -> Result<()> {
         }
         CliCommand::Audio(args) => {
             let command = match args.command {
+                #[cfg(feature = "audio-pulse")]
+                command @ (AudioCommand::Status { .. }
+                | AudioCommand::Connect { .. }
+                | AudioCommand::Disconnect { .. }
+                | AudioCommand::Connections) => {
+                    return crate::audio_cli::run(&global, command).await;
+                }
                 AudioCommand::Mute { room } => ControlCommand::AudioMute { room, muted: true },
                 AudioCommand::Unmute { room } => ControlCommand::AudioMute { room, muted: false },
                 AudioCommand::Attach { room } => ControlCommand::AudioDetach {
@@ -1328,6 +1335,8 @@ async fn run_tui(global: GlobalArgs, args: TuiArgs) -> Result<()> {
         pizzamat: crate::pizzamat::Options::from(&global),
         heizung: crate::heizung::Options::from(&global),
         music: crate::music::Options::from(&global),
+        #[cfg(feature = "audio-pulse")]
+        audio: crate::audio::Options::from(&global),
         #[cfg(feature = "strichliste")]
         strichliste: crate::strichliste::Options::from(&global),
         soundboard: soundboard_options(&global),

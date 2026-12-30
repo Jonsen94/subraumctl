@@ -36,6 +36,11 @@ pub(crate) fn options(view: TuiView) -> TuiOptions {
             timeout: Duration::from_secs(1),
         },
         music: subraumctl_music::Options::default(),
+        #[cfg(feature = "audio-pulse")]
+        audio: subraumctl_audio::Options {
+            pactl: "/nonexistent/pactl".into(),
+            ..subraumctl_audio::Options::default()
+        },
         soundboard: subraumctl_soundboard::Options::default(),
         #[cfg(feature = "user")]
         presence: super::PresenceOptions {

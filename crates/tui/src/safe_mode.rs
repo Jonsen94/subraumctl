@@ -43,6 +43,17 @@ pub enum PendingCommand {
     Presence(subraumctl_presence::Request),
     #[cfg(feature = "strichliste")]
     Strichliste(super::strichliste::Command),
+    /// Make this computer a source for a room; `command` is the pactl call.
+    #[cfg(feature = "audio-pulse")]
+    AudioConnect {
+        target: subraumctl_audio::Target,
+        command: String,
+    },
+    /// Remove the tunnels an earlier run left in the local sound server.
+    #[cfg(feature = "audio-pulse")]
+    AudioTunnelCleanup {
+        sinks: Vec<String>,
+    },
 }
 
 impl PendingCommand {
@@ -99,6 +110,23 @@ impl PendingCommand {
             }
             #[cfg(feature = "strichliste")]
             Self::Strichliste(command) => return command.preview_lines(),
+            #[cfg(feature = "audio-pulse")]
+            Self::AudioConnect { target, command } => {
+                return vec![
+                    format!("Play from this computer to {target}"),
+                    format!("pactl {command}"),
+                    "The default output stays; choose the new sink per application".into(),
+                    "WARNING: everything played to it is audible in the room".into(),
+                ];
+            }
+            #[cfg(feature = "audio-pulse")]
+            Self::AudioTunnelCleanup { sinks } => {
+                return vec![
+                    "Remove audio tunnels left by an earlier run".into(),
+                    format!("pactl unload-module: {}", sinks.join(", ")),
+                    "They play from this computer into the rooms".into(),
+                ];
+            }
         };
         let mut lines = vec![description];
         for action in actions.iter().take(max_actions) {

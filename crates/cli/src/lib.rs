@@ -78,6 +78,8 @@ const PRESENCE: &str = "Presence options";
 const MPD: &str = "MPD options";
 #[cfg(feature = "self-update")]
 const UPDATE: &str = "Update options";
+#[cfg(feature = "audio-pulse")]
+const AUDIO: &str = "Audio read-back options";
 
 /// Options every command accepts, before or after the command name.
 ///
@@ -333,6 +335,8 @@ impl Cli {
             CliCommand::Climate(args) => services.influx = args.options.clone(),
             CliCommand::Power(args) => services.influx = args.options.clone(),
             CliCommand::Music(args) => services.mpd = args.options.clone(),
+            #[cfg(feature = "audio-pulse")]
+            CliCommand::Audio(args) => services.audio = args.options.clone(),
             CliCommand::Tui(args) => *services = args.services.clone(),
             _ => {}
         }
@@ -368,6 +372,10 @@ pub struct ServiceArgs {
 
     #[command(flatten)]
     pub mpd: MpdOpts,
+
+    #[cfg(feature = "audio-pulse")]
+    #[command(flatten)]
+    pub audio: AudioOpts,
 }
 
 // Each group is `global` so it may follow a nested subcommand as well:
@@ -651,6 +659,56 @@ impl Default for MpdOpts {
             mpd_address: crate::music::DEFAULT_ADDRESS.into(),
             mpd_password: None,
             mpd_timeout: 3,
+        }
+    }
+}
+
+/// Where the room sound servers are and how pactl is run.
+#[cfg(feature = "audio-pulse")]
+#[derive(Args, Clone, Debug)]
+pub struct AudioOpts {
+    /// Sound server of a room or the master, as <ROOM>=<HOST> (repeatable;
+    /// an empty host removes the default)
+    #[arg(
+        long = "audio-host",
+        global = true,
+        env = "SUBRAUMCTL_AUDIO_HOST",
+        value_name = "ROOM=HOST",
+        value_delimiter = ',',
+        help_heading = AUDIO
+    )]
+    pub audio_host: Vec<subraumctl_audio::HostOverride>,
+
+    /// pactl program used to talk to the sound servers
+    #[arg(
+        long,
+        global = true,
+        env = "SUBRAUMCTL_PACTL",
+        value_name = "PATH",
+        default_value = subraumctl_audio::DEFAULT_PACTL,
+        help_heading = AUDIO
+    )]
+    pub pactl: PathBuf,
+
+    /// Longest a single pactl call may take, in seconds (1..=60)
+    #[arg(
+        long,
+        global = true,
+        env = "SUBRAUMCTL_AUDIO_TIMEOUT",
+        default_value_t = 3,
+        value_parser = clap::value_parser!(u64).range(1..=60),
+        help_heading = AUDIO
+    )]
+    pub audio_timeout: u64,
+}
+
+#[cfg(feature = "audio-pulse")]
+impl Default for AudioOpts {
+    fn default() -> Self {
+        Self {
+            audio_host: Vec::new(),
+            pactl: subraumctl_audio::DEFAULT_PACTL.into(),
+            audio_timeout: 3,
         }
     }
 }
@@ -1038,6 +1096,10 @@ pub struct OutletArgs {
 
 #[derive(Args, Debug)]
 pub struct AudioArgs {
+    #[cfg(feature = "audio-pulse")]
+    #[command(flatten)]
+    pub options: AudioOpts,
+
     #[command(subcommand)]
     pub command: AudioCommand,
 }
@@ -1081,6 +1143,46 @@ pub enum AudioCommand {
         #[arg(long)]
         raise_maximum: bool,
     },
+
+    /// Read volume, mute and attach state from the room sound servers
+    ///
+    /// Read-only, through pactl. A host that does not answer is reported for
+    /// its room; the other rooms are still read.
+    #[cfg(feature = "audio-pulse")]
+    #[command(visible_alias = "get")]
+    Status {
+        /// Only this room; without it every room and the master
+        #[arg(value_enum)]
+        room: Option<AudioRoom>,
+    },
+
+    /// Add a sink to this computer that plays into a room
+    ///
+    /// Loads module-tunnel-sink into the local sound server. The default
+    /// output is not changed: choose the new sink per application. Everything
+    /// played to it is audible in the room.
+    #[cfg(feature = "audio-pulse")]
+    Connect {
+        /// hack, make, cook, elab or master (all rooms); add :notify for the
+        /// soundboard sink, as in hack:notify
+        target: subraumctl_audio::Target,
+    },
+
+    /// Remove the sinks added by connect
+    #[cfg(feature = "audio-pulse")]
+    Disconnect {
+        /// The target given to connect
+        #[arg(required_unless_present = "all")]
+        target: Option<subraumctl_audio::Target>,
+
+        /// Remove every subraumctl tunnel, including those of earlier runs
+        #[arg(long, conflicts_with = "target")]
+        all: bool,
+    },
+
+    /// List the sinks connect has added to this computer
+    #[cfg(feature = "audio-pulse")]
+    Connections,
 }
 
 #[derive(Args, Debug)]
@@ -1748,6 +1850,18 @@ impl From<&GlobalArgs> for crate::music::Options {
     }
 }
 
+#[cfg(feature = "audio-pulse")]
+impl From<&GlobalArgs> for subraumctl_audio::Options {
+    fn from(global: &GlobalArgs) -> Self {
+        let audio = &global.services.audio;
+        Self {
+            pactl: audio.pactl.clone(),
+            hosts: subraumctl_audio::Hosts::with_overrides(&audio.audio_host),
+            timeout: Duration::from_secs(audio.audio_timeout),
+        }
+    }
+}
+
 impl From<&GlobalArgs> for crate::pizzamat::Options {
     fn from(global: &GlobalArgs) -> Self {
         Self {
@@ -2272,6 +2386,73 @@ mod tests {
             "me",
         ];
         assert!(Cli::try_parse_from(args).unwrap().validate().is_ok());
+    }
+
+    #[test]
+    fn audio_read_back_is_feature_gated() {
+        let status = Cli::try_parse_from(["subraumctl", "audio", "status"]);
+        assert_eq!(status.is_ok(), cfg!(feature = "audio-pulse"));
+        let option = Cli::try_parse_from(["subraumctl", "tui", "--pactl", "/bin/true"]);
+        assert_eq!(option.is_ok(), cfg!(feature = "audio-pulse"));
+        assert!(Cli::try_parse_from(["subraumctl", "audio", "mute", "hack"]).is_ok());
+    }
+
+    #[cfg(feature = "audio-pulse")]
+    #[test]
+    fn audio_hosts_are_repeatable_and_override_the_defaults() {
+        use subraumctl_audio::{AudioRoom, Options, Place};
+
+        let cli = Cli::try_parse_from([
+            "subraumctl",
+            "audio",
+            "status",
+            "--audio-host",
+            "elab=knusper",
+            "--audio-host",
+            "make=,master=10.0.0.1:4713",
+            "--pactl",
+            "/opt/pactl",
+        ])
+        .unwrap();
+        let options = Options::from(&cli.resolved_global());
+        assert_eq!(
+            options.hosts.get(Place::Room(AudioRoom::Elab)),
+            Some("knusper")
+        );
+        assert_eq!(options.hosts.get(Place::Room(AudioRoom::Make)), None);
+        assert_eq!(
+            options.hosts.get(Place::Room(AudioRoom::Hack)),
+            Some("gretel")
+        );
+        assert_eq!(
+            options.server(Place::Master).as_deref(),
+            Some("tcp:10.0.0.1:4713")
+        );
+        assert_eq!(options.pactl, PathBuf::from("/opt/pactl"));
+
+        for args in [
+            ["subraumctl", "tui", "--audio-host", "hack=localhost"].as_slice(),
+            &[
+                "subraumctl",
+                "audio",
+                "--audio-host",
+                "hack=localhost",
+                "connections",
+            ],
+        ] {
+            let options = Options::from(&Cli::try_parse_from(args).unwrap().resolved_global());
+            assert_eq!(
+                options.hosts.get(Place::Room(AudioRoom::Hack)),
+                Some("localhost")
+            );
+        }
+
+        assert!(
+            Cli::try_parse_from(["subraumctl", "audio", "status", "--audio-host", "x"]).is_err()
+        );
+        assert!(Cli::try_parse_from(["subraumctl", "audio", "disconnect"]).is_err());
+        assert!(Cli::try_parse_from(["subraumctl", "audio", "disconnect", "--all"]).is_ok());
+        assert!(Cli::try_parse_from(["subraumctl", "audio", "connect", "hack:notify"]).is_ok());
     }
 
     #[test]

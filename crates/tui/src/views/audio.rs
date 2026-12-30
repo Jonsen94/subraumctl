@@ -14,7 +14,18 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         .direction(Direction::Vertical)
         .constraints([Constraint::Length(3), Constraint::Min(0)])
         .split(area);
+    #[cfg(not(feature = "audio-pulse"))]
     draw_maximum_toggle(frame, sections[0], app);
+    #[cfg(feature = "audio-pulse")]
+    {
+        let rows = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Length(1); 3])
+            .split(sections[0]);
+        draw_maximum_toggle(frame, rows[0], app);
+        draw_tunnel_toggles(frame, rows[1], app);
+        draw_master(frame, rows[2], app);
+    }
 
     let cards = Layout::default()
         .direction(Direction::Horizontal)
@@ -45,6 +56,62 @@ fn draw_maximum_toggle(frame: &mut Frame, area: Rect, app: &App) {
     );
 }
 
+/// One toggle per place: whether this computer has a sink that plays there.
+#[cfg(feature = "audio-pulse")]
+fn draw_tunnel_toggles(frame: &mut Frame, area: Rect, app: &App) {
+    use ratatui::text::{Line, Span};
+    use subraumctl_audio::Place;
+
+    let first = AudioRoom::ALL.len() * 4 + 1;
+    let mut spans = vec![Span::raw("Play to:")];
+    for place in Place::ALL {
+        let connected = app.audio_pulse.connected(place);
+        let has_host = app.options.audio.hosts.get(place).is_some();
+        let mark = match connected {
+            _ if !has_host => "[-]",
+            Some(true) => "[x]",
+            Some(false) => "[ ]",
+            None => "[?]",
+        };
+        let name = match place {
+            Place::Room(room) => room.as_str(),
+            Place::Master => "all",
+        };
+        let style = if app.audio.focus == first + place.index() {
+            selection_style(&app.theme)
+        } else if connected == Some(true) {
+            // Whatever plays there is audible in the room.
+            Style::default()
+                .fg(app.theme.warning)
+                .add_modifier(Modifier::BOLD)
+        } else if has_host {
+            Style::default().fg(app.theme.foreground)
+        } else {
+            Style::default().fg(app.theme.muted)
+        };
+        spans.push(Span::raw(" "));
+        spans.push(Span::styled(format!("{mark} {name}"), style));
+    }
+    frame.render_widget(
+        Paragraph::new(Line::from(spans)).style(Style::default().fg(app.theme.foreground)),
+        area,
+    );
+}
+
+#[cfg(feature = "audio-pulse")]
+fn draw_master(frame: &mut Frame, area: Rect, app: &App) {
+    let color = if app.audio_pulse.unavailable.is_some() {
+        app.theme.error
+    } else {
+        app.theme.muted
+    };
+    frame.render_widget(
+        Paragraph::new(crate::audio::master_note(&app.audio_pulse))
+            .style(Style::default().fg(color)),
+        area,
+    );
+}
+
 fn draw_vertical_slider(
     frame: &mut Frame,
     area: Rect,
@@ -66,7 +133,7 @@ fn draw_vertical_slider(
         return;
     }
 
-    // Unknown until a volume was set in this session.
+    // Unknown until a volume was set in this session or read from the room.
     let label = Paragraph::new(display::or_unknown(volume, |volume| format!("{volume}%")))
         .alignment(Alignment::Center)
         .style(
@@ -99,6 +166,18 @@ fn draw_vertical_slider(
     }
 }
 
+/// Rows below the room controls for what pactl reads back. They take the
+/// place of the card's empty top and bottom rows, so four rooms still fit a
+/// 24-row terminal.
+#[cfg(feature = "audio-pulse")]
+const NOTE_ROWS: u16 = 2;
+#[cfg(feature = "audio-pulse")]
+const CARD_MARGIN: u16 = 0;
+#[cfg(not(feature = "audio-pulse"))]
+const NOTE_ROWS: u16 = 0;
+#[cfg(not(feature = "audio-pulse"))]
+const CARD_MARGIN: u16 = 1;
+
 fn draw_room(frame: &mut Frame, area: Rect, app: &App, index: usize, name: &str) {
     let focused_volume = app.audio.focus == index * 4;
     let focused_mute = app.audio.focus == index * 4 + 1;
@@ -121,12 +200,14 @@ fn draw_room(frame: &mut Frame, area: Rect, app: &App, index: usize, name: &str)
 
     let parts = Layout::default()
         .direction(Direction::Vertical)
-        .margin(1)
+        .horizontal_margin(1)
+        .vertical_margin(CARD_MARGIN)
         .constraints([
             Constraint::Min(3),
             Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Length(1),
+            Constraint::Length(NOTE_ROWS),
         ])
         .split(content);
     let volume = app.audio.volumes[index];
@@ -196,4 +277,24 @@ fn draw_room(frame: &mut Frame, area: Rect, app: &App, index: usize, name: &str)
         .style(detach_style),
         parts[3],
     );
+
+    #[cfg(feature = "audio-pulse")]
+    {
+        use subraumctl_audio::Reading;
+
+        let reading = app.audio_pulse.readings[index].as_ref();
+        let color = match reading {
+            Some(Reading::Unreachable(_)) => app.theme.warning,
+            _ => app.theme.muted,
+        };
+        // The full width of the card: a narrow one wraps "host unreachable".
+        let area = Rect::new(content.x, parts[4].y, content.width, parts[4].height);
+        frame.render_widget(
+            Paragraph::new(crate::audio::room_note(reading))
+                .alignment(Alignment::Center)
+                .wrap(ratatui::widgets::Wrap { trim: true })
+                .style(Style::default().fg(color)),
+            area,
+        );
+    }
 }

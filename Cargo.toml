@@ -79,7 +79,6 @@ workspace = true
 
 [features]
 default = ["netdetect", "strichliste", "user"]
-default = ["strichliste", "user"]
 audio-pulse = [
   "dep:subraumctl-audio",
   "subraumctl-cli/audio-pulse",

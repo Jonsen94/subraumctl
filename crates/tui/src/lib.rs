@@ -1,6 +1,8 @@
 //! Interactive TUI entry point and terminal lifecycle.
 
 mod app;
+#[cfg(feature = "audio-pulse")]
+mod audio;
 mod climate;
 mod display;
 mod events;
@@ -90,6 +92,8 @@ pub struct TuiOptions {
     pub pizzamat: subraumctl_pizzamat::Options,
     pub heizung: subraumctl_heizung::Options,
     pub music: subraumctl_music::Options,
+    #[cfg(feature = "audio-pulse")]
+    pub audio: subraumctl_audio::Options,
     pub soundboard: subraumctl_soundboard::Options,
     #[cfg(feature = "user")]
     pub presence: PresenceOptions,
@@ -108,6 +112,10 @@ pub struct TuiOptions {
 
 pub async fn run(options: TuiOptions) -> Result<()> {
     crate::logging::init_tui(options.verbose)?;
+    // Declared before the terminal guard: the tunnels of this run are removed
+    // after the screen is back to normal.
+    #[cfg(feature = "audio-pulse")]
+    let tunnels = audio::TunnelGuard::new(options.audio.clone());
     let mut terminal = TerminalGuard::enter()?;
 
     let (ui_tx, ui_rx) = mpsc::unbounded_channel::<UiEvent>();
@@ -242,6 +250,23 @@ pub async fn run(options: TuiOptions) -> Result<()> {
     }
     #[cfg(not(feature = "self-update"))]
     drop(update_event_tx);
+    let (audio_event_tx, audio_events) = mpsc::unbounded_channel::<AudioEvent>();
+    #[cfg(feature = "audio-pulse")]
+    {
+        let (tx, rx) = mpsc::unbounded_channel();
+        audio::spawn_worker(
+            app.options.audio.clone(),
+            tunnels.session(),
+            rx,
+            audio_event_tx,
+        );
+        app.audio_pulse.tx = Some(tx);
+        app.check_audio_leftovers();
+        app.maybe_watch_audio();
+    }
+    // As for Strichliste: closed and inert without pactl read-back.
+    #[cfg(not(feature = "audio-pulse"))]
+    drop(audio_event_tx);
     app.maybe_refresh_climate();
     app.maybe_refresh_power();
     app.maybe_refresh_music();
@@ -260,6 +285,7 @@ pub async fn run(options: TuiOptions) -> Result<()> {
         strichliste: strichliste_events,
         network: network_events,
         update: update_events,
+        audio: audio_events,
     });
 
     while !app.should_quit {
@@ -322,6 +348,11 @@ type UpdateEvent = update::Event;
 /// Nothing sends on this channel in builds without self-update.
 #[cfg(not(feature = "self-update"))]
 type UpdateEvent = std::convert::Infallible;
+#[cfg(feature = "audio-pulse")]
+type AudioEvent = audio::Event;
+/// Nothing sends on this channel in builds without pactl read-back.
+#[cfg(not(feature = "audio-pulse"))]
+type AudioEvent = std::convert::Infallible;
 
 /// Every channel the event loop listens on.
 struct Inbox {
@@ -339,6 +370,7 @@ struct Inbox {
     strichliste: UnboundedReceiver<StrichlisteEvent>,
     network: UnboundedReceiver<network::Event>,
     update: UnboundedReceiver<UpdateEvent>,
+    audio: UnboundedReceiver<AudioEvent>,
 }
 
 /// The TUI event loop, split into its two halves so the redraw policy can be
@@ -390,6 +422,7 @@ impl EventLoop {
             Some(event) = inbox.strichliste.recv() => { handle_strichliste_event(app, event); true }
             Some(event) = inbox.network.recv() => { app.handle_network_event(event); true }
             Some(event) = inbox.update.recv() => { handle_update_event(app, event); true }
+            Some(event) = inbox.audio.recv() => { handle_audio_event(app, event); true }
             _ = self.ticker.tick() => {
                 app.on_tick();
                 self.ticked = true;
@@ -430,6 +463,7 @@ impl EventLoop {
         drain!(strichliste, |event| handle_strichliste_event(app, event));
         drain!(network, |event| app.handle_network_event(event));
         drain!(update, |event| handle_update_event(app, event));
+        drain!(audio, |event| handle_audio_event(app, event));
     }
 
     /// Draw a frame if one is due and report whether it was drawn.
@@ -495,6 +529,16 @@ fn handle_update_event(app: &mut App, event: UpdateEvent) {
     #[cfg(feature = "self-update")]
     app.handle_update_event(event);
     #[cfg(not(feature = "self-update"))]
+    {
+        let _ = app;
+        match event {}
+    }
+}
+
+fn handle_audio_event(app: &mut App, event: AudioEvent) {
+    #[cfg(feature = "audio-pulse")]
+    app.handle_audio_event(event);
+    #[cfg(not(feature = "audio-pulse"))]
     {
         let _ = app;
         match event {}
@@ -589,6 +633,7 @@ impl EventLoop {
             strichliste: closed(),
             network: closed(),
             update: closed(),
+            audio: closed(),
         };
         (tx, Self::new(inbox))
     }

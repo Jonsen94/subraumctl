@@ -297,6 +297,39 @@ fn load(app: &mut App) {
             }),
         }),
     });
+
+    #[cfg(feature = "audio-pulse")]
+    {
+        use subraumctl_audio::{Place, PlaceState, Reading, SinkState, StreamState, Target};
+
+        let stream = StreamState {
+            sink: Some(SinkState {
+                volume: 200,
+                muted: true,
+            }),
+            receiver: true,
+        };
+        for place in Place::ALL {
+            app.handle_audio_event(super::audio::Event::Reading {
+                place,
+                reading: Reading::Known(PlaceState {
+                    music: stream,
+                    soundboard: stream,
+                }),
+            });
+        }
+        // Listed without a popup: this fills the tab, not the confirmation.
+        app.audio_pulse.tunnels = Some(
+            Place::ALL
+                .into_iter()
+                .map(|place| subraumctl_audio::Tunnel {
+                    module: 40,
+                    sink_name: Target::music(place).local_sink(),
+                    server: None,
+                })
+                .collect(),
+        );
+    }
 }
 
 fn fail(app: &mut App) {
@@ -319,6 +352,13 @@ fn fail(app: &mut App) {
         app.presence.error = Some(error.into());
     }
     app.smoothie.http_error = Some(error.into());
+    #[cfg(feature = "audio-pulse")]
+    for place in subraumctl_audio::Place::ALL {
+        app.handle_audio_event(super::audio::Event::Reading {
+            place,
+            reading: subraumctl_audio::Reading::Unreachable(error.into()),
+        });
+    }
     #[cfg(feature = "strichliste")]
     {
         app.strichliste.error = Some(error.into());

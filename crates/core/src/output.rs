@@ -95,6 +95,12 @@ impl DryRun {
         Self::new("process", "run", program.into(), json!(arguments))
     }
 
+    /// A program run on this computer; `arguments` is its command line
+    /// after the program name.
+    pub fn local(program: &str, arguments: &str) -> Self {
+        Self::new("local", "exec", program.into(), json!(arguments))
+    }
+
     pub fn json(&self) -> Value {
         let mut value = json!({
             "dry_run": true,
@@ -277,6 +283,10 @@ mod tests {
             DryRun::mqtt_subscribe("a/#").json(),
             json!({"dry_run": true, "transport": "mqtt", "action": "subscribe",
                 "target": "a/#", "payload": null})
+        );
+        assert_eq!(
+            DryRun::local("pactl", "-s tcp:gretel list sinks").text(),
+            "dry-run: local exec pactl -s tcp:gretel list sinks"
         );
         assert_eq!(
             DryRun::amqp("cmd", "heizung", json!({"args": "get hack"})).text(),

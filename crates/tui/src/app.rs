@@ -569,6 +569,9 @@ pub struct App {
     pub update: super::update::State,
     pub smoothie: SmoothieState,
     pub audio: AudioState,
+    /// What pactl reads back for the Audio tab, and the tunnels.
+    #[cfg(feature = "audio-pulse")]
+    pub audio_pulse: super::audio::State,
     pub theme_view: ThemeViewState,
     pub text_input: Option<TextInputState>,
     /// Areas of the last drawn frame, for mouse hit-testing.
@@ -683,6 +686,8 @@ impl App {
                 muted: [None; 4],
                 detached: [None; 4],
             },
+            #[cfg(feature = "audio-pulse")]
+            audio_pulse: super::audio::State::default(),
             theme_view: ThemeViewState::default(),
             text_input: None,
             hits: HitAreas::default(),
@@ -2088,6 +2093,12 @@ impl App {
             PendingCommand::Pizzamat(request) => self.send_pizzamat(request),
             PendingCommand::Music(request) => self.send_music(request),
             PendingCommand::Soundboard(request) => self.send_soundboard(request),
+            #[cfg(feature = "audio-pulse")]
+            PendingCommand::AudioConnect { target, command } => {
+                self.send_audio_connect(target, command);
+            }
+            #[cfg(feature = "audio-pulse")]
+            PendingCommand::AudioTunnelCleanup { .. } => self.send_audio_cleanup(),
             #[cfg(feature = "strichliste")]
             PendingCommand::Strichliste(request) => self.send_strichliste(request),
             #[cfg(feature = "user")]
@@ -2127,14 +2138,29 @@ impl App {
 
     fn handle_audio_key(&mut self, key: KeyEvent) {
         let toggle_index = AudioRoom::ALL.len() * 4;
+        #[cfg(not(feature = "audio-pulse"))]
+        let last = toggle_index;
+        // The tunnel toggles follow the maximum-volume toggle.
+        #[cfg(feature = "audio-pulse")]
+        let last = toggle_index + super::audio::TUNNEL_TOGGLES;
+        #[cfg(feature = "audio-pulse")]
+        if self.audio.focus > toggle_index
+            && !matches!(
+                key.code,
+                KeyCode::Up | KeyCode::Down | KeyCode::Char('A' | 'D')
+            )
+        {
+            self.handle_audio_tunnel_key(key, self.audio.focus - toggle_index - 1);
+            return;
+        }
         // The focused room, unless the maximum-volume toggle has the focus.
         let room_index = (self.audio.focus < toggle_index).then_some(self.audio.focus / 4);
         let volume_room = room_index.filter(|_| self.audio.focus.is_multiple_of(4));
         match (key.code, room_index, volume_room) {
             (KeyCode::Up, ..) => {
-                self.audio.focus = self.audio.focus.checked_sub(1).unwrap_or(toggle_index);
+                self.audio.focus = self.audio.focus.checked_sub(1).unwrap_or(last);
             }
-            (KeyCode::Down, ..) => self.audio.focus = (self.audio.focus + 1) % (toggle_index + 1),
+            (KeyCode::Down, ..) => self.audio.focus = (self.audio.focus + 1) % (last + 1),
             (KeyCode::Char('A' | 'D'), ..) => {
                 self.request_audio_detach(&AudioRoom::ALL, key.code == KeyCode::Char('D'));
             }
@@ -2406,10 +2432,18 @@ impl App {
         self.maybe_refresh_climate();
         self.maybe_refresh_power();
         self.maybe_refresh_music();
+        #[cfg(feature = "audio-pulse")]
+        self.maybe_watch_audio();
         #[cfg(feature = "strichliste")]
         self.maybe_refresh_strichliste();
         #[cfg(feature = "user")]
         self.maybe_refresh_presence();
+    }
+
+    /// Without pactl read-back the Audio tab only sends.
+    #[cfg(not(feature = "audio-pulse"))]
+    fn refresh_audio(&mut self) {
+        self.set_status("Nothing to refresh in Audio", StatusKind::Info);
     }
 
     fn go_back(&mut self) {
@@ -2491,6 +2525,7 @@ impl App {
             Section::Music => self.refresh_music(),
             Section::Pizzamat => self.refresh_pizzamat(),
             Section::Soundboard => self.refresh_soundboard(),
+            Section::Audio => self.refresh_audio(),
             #[cfg(feature = "strichliste")]
             Section::Strichliste => self.refresh_strichliste(),
             #[cfg(feature = "user")]
@@ -2501,7 +2536,6 @@ impl App {
             | Section::Alerts
             | Section::System
             | Section::Smoothie
-            | Section::Audio
             | Section::Theme => self.set_status(
                 format!("Nothing to refresh in {}", self.section.title()),
                 StatusKind::Info,

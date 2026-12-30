@@ -5,6 +5,8 @@
 //! them, and the `cli`, `tui` and `mcp` front ends. This package runs the
 //! commands and re-exports the others under their short names.
 
+#[cfg(feature = "audio-pulse")]
+mod audio_cli;
 pub mod commands;
 #[cfg(feature = "user")]
 mod presence_cli;
@@ -13,6 +15,8 @@ mod strichliste_cli;
 #[cfg(feature = "self-update")]
 mod update_cli;
 
+#[cfg(feature = "audio-pulse")]
+pub use subraumctl_audio as audio;
 pub use subraumctl_cli as cli;
 pub use subraumctl_climate as climate;
 pub use subraumctl_core::{APP_NAME, logging, output};

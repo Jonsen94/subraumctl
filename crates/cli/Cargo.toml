@@ -9,6 +9,7 @@ license.workspace = true
 workspace = true
 
 [features]
+audio-pulse = ["dep:subraumctl-audio"]
 mcp = []
 netdetect = ["dep:subraumctl-netdetect"]
 self-update = ["dep:subraumctl-update"]
@@ -18,6 +19,7 @@ user = ["dep:subraumctl-presence"]
 [dependencies]
 clap.workspace = true
 clap_complete.workspace = true
+subraumctl-audio = { workspace = true, optional = true }
 subraumctl-heizung.workspace = true
 subraumctl-influx.workspace = true
 subraumctl-mqtt.workspace = true
