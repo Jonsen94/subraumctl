@@ -318,6 +318,10 @@ pub async fn run(options: TuiOptions) -> Result<()> {
 
     #[cfg(feature = "self-update")]
     if app.update.restart {
+        // Replacing the process runs no destructors: remove this run's
+        // tunnels now instead of leaving them to the new process.
+        #[cfg(feature = "audio-pulse")]
+        drop(tunnels);
         return Err(update::restart(&app.options.update));
     }
 
