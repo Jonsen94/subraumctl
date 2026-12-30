@@ -102,6 +102,9 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
                 frame.render_widget(
                     Paragraph::new(match form.step {
                         Step::Loading => "Loading recipients… You can type while waiting.",
+                        Step::Search if app.options.dry_run => {
+                            "Dry-run: recipients are not loaded. Type a name; Enter continues."
+                        }
                         Step::Search => "Recipients not loaded. Enter retries; Esc cancels.",
                         _ => "No matching recipients. Edit the search or / to clear.",
                     })
@@ -136,6 +139,11 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
                 .recipient
                 .as_ref()
                 .map(|user| format!(" to {} (id {})", user.name.escape_debug(), user.id))
+                .or_else(|| {
+                    form.preview_recipient
+                        .as_ref()
+                        .map(|name| format!(" to {}", name.escape_debug()))
+                })
                 .unwrap_or_default();
             let amount = form
                 .amount

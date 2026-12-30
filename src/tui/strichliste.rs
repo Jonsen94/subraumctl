@@ -34,6 +34,13 @@ pub enum Command {
         amount: f64,
         comment: String,
     },
+    /// Dry-run only: recipients are never loaded there, so the transfer is
+    /// previewed with the name as typed.
+    SendPreview {
+        recipient: String,
+        amount: f64,
+        comment: String,
+    },
 }
 
 impl Command {
@@ -42,7 +49,7 @@ impl Command {
             Self::Book { request, .. } => {
                 ensure!(request.value()?.is_some(), "expected pay or add")
             }
-            Self::Send { amount, .. } => {
+            Self::Send { amount, .. } | Self::SendPreview { amount, .. } => {
                 validate_amount(*amount)?;
             }
             Self::LoadRecipients | Self::Refresh | Self::RefreshAt(_) | Self::Transactions(_) => {}
@@ -79,8 +86,28 @@ impl Command {
                 ),
                 format!("Comment: {}", comment.escape_debug()),
             ],
+            Self::SendPreview {
+                recipient,
+                amount,
+                comment,
+            } => vec![
+                format!(
+                    "Send {amount} EUR to {} (not looked up in dry-run)",
+                    recipient.escape_debug()
+                ),
+                format!("Comment: {}", comment.escape_debug()),
+            ],
         }
     }
+
+    /// A payment, top-up or transfer, as opposed to a read.
+    fn is_booking(&self) -> bool {
+        matches!(
+            self,
+            Self::Book { .. } | Self::Send { .. } | Self::SendPreview { .. }
+        )
+    }
+
     fn is_refresh(&self) -> bool {
         matches!(self, Self::Refresh | Self::RefreshAt(_))
     }
@@ -125,23 +152,26 @@ pub struct Form {
     pub input: Input,
     pub amount: Option<f64>,
     pub recipient: Option<User>,
+    /// Recipient name typed in dry-run, where no recipients are loaded.
+    pub preview_recipient: Option<String>,
     pub all_recipients: Vec<User>,
     pub recipients: Vec<User>,
     pub selection: ListState,
 }
 
 impl Form {
-    fn new(kind: Kind) -> Self {
+    fn new(kind: Kind, dry_run: bool) -> Self {
         Self {
             kind,
-            step: if kind == Kind::Send {
-                Step::Loading
-            } else {
-                Step::Amount
+            step: match kind {
+                Kind::Send if dry_run => Step::Search,
+                Kind::Send => Step::Loading,
+                _ => Step::Amount,
             },
             input: Input::default(),
             amount: None,
             recipient: None,
+            preview_recipient: None,
             all_recipients: Vec::new(),
             recipients: Vec::new(),
             selection: ListState::default(),
@@ -159,6 +189,35 @@ impl Form {
         self.selection = ListState::default();
         self.selection
             .select((!self.recipients.is_empty()).then_some(0));
+    }
+
+    /// The booking this form describes once amount and comment are entered.
+    fn command(&self) -> Option<Command> {
+        let amount = self.amount?;
+        let comment = self.input.value().to_owned();
+        Some(match self.kind {
+            Kind::Pay => Command::Book {
+                request: Request::Pay(amount),
+                comment,
+            },
+            Kind::Add => Command::Book {
+                request: Request::Add(amount),
+                comment,
+            },
+            Kind::Send => match (&self.recipient, &self.preview_recipient) {
+                (Some(recipient), _) => Command::Send {
+                    recipient: recipient.clone(),
+                    amount,
+                    comment,
+                },
+                (None, Some(recipient)) => Command::SendPreview {
+                    recipient: recipient.clone(),
+                    amount,
+                    comment,
+                },
+                (None, None) => return None,
+            },
+        })
     }
 
     pub fn title(&self) -> &'static str {
@@ -264,6 +323,7 @@ async fn execute(options: Options, command: &Command, dry_run: bool) -> Result<R
             client.transfer(recipient, *amount, comment).await?;
             Ok(Response::Submitted)
         }
+        Command::SendPreview { .. } => Err(eyre!("transfer preview is only available in dry-run")),
     }
 }
 
@@ -395,9 +455,11 @@ impl App {
                     1 => Kind::Add,
                     _ => Kind::Send,
                 };
-                self.strichliste.form = Some(Form::new(kind));
+                // A new action starts clean, without the previous outcome.
                 self.strichliste.error = None;
-                if kind == Kind::Send {
+                self.strichliste.message.clear();
+                self.strichliste.form = Some(Form::new(kind, self.options.dry_run));
+                if kind == Kind::Send && !self.options.dry_run {
                     self.send_strichliste(Command::LoadRecipients);
                 }
             }
@@ -450,6 +512,17 @@ impl App {
                 }
             }
             _ if key.code == KeyCode::Enter => match form.step {
+                Step::Search if self.options.dry_run => {
+                    let name = form.input.value().trim().to_owned();
+                    if name.is_empty() {
+                        self.strichliste.error = Some("enter a recipient name".into());
+                    } else {
+                        form.preview_recipient = Some(name);
+                        form.input = Input::default();
+                        form.step = Step::Amount;
+                        self.strichliste.error = None;
+                    }
+                }
                 Step::Search => {
                     form.step = Step::Loading;
                     self.strichliste.form = Some(form);
@@ -466,35 +539,19 @@ impl App {
                     Err(error) => self.strichliste.error = Some(error),
                 },
                 Step::Comment => {
-                    let Some(amount) = form.amount else { return };
-                    let comment = form.input.value().to_owned();
-                    let command = match form.kind {
-                        Kind::Pay => Command::Book {
-                            request: Request::Pay(amount),
-                            comment,
-                        },
-                        Kind::Add => Command::Book {
-                            request: Request::Add(amount),
-                            comment,
-                        },
-                        Kind::Send => {
-                            let Some(recipient) = form.recipient else {
-                                return;
-                            };
-                            Command::Send {
-                                recipient,
-                                amount,
-                                comment,
-                            }
+                    // The form stays until the booking succeeded, so a
+                    // cancelled confirmation or a server error loses nothing.
+                    let command = form.command();
+                    self.strichliste.form = Some(form);
+                    match command {
+                        Some(command) if self.safe_mode => {
+                            self.popup = Some(Popup::ConfirmCommand {
+                                pending: PendingCommand::Strichliste(command),
+                                selected: ConfirmChoice::Cancel,
+                            });
                         }
-                    };
-                    if self.safe_mode {
-                        self.popup = Some(Popup::ConfirmCommand {
-                            pending: PendingCommand::Strichliste(command),
-                            selected: ConfirmChoice::Cancel,
-                        });
-                    } else {
-                        self.send_strichliste(command);
+                        Some(command) => self.send_strichliste(command),
+                        None => {}
                     }
                     return;
                 }
@@ -541,7 +598,7 @@ impl App {
             self.set_status(error, StatusKind::Error);
             return;
         }
-        if !self.options.dry_run && matches!(command, Command::Book { .. } | Command::Send { .. }) {
+        if !self.options.dry_run && command.is_booking() {
             self.strichliste.balance_stale = true;
             self.strichliste.rank_stale = true;
             self.strichliste.transactions_stale = true;
@@ -611,9 +668,13 @@ impl App {
             }
             Ok(Response::Submitted) => {
                 refresh = true;
+                self.strichliste.form = None;
                 "Transaction submitted".into()
             }
             Ok(Response::DryRun) => {
+                if event.command.is_booking() {
+                    self.strichliste.form = None;
+                }
                 if let Some(form) = &mut self.strichliste.form {
                     if form.step == Step::Loading {
                         form.step = Step::Search;
@@ -622,9 +683,7 @@ impl App {
                 format!("dry-run: {}", event.command.preview_lines().join(" | "))
             }
             Err(error) => {
-                if matches!(event.command, Command::Book { .. } | Command::Send { .. })
-                    && self.popup.is_none()
-                {
+                if event.command.is_booking() && self.popup.is_none() {
                     self.popup = Some(Popup::StrichlisteError {
                         message: error.clone(),
                     });

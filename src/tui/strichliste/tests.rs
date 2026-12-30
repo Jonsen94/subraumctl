@@ -287,8 +287,13 @@ fn payment_forms_own_text_keys_validate_amounts_and_obey_safe_mode() {
         assert!(rx.try_recv().is_err());
         press(&mut app, KeyCode::Enter); // Cancel is the default.
         assert!(rx.try_recv().is_err());
+        // Cancelling keeps what was typed; Enter submits it again.
+        assert_eq!(
+            app.strichliste.form.as_ref().unwrap().input.value(),
+            "qQcdr?S[]"
+        );
 
-        book_form(&mut app, focus, "0.001", "qQcdr?S[]");
+        press(&mut app, KeyCode::Enter);
         press(&mut app, KeyCode::Char('y'));
         let Command::Book { request, comment } = rx.try_recv().unwrap() else {
             panic!("booking expected")
@@ -409,6 +414,32 @@ async fn recipient_search_excludes_self_then_transfers_once_with_the_supplied_co
 }
 
 #[test]
+fn dry_run_send_previews_a_typed_recipient_without_loading_any() {
+    let (mut app, mut rx, _) = app();
+    app.options.dry_run = true;
+    app.safe_mode = false;
+    app.strichliste.focus = 2;
+    press(&mut app, KeyCode::Enter);
+    assert!(rx.try_recv().is_err());
+    for text in ["Other", "1.5", "thanks"] {
+        type_text(&mut app, text);
+        press(&mut app, KeyCode::Enter);
+    }
+    let command = rx.try_recv().unwrap();
+    assert!(matches!(command, Command::SendPreview { .. }));
+    app.handle_strichliste_event(Event {
+        command,
+        result: Ok(Response::DryRun),
+    });
+    assert!(app.strichliste.form.is_none());
+    assert!(
+        app.strichliste
+            .message
+            .starts_with("dry-run: Send 1.5 EUR to Other")
+    );
+}
+
+#[test]
 fn cancelled_search_does_not_reopen_the_form_or_send_and_global_navigation_recovers() {
     let (mut app, mut rx, _) = app();
     app.strichliste.focus = 2;
@@ -469,6 +500,8 @@ async fn failed_pay_and_add_show_a_persistent_status_dialog_without_retrying() {
         press(&mut app, KeyCode::Enter);
         assert!(app.popup.is_none());
         assert!(rx.try_recv().is_err());
+        // The failed booking is still in the form, ready to be sent again.
+        assert_eq!(app.strichliste.form.as_ref().unwrap().amount, Some(0.01));
         assert_eq!(http.join().unwrap().len(), 2);
     }
 }
