@@ -205,7 +205,10 @@ the binary with the newest release of the same variant; see
 [Self-update](docs/update.md). A build from source or from Nix has no
 `self-update` unless it is asked for, and refuses to update itself.
 
-The flake check and all eight builds must pass before publishing.
+The flake check and all eight builds must pass before publishing. Releases
+are built one at a time in push order, because `subraumctl update` takes the
+release published last as the newest. When several pushes wait, only the
+newest of them is built.
 
 Versions use the Cargo package version followed by `-g` and the first 12
 characters of the commit hash, for example `0.1.0-g7291030abcde`, with a
