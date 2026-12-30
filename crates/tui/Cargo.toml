@@ -12,6 +12,7 @@ workspace = true
 netdetect = ["dep:subraumctl-netdetect"]
 strichliste = ["dep:subraumctl-strichliste", "subraumctl-cli/strichliste"]
 tui-mouse = []
+user = ["dep:subraumctl-presence", "subraumctl-cli/user"]
 
 [dependencies]
 subraumctl-cli.workspace = true
@@ -24,6 +25,7 @@ subraumctl-music.workspace = true
 subraumctl-netdetect = { workspace = true, optional = true }
 subraumctl-pizzamat.workspace = true
 subraumctl-power.workspace = true
+subraumctl-presence = { workspace = true, optional = true }
 subraumctl-smoothiesaur.workspace = true
 subraumctl-soundboard.workspace = true
 subraumctl-strichliste = { workspace = true, optional = true }

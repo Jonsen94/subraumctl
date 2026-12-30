@@ -12,7 +12,7 @@ workspace = true
 mcp = []
 netdetect = ["dep:subraumctl-netdetect"]
 strichliste = ["dep:subraumctl-strichliste"]
-user = []
+user = ["dep:subraumctl-presence"]
 
 [dependencies]
 clap.workspace = true
@@ -23,6 +23,7 @@ subraumctl-mqtt.workspace = true
 subraumctl-music.workspace = true
 subraumctl-netdetect = { workspace = true, optional = true }
 subraumctl-pizzamat.workspace = true
+subraumctl-presence = { workspace = true, optional = true }
 subraumctl-smoothiesaur.workspace = true
 subraumctl-soundboard.workspace = true
 subraumctl-strichliste = { workspace = true, optional = true }

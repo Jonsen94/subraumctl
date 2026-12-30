@@ -3720,6 +3720,7 @@ dependencies = [
  "subraumctl-netdetect",
  "subraumctl-pizzamat",
  "subraumctl-power",
+ "subraumctl-presence",
  "subraumctl-smoothiesaur",
  "subraumctl-soundboard",
  "subraumctl-strichliste",
@@ -3740,6 +3741,7 @@ dependencies = [
  "subraumctl-music",
  "subraumctl-netdetect",
  "subraumctl-pizzamat",
+ "subraumctl-presence",
  "subraumctl-smoothiesaur",
  "subraumctl-soundboard",
  "subraumctl-strichliste",
@@ -3842,6 +3844,7 @@ dependencies = [
  "subraumctl-music",
  "subraumctl-pizzamat",
  "subraumctl-power",
+ "subraumctl-presence",
  "subraumctl-smoothiesaur",
  "subraumctl-strichliste",
  "tokio",
@@ -3898,6 +3901,17 @@ dependencies = [
  "eyre",
  "serde_json",
  "subraumctl-influx",
+]
+
+[[package]]
+name = "subraumctl-presence"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "eyre",
+ "serde_json",
+ "subraumctl-edi",
+ "tokio",
 ]
 
 [[package]]
@@ -3963,6 +3977,7 @@ dependencies = [
  "subraumctl-netdetect",
  "subraumctl-pizzamat",
  "subraumctl-power",
+ "subraumctl-presence",
  "subraumctl-smoothiesaur",
  "subraumctl-soundboard",
  "subraumctl-strichliste",

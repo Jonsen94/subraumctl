@@ -26,6 +26,7 @@ subraumctl-music = { path = "crates/music" }
 subraumctl-netdetect = { path = "crates/netdetect" }
 subraumctl-pizzamat = { path = "crates/pizzamat" }
 subraumctl-power = { path = "crates/power" }
+subraumctl-presence = { path = "crates/presence" }
 subraumctl-smoothiesaur = { path = "crates/smoothiesaur" }
 subraumctl-soundboard = { path = "crates/soundboard" }
 subraumctl-strichliste = { path = "crates/strichliste" }
@@ -83,7 +84,12 @@ strichliste = [
   "subraumctl-tui/strichliste",
 ]
 tui-mouse = ["subraumctl-tui/tui-mouse"]
-user = ["subraumctl-cli/user"]
+user = [
+  "dep:subraumctl-presence",
+  "subraumctl-cli/user",
+  "subraumctl-mcp?/user",
+  "subraumctl-tui/user",
+]
 
 [dependencies]
 subraumctl-cli.workspace = true
@@ -100,6 +106,7 @@ subraumctl-music.workspace = true
 subraumctl-netdetect = { workspace = true, optional = true }
 subraumctl-pizzamat.workspace = true
 subraumctl-power.workspace = true
+subraumctl-presence = { workspace = true, optional = true }
 subraumctl-smoothiesaur.workspace = true
 subraumctl-soundboard.workspace = true
 subraumctl-strichliste = { workspace = true, optional = true }

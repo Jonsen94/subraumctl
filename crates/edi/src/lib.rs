@@ -56,13 +56,29 @@ pub struct Call<'a> {
 }
 
 /// The parts of an EDI reply callers may use; other fields are dropped here.
-#[derive(Debug)]
 pub struct Reply {
     pub message: String,
     /// EDI implementations disagree on `user`: the caller or the reply address.
     pub user: Option<String>,
+    /// The structured `data` some commands add to their text, undecoded. It
+    /// is as untrusted as `message` and bounded by the same reply size limit.
+    pub data: Option<Value>,
     /// The private address the reply arrived on, which correlates it.
     pub routing_key: String,
+}
+
+// Written by hand to leave `data` out: a reply is formatted into logs and
+// errors by callers, and the service's data must not follow it there.
+impl std::fmt::Debug for Reply {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Reply")
+            .field("message", &self.message)
+            .field("user", &self.user)
+            .field("has_data", &self.data.is_some())
+            .field("routing_key", &self.routing_key)
+            .finish()
+    }
 }
 
 pub struct Client {
@@ -384,7 +400,7 @@ pub fn decode_reply(
         exchange == "msg" && destinations.iter().any(|known| known == routing_key),
         "unexpected {label} reply destination"
     );
-    let value: Value =
+    let mut value: Value =
         serde_json::from_slice(bytes).map_err(|_| eyre!("invalid {label} reply JSON"))?;
     let message = value["msg"]
         .as_str()
@@ -392,6 +408,10 @@ pub fn decode_reply(
     Ok(Reply {
         message: message.to_owned(),
         user: value["user"].as_str().map(str::to_owned),
+        data: value
+            .get_mut("data")
+            .map(Value::take)
+            .filter(|data| !data.is_null()),
         routing_key: routing_key.to_owned(),
     })
 }
@@ -416,7 +436,13 @@ mod tests {
             assert_eq!(reply.message, "hello");
             assert_eq!(reply.user.as_deref(), Some("alice"));
             assert_eq!(&reply.routing_key, route);
+            // Callers get the data, but it stays out of anything formatted.
+            assert_eq!(reply.data, Some(Value::from("PRIVATE")));
             assert!(!format!("{reply:?}").contains("PRIVATE"));
+        }
+        for body in [br#"{"msg":""}"#.as_slice(), br#"{"msg":"","data":null}"#] {
+            let reply = decode_reply(&SERVICE, body, "msg", &known[0], &known).unwrap();
+            assert_eq!(reply.data, None);
         }
         assert!(decode_reply(&SERVICE, body, "msg", "subraumctl.send.c", &known).is_err());
         assert!(decode_reply(&SERVICE, body, "cmd", &known[0], &known).is_err());

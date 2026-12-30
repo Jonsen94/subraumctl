@@ -10,6 +10,7 @@ workspace = true
 
 [features]
 strichliste = ["dep:subraumctl-strichliste", "subraumctl-cli/strichliste"]
+user = ["dep:subraumctl-presence", "subraumctl-cli/user"]
 
 [dependencies]
 subraumctl-cli = { workspace = true, features = ["mcp"] }
@@ -23,6 +24,7 @@ subraumctl-mqtt.workspace = true
 subraumctl-music.workspace = true
 subraumctl-pizzamat.workspace = true
 subraumctl-power.workspace = true
+subraumctl-presence = { workspace = true, optional = true }
 subraumctl-smoothiesaur.workspace = true
 subraumctl-strichliste = { workspace = true, optional = true }
 
