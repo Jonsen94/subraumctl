@@ -100,7 +100,7 @@ async fn bad_history_does_not_hide_balance_or_leak_other_accounts() {
 fn config_defaults_to_deployment_url_and_uses_only_numeric_identity() {
     let help = Command::new(env!("CARGO_BIN_EXE_subraumctl"))
         .env_remove("SUBRAUMCTL_STRICHLISTE_URL")
-        .args(["--help"])
+        .args(["strichliste", "--help"])
         .output()
         .unwrap();
     assert!(help.status.success());
@@ -142,14 +142,17 @@ fn cli_transactions_projects_history_and_supports_offline_preview() {
     for json_output in [true, false] {
         let (url, server) = fixture::server(vec![(200, fixture::transactions())]);
         let mut command = Command::new(env!("CARGO_BIN_EXE_subraumctl"));
-        command.args(["--strichliste-url", &url, "--strichliste-user-id", "27"]);
+        command.args([
+            "strichliste",
+            "--strichliste-url",
+            &url,
+            "--strichliste-user-id",
+            "27",
+        ]);
         if json_output {
             command.arg("--json");
         }
-        let output = command
-            .args(["strichliste", "transactions"])
-            .output()
-            .unwrap();
+        let output = command.args(["transactions"]).output().unwrap();
         assert!(
             output.status.success(),
             "{}",
@@ -247,12 +250,12 @@ fn cli_transaction_limit_and_offset_are_used_and_invalid_limits_rejected() {
     let (url, server) = fixture::server(vec![(200, fixture::transaction_page(10, 10, 112))]);
     let output = Command::new(env!("CARGO_BIN_EXE_subraumctl"))
         .args([
+            "strichliste",
             "--strichliste-url",
             &url,
             "--strichliste-user-id",
             "27",
             "--json",
-            "strichliste",
             "transactions",
             "--limit",
             "10",
@@ -574,11 +577,11 @@ fn cli_bookings_send_euros_and_print_the_same_amount() {
         let (url, server) = fixture::server(vec![(200, fixture::user()), (201, json!({}))]);
         let output = Command::new(env!("CARGO_BIN_EXE_subraumctl"))
             .args([
+                "strichliste",
                 "--strichliste-url",
                 &url,
                 "--strichliste-user-id",
                 "27",
-                "strichliste",
                 verb,
                 "1.25",
             ])
@@ -606,12 +609,12 @@ fn cli_live_balance_offline_previews_and_noninteractive_send() {
     let (url, server) = fixture::server(vec![(200, fixture::user())]);
     let output = Command::new(env!("CARGO_BIN_EXE_subraumctl"))
         .args([
+            "strichliste",
             "--strichliste-url",
             &url,
             "--strichliste-user-id",
             "27",
             "--json",
-            "strichliste",
             "balance",
         ])
         .output()

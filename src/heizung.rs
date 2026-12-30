@@ -22,8 +22,8 @@ pub struct Options {
 impl Options {
     pub fn from_global(global: &crate::cli::GlobalArgs) -> Self {
         Self {
-            amqp_url: global.heizung_amqp_url.clone(),
-            timeout: Duration::from_secs(global.heizung_timeout),
+            amqp_url: global.services.heizung.heizung_amqp_url.clone(),
+            timeout: Duration::from_secs(global.services.heizung.heizung_timeout),
         }
     }
 }

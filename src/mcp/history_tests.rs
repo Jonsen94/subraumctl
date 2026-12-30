@@ -8,13 +8,13 @@ async fn history_tools_validate_windows_schemas_permissions_and_dry_runs() {
     tokio::time::timeout(Duration::from_secs(5), async {
         let global = crate::cli::Cli::try_parse_from([
             "subraumctl",
-            "--influx-url",
-            "invalid://PRIVATE",
             "--dry-run",
             "mcp",
+            "--influx-url",
+            "invalid://PRIVATE",
         ])
         .unwrap()
-        .global;
+        .resolved_global();
         for permission in ["r", "w", "x"] {
             let mut server = McpServer::new(
                 toml::from_str(&format!(
@@ -112,12 +112,12 @@ async fn live_history_errors_hide_endpoint_details() {
     tokio::time::timeout(Duration::from_secs(5), async {
         let global = crate::cli::Cli::try_parse_from([
             "subraumctl",
+            "mcp",
             "--influx-url",
             "invalid://PRIVATE",
-            "mcp",
         ])
         .unwrap()
-        .global;
+        .resolved_global();
         let mut server = McpServer::new(Config::default());
         tools::register(
             &mut server,

@@ -47,9 +47,9 @@ fn main() {
     thread::spawn(|| serve(MPD, mpd));
     println!("Fake infrastructure is listening. Try:\n");
     println!(
-        "  cargo run -- --broker tcp://{MQTT} --influx-url http://{HTTP}/query \\\n    \
+        "  cargo run -- --broker tcp://{MQTT} tui --influx-url http://{HTTP}/query \\\n    \
          --strichliste-url http://{HTTP}/strich-api --strichliste-user-id 27 \\\n    \
-         --smoothiesaur-url http://{HTTP}/command --mpd-address {MPD} tui\n"
+         --smoothiesaur-url http://{HTTP}/command --mpd-address {MPD}\n"
     );
     println!("Requests are logged below. Ctrl+C stops it.");
     serve(HTTP, http);

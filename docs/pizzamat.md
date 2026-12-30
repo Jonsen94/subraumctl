@@ -33,7 +33,8 @@ The TUI's first action edits identity.
 
 Commands use the production `pizza-*` names regardless of how subraumctl was
 built. Use `--pizzamat-debug` for a debug Pizzamat server using `puzza-*` names.
-`--pizzamat-timeout` defaults to 15 seconds per connection/reply phase (1–120),
+`--pizzamat-timeout` (or `SUBRAUMCTL_PIZZAMAT_TIMEOUT`) defaults to 15 seconds
+per connection/reply phase (1–120),
 allowing time for the order-start announcements. No requests are retried
 automatically: a timeout can happen after an order change, so check the list
 before repeating a write. The EDI `cmd` and `msg` exchanges must already exist.
@@ -41,7 +42,7 @@ before repeating a write. The EDI `cmd` and `msg` exchanges must already exist.
 To preview commands without sending them:
 
 ```sh
-subraumctl --dry-run --pizzamat-user alice tui --view pizzamat --no-connect
+subraumctl --dry-run tui --pizzamat-user alice --view pizzamat --no-connect
 ```
 
 The existing `--no-connect` flag starts MQTT disconnected. Pizzamat opens its
@@ -104,7 +105,7 @@ connecting. No broker address or credentials are included in tool results.
 Open the TUI and select **Show orders** for a read-only round trip:
 
 ```sh
-subraumctl --pizzamat-user joni tui --view pizzamat --no-connect
+subraumctl tui --pizzamat-user joni --view pizzamat --no-connect
 ```
 
 - **Connection failed/timed out:** check DNS, access to port 5672, the AMQP

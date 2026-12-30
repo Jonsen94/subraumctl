@@ -97,7 +97,7 @@ by subraumctl.
 |---|---|---|
 | `--mpd-address` | `SUBRAUMCTL_MPD_ADDRESS` | `audiomaster:6600` |
 | `--mpd-password` | `SUBRAUMCTL_MPD_PASSWORD` | none |
-| `--mpd-timeout` | `SUBRAUMCTL_MPD_TIMEOUT` | `3` seconds (1–30) |
+| `--mpd-timeout` | `SUBRAUMCTL_MPD_TIMEOUT` | `3` seconds (1–120) |
 
 `--mpd-address` accepts `host` or `host:port`; a missing port defaults to
 `6600`. `0.0.0.0` is MPD's listen/bind address, not a generally reachable

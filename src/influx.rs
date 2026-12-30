@@ -28,8 +28,8 @@ impl Default for Options {
 impl Options {
     pub fn from_global(global: &crate::cli::GlobalArgs) -> Self {
         Self {
-            url: global.influx_url.clone(),
-            timeout: Duration::from_secs(global.influx_timeout),
+            url: global.services.influx.influx_url.clone(),
+            timeout: Duration::from_secs(global.services.influx.influx_timeout),
         }
     }
 }

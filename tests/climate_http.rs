@@ -138,10 +138,10 @@ fn cli_supports_live_json_modes_and_offline_dry_runs() {
     let (options, server) = server(200, fixture().to_string(), Duration::ZERO);
     let result = Command::new(env!("CARGO_BIN_EXE_subraumctl"))
         .args([
+            "climate",
             "--influx-url",
             &options.url,
             "--json",
-            "climate",
             "status",
             "--mode",
             "latest",
@@ -160,11 +160,11 @@ fn cli_supports_live_json_modes_and_offline_dry_runs() {
     for mode in ["average", "latest"] {
         let result = Command::new(env!("CARGO_BIN_EXE_subraumctl"))
             .args([
+                "climate",
                 "--influx-url",
                 "invalid://unused",
                 "--dry-run",
                 "--json",
-                "climate",
                 "status",
                 "--watch",
                 "--mode",

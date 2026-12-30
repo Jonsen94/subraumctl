@@ -25,7 +25,9 @@ export SUBRAUMCTL_STRICHLISTE_USER_ID=27
 # export SUBRAUMCTL_STRICHLISTE_URL='https://your-server/strich-api'
 ```
 
-Equivalent global flags are `--strichliste-url` and `--strichliste-user-id`.
+Equivalent flags are `--strichliste-url` and `--strichliste-user-id`. They
+belong to the `strichliste`, `tui` and `mcp` commands and follow the command
+name: `subraumctl strichliste --strichliste-user-id 27 balance`.
 Account selection is by numeric id only. The former username flag and
 `SUBRAUMCTL_STRICHLISTE_USER` environment variable are no longer supported.
 HTTP requests time out after five seconds; override with `--strichliste-timeout`
@@ -156,7 +158,7 @@ strichliste = "w"
 ```
 
 ```sh
-subraumctl --strichliste-mcp-writes mcp --config permissions.toml
+subraumctl mcp --strichliste-mcp-writes --config permissions.toml
 # Environment alternative: SUBRAUMCTL_STRICHLISTE_MCP_WRITES=true
 ```
 

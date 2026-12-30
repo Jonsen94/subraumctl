@@ -162,7 +162,7 @@ impl DeviceBackend {
         let pizzamat = crate::pizzamat::Options::from_global(global);
         Ok(Self {
             mqtt,
-            smoothie_url: global.smoothiesaur_url.clone(),
+            smoothie_url: global.services.smoothiesaur.smoothiesaur_url.clone(),
             heizung: crate::heizung::transport::client(&crate::heizung::Options::from_global(
                 global,
             )),

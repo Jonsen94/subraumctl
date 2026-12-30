@@ -15,7 +15,9 @@ async fn only_own_account_tools_and_double_opt_in_writes_are_exposed() {
                 if writes {
                     args.push("--strichliste-mcp-writes");
                 }
-                let global = crate::cli::Cli::try_parse_from(args).unwrap().global;
+                let global = crate::cli::Cli::try_parse_from(args)
+                    .unwrap()
+                    .resolved_global();
                 let config = permission
                     .map(|p| toml::from_str(&format!("[tools]\nstrichliste = '{p}'")).unwrap())
                     .unwrap_or_default();
@@ -114,15 +116,15 @@ async fn real_backend_returns_only_own_balance_rank_and_fixed_comment_writes() {
     ]);
     let global = crate::cli::Cli::try_parse_from([
         "subraumctl",
+        "mcp",
         "--strichliste-url",
         &url,
         "--strichliste-user-id",
         "27",
         "--strichliste-mcp-writes",
-        "mcp",
     ])
     .unwrap()
-    .global;
+    .resolved_global();
     let mut server = McpServer::new(toml::from_str("[tools]\nstrichliste = 'w'").unwrap());
     tools::register(
         &mut server,

@@ -318,14 +318,14 @@ async fn climate_modes_permissions_and_dry_runs() {
         for permission in ["r", "w", "x"] {
             let mut global = crate::cli::Cli::try_parse_from([
                 "subraumctl",
-                "--influx-url",
-                "invalid://PRIVATE",
                 "--dry-run",
                 "climate",
+                "--influx-url",
+                "invalid://PRIVATE",
                 "status",
             ])
             .unwrap()
-            .global;
+            .resolved_global();
             let mut server = McpServer::new(
                 toml::from_str(&format!("[tools]\nclimate = '{permission}'")).unwrap(),
             );
@@ -413,14 +413,14 @@ async fn power_modes_permissions_and_dry_runs() {
         for permission in ["r", "w", "x"] {
             let mut global = crate::cli::Cli::try_parse_from([
                 "subraumctl",
-                "--influx-url",
-                "invalid://PRIVATE",
                 "--dry-run",
                 "power",
+                "--influx-url",
+                "invalid://PRIVATE",
                 "status",
             ])
             .unwrap()
-            .global;
+            .resolved_global();
             let mut server = McpServer::new(
                 toml::from_str(&format!("[tools]\npower = '{permission}'")).unwrap(),
             );
@@ -509,13 +509,13 @@ async fn heating_dry_run_and_connection_errors_hide_endpoint_credentials() {
     tokio::time::timeout(Duration::from_secs(5), async {
         let mut global = crate::cli::Cli::try_parse_from([
             "subraumctl",
+            "heizung",
             "--heizung-amqp-url",
             "invalid://PRIVATE_CREDENTIAL@invalid",
-            "heizung",
             "status",
         ])
         .unwrap()
-        .global;
+        .resolved_global();
         for dry_run in [true, false] {
             global.dry_run = dry_run;
             let mut server = McpServer::new(Config::all_writes());

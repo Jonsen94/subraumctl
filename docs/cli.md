@@ -82,3 +82,41 @@ and numbers are not wrapped in sentences, and an unknown value is `null`.
 Alert names are `green`, `blue`, `contact`, `offworld`, `intruder`, `red`,
 `self-destruct`, `biohazard` and `unknown`. Relay names are the ones
 `smoothiesaur relay` accepts. Temperatures are keyed by their MQTT topic.
+
+## Where options go
+
+Only a few options are global and may appear anywhere on the command line:
+the MQTT connection (`--broker`, `--client-id`, `--username`, `--password`,
+`--keep-alive`, `--connect-timeout`, `--no-clean-session`, `--wait`) and
+`--dry-run`, `--json`, `--quiet`, `--verbose`.
+
+Every other service's options belong to the commands that use that service
+and must follow the command name. They may come before or after a nested
+subcommand:
+
+```sh
+subraumctl heizung --heizung-timeout 30 status
+subraumctl heizung status --heizung-timeout 30
+subraumctl --heizung-timeout 30 heizung status   # error: not a global option
+```
+
+| Options | Commands |
+|---|---|
+| `--strichliste-url`, `--strichliste-user-id`, `--strichliste-timeout` | `strichliste`, `tui`, `mcp` |
+| `--strichliste-mcp-writes` | `mcp` |
+| `--smoothiesaur-url` | `smoothiesaur`, `tui`, `mcp` |
+| `--influx-url`, `--influx-timeout` | `climate`, `power`, `tui`, `mcp` |
+| `--heizung-amqp-url`, `--heizung-timeout` | `heizung`, `tui`, `mcp` |
+| `--soundboard-amqp-url`, `--soundboard-timeout` | `tui`, `mcp` |
+| `--pizzamat-amqp-url`, `--pizzamat-user`, `--pizzamat-debug`, `--pizzamat-timeout` | `tui`, `mcp` |
+| `--mpd-address`, `--mpd-password`, `--mpd-timeout` | `music`, `tui`, `mcp` |
+
+Each option can also be set through its environment variable,
+`SUBRAUMCTL_<SERVICE>_<NAME>` (for example `SUBRAUMCTL_HEIZUNG_TIMEOUT`).
+The variable only has an effect on commands that accept the option. The MQTT
+variables are `SUBRAUMCTL_BROKER`, `SUBRAUMCTL_USERNAME`,
+`SUBRAUMCTL_PASSWORD`, `SUBRAUMCTL_MQTT_KEEP_ALIVE`,
+`SUBRAUMCTL_MQTT_CONNECT_TIMEOUT` and `SUBRAUMCTL_MQTT_WAIT`.
+
+Every timeout is given in seconds and range-checked: service timeouts and
+`--connect-timeout` accept 1–120, `--keep-alive` 1–3600 and `--wait` 1–86400.

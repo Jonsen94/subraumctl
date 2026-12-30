@@ -36,9 +36,9 @@ impl Default for Options {
 impl Options {
     pub fn from_global(global: &GlobalArgs) -> Self {
         Self {
-            url: global.strichliste_url.clone(),
-            user_id: global.strichliste_user_id,
-            timeout: Duration::from_secs(global.strichliste_timeout),
+            url: global.services.strichliste.strichliste_url.clone(),
+            user_id: global.services.strichliste.strichliste_user_id,
+            timeout: Duration::from_secs(global.services.strichliste.strichliste_timeout),
         }
     }
 }

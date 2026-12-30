@@ -90,14 +90,14 @@ async fn refused_mpd_connection_is_reported_without_the_endpoint() {
     drop(listener);
     let global = crate::cli::Cli::try_parse_from([
         "subraumctl",
+        "mcp",
         "--mpd-address",
         &address,
         "--mpd-password",
         "PRIVATE_SECRET",
-        "mcp",
     ])
     .unwrap()
-    .global;
+    .resolved_global();
     let mut server = McpServer::new(Config::all_writes());
     tools::register(
         &mut server,

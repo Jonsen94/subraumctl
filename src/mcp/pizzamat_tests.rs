@@ -133,15 +133,15 @@ async fn pizzamat_dry_run_needs_no_broker_and_uses_configured_user() {
     let global = crate::cli::Cli::try_parse_from([
         "subraumctl",
         "--dry-run",
+        "mcp",
         "--pizzamat-user",
         "alice",
         "--pizzamat-debug",
         "--pizzamat-amqp-url",
         "invalid://PRIVATE_SECRET@invalid",
-        "mcp",
     ])
     .unwrap()
-    .global;
+    .resolved_global();
     let mut server = McpServer::new(Config::all_writes());
     tools::register(
         &mut server,

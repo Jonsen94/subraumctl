@@ -162,14 +162,11 @@ fn cli_live_reads_and_offline_previews_support_modes_and_quiet() {
     for json in [true, false] {
         let (options, server) = server(200, fixture().to_string(), Duration::ZERO);
         let mut command = Command::new(env!("CARGO_BIN_EXE_subraumctl"));
-        command.args(["--influx-url", &options.url]);
+        command.args(["power", "--influx-url", &options.url]);
         if json {
             command.arg("--json");
         }
-        let result = command
-            .args(["power", "get", "--mode", "latest"])
-            .output()
-            .unwrap();
+        let result = command.args(["get", "--mode", "latest"]).output().unwrap();
         assert!(
             result.status.success(),
             "{}",
@@ -193,11 +190,11 @@ fn cli_live_reads_and_offline_previews_support_modes_and_quiet() {
     for mode in ["average", "latest"] {
         let result = Command::new(env!("CARGO_BIN_EXE_subraumctl"))
             .args([
+                "power",
                 "--influx-url",
                 "invalid://unused",
                 "--dry-run",
                 "--json",
-                "power",
                 "status",
                 "--watch",
                 "--mode",

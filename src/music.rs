@@ -61,9 +61,9 @@ impl Default for Options {
 impl Options {
     pub fn from_global(global: &crate::cli::GlobalArgs) -> Self {
         Self {
-            address: global.mpd_address.clone(),
-            password: global.mpd_password.clone(),
-            timeout: Duration::from_secs(global.mpd_timeout),
+            address: global.services.mpd.mpd_address.clone(),
+            password: global.services.mpd.mpd_password.clone(),
+            timeout: Duration::from_secs(global.services.mpd.mpd_timeout),
         }
     }
 }

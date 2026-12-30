@@ -34,7 +34,7 @@ pub async fn run(cli: Cli) -> Result<()> {
         crate::logging::init_cli(cli.global.verbose, cli.global.quiet);
     }
 
-    let global = cli.global.clone();
+    let global = cli.resolved_global();
     match cli.command {
         #[cfg(feature = "strichliste")]
         CliCommand::Strichliste(args) => crate::strichliste::cli::run(&global, args.command).await,
@@ -432,8 +432,8 @@ fn options_from_global(global: &GlobalArgs) -> MqttOptions {
     }
     options.username = global.username.clone();
     options.password = global.password.clone();
-    options.keep_alive = Duration::from_secs(global.keep_alive.max(1));
-    options.connect_timeout = Duration::from_secs(global.connect_timeout.max(1));
+    options.keep_alive = Duration::from_secs(global.keep_alive);
+    options.connect_timeout = Duration::from_secs(global.connect_timeout);
     options.clean_session = !global.no_clean_session;
     options
 }
@@ -445,7 +445,7 @@ fn wait_deadline(seconds: u64) -> Option<Instant> {
 }
 
 async fn execute_command(global: &GlobalArgs, command: &ControlCommand) -> Result<()> {
-    let actions = command.expand(&global.smoothiesaur_url)?;
+    let actions = command.expand(&global.services.smoothiesaur.smoothiesaur_url)?;
 
     if global.dry_run {
         for action in &actions {
@@ -1141,15 +1141,15 @@ async fn run_tui(global: GlobalArgs, args: TuiArgs) -> Result<()> {
         theme_preset: resolved.preset,
         theme_file,
         theme_notice: resolved.notice,
-        smoothie_url: global.smoothiesaur_url.clone(),
+        smoothie_url: global.services.smoothiesaur.smoothiesaur_url.clone(),
         pizzamat: crate::pizzamat::Options::from_global(&global),
         heizung: crate::heizung::Options::from_global(&global),
         music: crate::music::Options::from_global(&global),
         #[cfg(feature = "strichliste")]
         strichliste: crate::strichliste::Options::from_global(&global),
         soundboard: crate::soundboard::Options {
-            amqp_url: global.soundboard_amqp_url.clone(),
-            timeout: Duration::from_secs(global.soundboard_timeout),
+            amqp_url: global.services.soundboard.soundboard_amqp_url.clone(),
+            timeout: Duration::from_secs(global.services.soundboard.soundboard_timeout),
         },
         influx: crate::influx::Options::from_global(&global),
         graph_minutes: args.graph_minutes,
