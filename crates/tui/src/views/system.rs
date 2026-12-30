@@ -9,14 +9,23 @@ use crate::hits::{Hit, list_rows};
 
 use super::{focused_border, list_state, panel, selection_style};
 
+/// Below this height the panels shrink so that all of them stay visible at
+/// the 80x24 minimum.
+const ROOMY_HEIGHT: u16 = 20;
+
 pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
-    let network_height = if cfg!(feature = "netdetect") { 4 } else { 0 };
+    let roomy = area.height >= ROOMY_HEIGHT;
+    let network_height = match (cfg!(feature = "netdetect"), roomy) {
+        (false, _) => 0,
+        (true, true) => 4,
+        (true, false) => 3,
+    };
     #[cfg(feature = "self-update")]
-    let area = draw_update(frame, area, app);
+    let area = draw_update(frame, area, app, roomy);
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Length(7),
+            Constraint::Length(if roomy { 7 } else { 1 }),
             Constraint::Length(network_height),
             Constraint::Min(4),
         ])
@@ -25,19 +34,27 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     draw_network(frame, rows[1], app);
     let actions = rows[2];
 
-    let warning = vec![
-        Line::from(Span::styled(
-            "telinit off sends {\"args\":\"0\"} and stops services.",
-            Style::default().fg(app.theme.error),
-        )),
-        Line::from("telinit on sends {\"args\":\"4\"}."),
-        Line::from("Safe mode asks for confirmation before sending."),
-    ];
-    frame.render_widget(
-        Paragraph::new(warning)
-            .block(panel("Warning").border_style(focused_border(&app.theme, false))),
-        rows[0],
-    );
+    if roomy {
+        let warning = vec![
+            Line::from(Span::styled(
+                "telinit off sends {\"args\":\"0\"} and stops services.",
+                Style::default().fg(app.theme.error),
+            )),
+            Line::from("telinit on sends {\"args\":\"4\"}."),
+            Line::from("Safe mode asks for confirmation before sending."),
+        ];
+        frame.render_widget(
+            Paragraph::new(warning)
+                .block(panel("Warning").border_style(focused_border(&app.theme, false))),
+            rows[0],
+        );
+    } else {
+        frame.render_widget(
+            Paragraph::new(" telinit off stops services; safe mode asks first.")
+                .style(Style::default().fg(app.theme.error)),
+            rows[0],
+        );
+    }
 
     let items = vec![
         ListItem::new(Line::from(vec![
@@ -116,12 +133,17 @@ fn draw_network(frame: &mut Frame, area: Rect, app: &App) {
 /// Draws the version and update panel at the bottom and returns the area
 /// above it.
 #[cfg(feature = "self-update")]
-fn draw_update(frame: &mut Frame, area: Rect, app: &App) -> Rect {
+fn draw_update(frame: &mut Frame, area: Rect, app: &App, roomy: bool) -> Rect {
     use ratatui::widgets::Wrap;
 
     let lines = app.update_status_lines();
-    // Reasons and errors are sentences; leave room for them to wrap.
-    let height = (lines.len() as u16 + 4).min(area.height / 2);
+    // Reasons and errors are sentences; leave room for them to wrap when the
+    // other panels can spare it.
+    let height = if roomy {
+        (lines.len() as u16 + 4).min(area.height / 2)
+    } else {
+        (lines.len() as u16 + 2).min(6)
+    };
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([Constraint::Min(0), Constraint::Length(height)])
