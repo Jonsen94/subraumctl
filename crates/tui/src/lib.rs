@@ -20,6 +20,8 @@ mod presence;
 #[cfg(test)]
 mod render_tests;
 mod safe_mode;
+#[cfg(feature = "config")]
+mod settings;
 mod soundboard;
 #[cfg(feature = "strichliste")]
 mod strichliste;
@@ -111,6 +113,10 @@ pub struct TuiOptions {
     pub graph_layout: crate::cli::GraphLayout,
     pub verbose: u8,
     pub dry_run: bool,
+    /// The configuration file and every option's value and source, for the
+    /// Settings tab.
+    #[cfg(feature = "config")]
+    pub config: crate::cli::config::Context,
 }
 
 pub async fn run(options: TuiOptions) -> Result<()> {

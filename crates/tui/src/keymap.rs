@@ -191,6 +191,19 @@ const CONTENT_STRICHLISTE: &[KeyBinding] = &[
     help_only("Ctrl+C", "quit"),
 ];
 
+#[cfg(feature = "config")]
+const CONTENT_SETTINGS: &[KeyBinding] = &[
+    long("↑ ↓ PgUp PgDn", "select option", "select"),
+    long(
+        "Enter",
+        "edit value / toggle flag in the config file",
+        "edit",
+    ),
+    long("x", "remove from the config file", "unset"),
+    long("Esc", "leave the text field", "cancel"),
+    help_only("r", "read the config file again"),
+];
+
 const CONTENT_SOUNDBOARD: &[KeyBinding] = &[
     long("/", "edit search", "search"),
     long("Enter", "search / play selected sample", "search/play"),
@@ -267,6 +280,8 @@ pub fn section_bindings(section: Section) -> &'static [KeyBinding] {
         Section::Music => CONTENT_MUSIC,
         #[cfg(feature = "strichliste")]
         Section::Strichliste => CONTENT_STRICHLISTE,
+        #[cfg(feature = "config")]
+        Section::Settings => CONTENT_SETTINGS,
         Section::Soundboard => CONTENT_SOUNDBOARD,
         #[cfg(feature = "user")]
         Section::Presence => CONTENT_PRESENCE,
@@ -367,6 +382,14 @@ pub fn help_text() -> String {
         text.push_str("  EDI announces every login and logout in the room: speech, a chat\n");
         text.push_str("  message and per-user scripts. Safe mode confirms both; ETAs and the\n");
         text.push_str("  list are not confirmed. --auto-login and --auto-logout do not ask.\n");
+    }
+
+    #[cfg(feature = "config")]
+    {
+        text.push_str("\nSettings\n");
+        text.push_str("  Edits on the Settings tab are written to the config file and apply\n");
+        text.push_str("  at the next start; nothing is sent, so safe mode does not ask.\n");
+        text.push_str("  A flag or environment variable still wins over the file.\n");
     }
     text
 }

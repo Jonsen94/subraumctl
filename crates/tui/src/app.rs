@@ -61,11 +61,15 @@ pub enum Section {
     Strichliste,
     #[cfg(feature = "user")]
     Presence,
+    #[cfg(feature = "config")]
+    Settings,
 }
 
 impl Section {
     pub const ALL: [Self;
-        15 + cfg!(feature = "strichliste") as usize + cfg!(feature = "user") as usize] = [
+        15 + cfg!(feature = "strichliste") as usize
+            + cfg!(feature = "user") as usize
+            + cfg!(feature = "config") as usize] = [
         Self::Overview,
         Self::Lighting,
         Self::WhiteLight,
@@ -85,6 +89,8 @@ impl Section {
         Self::Strichliste,
         #[cfg(feature = "user")]
         Self::Presence,
+        #[cfg(feature = "config")]
+        Self::Settings,
     ];
 
     pub fn index(self) -> usize {
@@ -106,9 +112,14 @@ impl Section {
             Self::Soundboard => 14,
             #[cfg(feature = "strichliste")]
             Self::Strichliste => 15,
-            // The last tab, after Strichliste when that is built in.
+            // After Strichliste when that is built in.
             #[cfg(feature = "user")]
             Self::Presence => 15 + cfg!(feature = "strichliste") as usize,
+            // The last tab, after the optional ones.
+            #[cfg(feature = "config")]
+            Self::Settings => {
+                15 + cfg!(feature = "strichliste") as usize + cfg!(feature = "user") as usize
+            }
         }
     }
 
@@ -137,6 +148,8 @@ impl Section {
             Self::Strichliste => "Strichliste",
             #[cfg(feature = "user")]
             Self::Presence => "Presence",
+            #[cfg(feature = "config")]
+            Self::Settings => "Settings",
         }
     }
 
@@ -169,6 +182,8 @@ impl Section {
             TuiView::Strichliste => Self::Strichliste,
             #[cfg(feature = "user")]
             TuiView::Presence => Self::Presence,
+            #[cfg(feature = "config")]
+            TuiView::Settings => Self::Settings,
         }
     }
 }
@@ -515,6 +530,12 @@ pub enum TextInputMode {
         room: usize,
         input: Input,
     },
+    /// A value on the Settings tab; `index` is its row.
+    #[cfg(feature = "config")]
+    Setting {
+        index: usize,
+        input: Input,
+    },
 }
 
 pub struct TextInputState {
@@ -541,6 +562,8 @@ pub struct App {
     #[cfg(feature = "strichliste")]
     pub strichliste: super::strichliste::State,
     pub network: super::network::State,
+    #[cfg(feature = "config")]
+    pub settings: super::settings::State,
     pub graphs: super::graphs::Graphs,
     pub should_quit: bool,
     pub section: Section,
@@ -605,6 +628,8 @@ impl App {
             #[cfg(feature = "self-update")]
             update: super::update::State::new(&options.update),
             graphs: super::graphs::Graphs::new(options.graph_minutes, options.graph_layout),
+            #[cfg(feature = "config")]
+            settings: super::settings::State::new(options.config.settings.clone()),
             options,
             mqtt_tx,
             http_tx,
@@ -1059,6 +1084,8 @@ impl App {
             Section::Strichliste => self.handle_strichliste_click(mouse, double_click),
             #[cfg(feature = "user")]
             Section::Presence => self.handle_presence_click(mouse, double_click),
+            #[cfg(feature = "config")]
+            Section::Settings => self.handle_settings_click(mouse, double_click),
         }
     }
 
@@ -1562,6 +1589,20 @@ impl App {
                     self.text_input = Some(state);
                 }
             },
+            #[cfg(feature = "config")]
+            TextInputMode::Setting { index, input } => match key.code {
+                KeyCode::Esc => {}
+                KeyCode::Enter => {
+                    // A rejected value stays in the field to be corrected.
+                    if !self.store_setting(*index, Some(input.value())) {
+                        self.text_input = Some(state);
+                    }
+                }
+                _ => {
+                    input.handle_event(&Event::Key(key));
+                    self.text_input = Some(state);
+                }
+            },
             TextInputMode::ExactAudioVolume { room, input } => match key.code {
                 KeyCode::Esc => {}
                 KeyCode::Enter => match input.value().trim().parse::<u8>() {
@@ -1699,6 +1740,8 @@ impl App {
             Section::Strichliste => self.handle_strichliste_key(key),
             #[cfg(feature = "user")]
             Section::Presence => self.handle_presence_key(key),
+            #[cfg(feature = "config")]
+            Section::Settings => self.handle_settings_key(key),
         }
     }
 
@@ -2530,6 +2573,8 @@ impl App {
             Section::Strichliste => self.refresh_strichliste(),
             #[cfg(feature = "user")]
             Section::Presence => self.refresh_presence(),
+            #[cfg(feature = "config")]
+            Section::Settings => self.refresh_settings(),
             Section::Overview
             | Section::Lighting
             | Section::Outlets

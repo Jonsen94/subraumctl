@@ -10,6 +10,8 @@ mod audio_cli;
 pub mod commands;
 #[cfg(feature = "user")]
 mod presence_cli;
+#[cfg(feature = "config")]
+mod config_cli;
 #[cfg(feature = "strichliste")]
 mod strichliste_cli;
 #[cfg(feature = "self-update")]
@@ -19,6 +21,8 @@ mod update_cli;
 pub use subraumctl_audio as audio;
 pub use subraumctl_cli as cli;
 pub use subraumctl_climate as climate;
+#[cfg(feature = "config")]
+pub use subraumctl_config as config;
 pub use subraumctl_core::{APP_NAME, logging, output};
 pub use subraumctl_edi as edi;
 pub use subraumctl_heizung as heizung;

@@ -3763,6 +3763,7 @@ dependencies = [
  "subraumctl-audio",
  "subraumctl-cli",
  "subraumctl-climate",
+ "subraumctl-config",
  "subraumctl-core",
  "subraumctl-edi",
  "subraumctl-heizung",
@@ -3803,6 +3804,7 @@ dependencies = [
  "clap",
  "clap_complete",
  "subraumctl-audio",
+ "subraumctl-config",
  "subraumctl-core",
  "subraumctl-heizung",
  "subraumctl-influx",
@@ -3825,6 +3827,15 @@ dependencies = [
  "eyre",
  "serde_json",
  "subraumctl-influx",
+]
+
+[[package]]
+name = "subraumctl-config"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "subraumctl-core",
+ "toml",
 ]
 
 [[package]]
@@ -4042,6 +4053,7 @@ dependencies = [
  "subraumctl-audio",
  "subraumctl-cli",
  "subraumctl-climate",
+ "subraumctl-config",
  "subraumctl-heizung",
  "subraumctl-history",
  "subraumctl-influx",

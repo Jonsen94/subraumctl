@@ -423,10 +423,19 @@ mod tests {
         assert_eq!(Section::Soundboard.bit(), 0x4000);
         assert_eq!(
             Section::ALL.len(),
-            15 + cfg!(feature = "strichliste") as usize + cfg!(feature = "user") as usize
+            15 + cfg!(feature = "strichliste") as usize
+                + cfg!(feature = "user") as usize
+                + cfg!(feature = "config") as usize
         );
-        #[cfg(not(any(feature = "strichliste", feature = "user")))]
+        #[cfg(not(any(feature = "strichliste", feature = "user", feature = "config")))]
         assert_eq!(Section::Soundboard.next(), Section::Overview);
+        #[cfg(all(not(feature = "strichliste"), feature = "user"))]
+        assert_eq!(Section::Soundboard.next(), Section::Presence);
+        #[cfg(all(
+            not(any(feature = "strichliste", feature = "user")),
+            feature = "config"
+        ))]
+        assert_eq!(Section::Soundboard.next(), Section::Settings);
         #[cfg(feature = "strichliste")]
         assert_eq!(Section::Soundboard.next(), Section::Strichliste);
         let entry = soundboard_traffic(

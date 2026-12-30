@@ -459,13 +459,15 @@ fn cancelled_search_does_not_reopen_the_form_or_send_and_global_navigation_recov
     app.on_tick();
     assert!(rx.try_recv().is_err());
     press(&mut app, KeyCode::Char(']'));
-    // Presence, when built in, is the one tab after Strichliste.
-    #[cfg(feature = "user")]
-    press(&mut app, KeyCode::Char(']'));
+    // Presence and Settings, when built in, are the tabs after Strichliste.
+    let later_tabs = cfg!(feature = "user") as usize + cfg!(feature = "config") as usize;
+    for _ in 0..later_tabs {
+        press(&mut app, KeyCode::Char(']'));
+    }
     assert_eq!(app.section, Section::Overview);
-    press(&mut app, KeyCode::Char('['));
-    #[cfg(feature = "user")]
-    press(&mut app, KeyCode::Char('['));
+    for _ in 0..=later_tabs {
+        press(&mut app, KeyCode::Char('['));
+    }
     assert_eq!(app.section, Section::Strichliste);
     press(&mut app, KeyCode::Enter);
     app.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL));

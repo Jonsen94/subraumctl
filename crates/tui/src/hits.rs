@@ -51,6 +51,8 @@ pub enum Hit {
     PresenceActions,
     #[cfg(feature = "strichliste")]
     StrichlisteList,
+    #[cfg(feature = "config")]
+    SettingsRows,
 }
 
 #[cfg_attr(not(feature = "tui-mouse"), allow(dead_code))]

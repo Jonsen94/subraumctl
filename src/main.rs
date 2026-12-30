@@ -1,9 +1,7 @@
 use std::io::IsTerminal;
 use std::process::ExitCode;
 
-use clap::Parser;
 use color_eyre::config::{HookBuilder, Theme};
-use subraumctl::cli::Cli;
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -26,7 +24,12 @@ async fn main() -> ExitCode {
         }
         default_hook(info);
     }));
-    let cli = Cli::parse();
+    // With the `config` feature the configuration file is read underneath
+    // the command line.
+    #[cfg(feature = "config")]
+    let cli = subraumctl::cli::config::parse();
+    #[cfg(not(feature = "config"))]
+    let cli = <subraumctl::cli::Cli as clap::Parser>::parse();
     if let Err(error) = cli.validate() {
         error.exit();
     }

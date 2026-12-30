@@ -15,6 +15,7 @@ large_enum_variant = "allow"
 subraumctl-audio = { path = "crates/audio" }
 subraumctl-cli = { path = "crates/cli" }
 subraumctl-climate = { path = "crates/climate" }
+subraumctl-config = { path = "crates/config" }
 subraumctl-core = { path = "crates/core" }
 subraumctl-edi = { path = "crates/edi" }
 subraumctl-heizung = { path = "crates/heizung" }
@@ -78,11 +79,16 @@ license.workspace = true
 workspace = true
 
 [features]
-default = ["netdetect", "strichliste", "user"]
+default = ["config", "netdetect", "strichliste", "user"]
 audio-pulse = [
   "dep:subraumctl-audio",
   "subraumctl-cli/audio-pulse",
   "subraumctl-tui/audio-pulse",
+]
+config = [
+  "dep:subraumctl-config",
+  "subraumctl-cli/config",
+  "subraumctl-tui/config",
 ]
 mcp = ["dep:subraumctl-mcp", "subraumctl-cli/mcp"]
 netdetect = [
@@ -115,6 +121,7 @@ user = [
 subraumctl-audio = { workspace = true, optional = true }
 subraumctl-cli.workspace = true
 subraumctl-climate.workspace = true
+subraumctl-config = { workspace = true, optional = true }
 subraumctl-core.workspace = true
 subraumctl-edi.workspace = true
 subraumctl-heizung.workspace = true

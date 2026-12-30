@@ -81,6 +81,11 @@ impl DryRun {
         )
     }
 
+    /// A change to a local file: `change` is what would be written.
+    pub fn file(path: &std::path::Path, change: &str) -> Self {
+        Self::new("file", "write", path.display().to_string(), json!(change))
+    }
+
     pub fn mpd(address: &str, command: &str) -> Self {
         Self::new("mpd", "command", address.into(), json!(command))
     }

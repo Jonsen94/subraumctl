@@ -160,5 +160,7 @@ fn description(section: Section) -> &'static str {
         Section::Strichliste => "balance, purchase rank, payments and transfers",
         #[cfg(feature = "user")]
         Section::Presence => "who is here, ETAs, login and logout",
+        #[cfg(feature = "config")]
+        Section::Settings => "options, their sources and the config file",
     }
 }

@@ -21,6 +21,8 @@ pub mod pizzamat;
 pub mod power;
 #[cfg(feature = "user")]
 pub mod presence;
+#[cfg(feature = "config")]
+pub mod settings;
 pub mod smoothie;
 pub mod soundboard;
 #[cfg(feature = "strichliste")]
@@ -50,6 +52,8 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
         Section::Strichliste => strichliste::draw(frame, area, app),
         #[cfg(feature = "user")]
         Section::Presence => presence::draw(frame, area, app),
+        #[cfg(feature = "config")]
+        Section::Settings => settings::draw(frame, area, app),
     }
 }
 

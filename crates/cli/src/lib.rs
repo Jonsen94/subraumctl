@@ -18,6 +18,9 @@ use subraumctl_soundboard as soundboard;
 use subraumctl_strichliste as strichliste;
 use subraumctl_theme::color;
 
+#[cfg(feature = "config")]
+pub mod config;
+
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -222,6 +225,21 @@ pub struct GlobalArgs {
     )]
     #[cfg_attr(not(feature = "netdetect"), arg(skip))]
     pub no_network_detect: bool,
+    /// Read options from this file instead of the default configuration file
+    #[cfg_attr(
+        feature = "config",
+        arg(long, global = true, env = "SUBRAUMCTL_CONFIG", value_name = "PATH", help_heading = GLOBAL)
+    )]
+    #[cfg_attr(not(feature = "config"), arg(skip))]
+    pub config_file: Option<PathBuf>,
+
+    /// Ignore the configuration file
+    #[cfg_attr(
+        feature = "config",
+        arg(long, global = true, env = "SUBRAUMCTL_NO_CONFIG", help_heading = GLOBAL)
+    )]
+    #[cfg_attr(not(feature = "config"), arg(skip))]
+    pub no_config: bool,
 
     /// Preview wire actions without publishing or sending them
     #[arg(long, global = true, help_heading = GLOBAL)]
@@ -243,6 +261,12 @@ pub struct GlobalArgs {
     /// [`Cli::resolved_global`]; defaults for services the command does not use.
     #[arg(skip)]
     pub services: ServiceArgs,
+
+    /// What the configuration file contributed, filled in by
+    /// [`config::parse`].
+    #[cfg(feature = "config")]
+    #[arg(skip)]
+    pub config: config::Context,
 
     /// `mcp --strichliste-mcp-writes`, filled in by [`Cli::resolved_global`].
     #[cfg(all(feature = "strichliste", feature = "mcp"))]
@@ -893,6 +917,17 @@ pub enum CliCommand {
     )]
     Tui(TuiArgs),
 
+    /// Show and edit the configuration file
+    ///
+    /// The file sets defaults for options: a flag or an environment variable
+    /// still wins. Top-level keys are the long option names (`broker`,
+    /// `user`, `mpd-address`); the `[tui]` table holds the options of `tui`.
+    #[cfg(feature = "config")]
+    #[command(
+        after_help = "Examples:\n  subraumctl config path\n  subraumctl config show\n  subraumctl config set user joni\n  subraumctl config set tui.view lighting\n  subraumctl config unset tui.view"
+    )]
+    Config(ConfigArgs),
+
     /// Generate man pages for subraumctl and its subcommands
     #[command(
         after_help = "Examples:\n  subraumctl man\n  subraumctl man dmx\n  subraumctl man --output-dir ./man"
@@ -1022,6 +1057,44 @@ pub struct UpdateArgs {
 
     #[command(flatten)]
     pub source: UpdateOpts,
+}
+
+#[cfg(feature = "config")]
+#[derive(Args, Debug)]
+pub struct ConfigArgs {
+    #[command(subcommand)]
+    pub command: ConfigCommand,
+}
+
+#[cfg(feature = "config")]
+#[derive(Subcommand, Debug)]
+pub enum ConfigCommand {
+    /// Print the path of the configuration file
+    Path,
+
+    /// List every option with its effective value and where it comes from
+    ///
+    /// The source is flag, env, file or default. Passwords are masked.
+    #[command(visible_alias = "get")]
+    Show,
+
+    /// Set an option in the configuration file
+    ///
+    /// The value is checked like the flag's value before the file is written.
+    Set {
+        /// Long option name; `tui.<name>` for an option of `tui`
+        key: String,
+
+        /// Value; true or false for a flag
+        #[arg(allow_hyphen_values = true)]
+        value: String,
+    },
+
+    /// Remove an option from the configuration file
+    Unset {
+        /// Long option name; `tui.<name>` for an option of `tui`
+        key: String,
+    },
 }
 
 #[derive(Args, Debug)]
@@ -1661,6 +1734,9 @@ pub enum TuiView {
     /// Strichliste balance, purchase rank, payments and transfers
     #[cfg(feature = "strichliste")]
     Strichliste,
+    /// Options, their sources and the configuration file
+    #[cfg(feature = "config")]
+    Settings,
 }
 
 #[derive(Args, Debug)]

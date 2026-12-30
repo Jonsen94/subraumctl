@@ -64,6 +64,8 @@ pub(crate) fn options(view: TuiView) -> TuiOptions {
         graph_layout: GraphLayout::Table,
         verbose: 0,
         dry_run: false,
+        #[cfg(feature = "config")]
+        config: Default::default(),
     }
 }
 

@@ -9,7 +9,7 @@ fn dry_run(args: &[&str]) -> Output {
         .args(args)
         .env_remove("SUBRAUMCTL_PIZZAMAT_USER")
         .env_remove("SUBRAUMCTL_USER")
-        .env("SUBRAUMCTL_NO_CONFIG", "1")
+        .env("SUBRAUMCTL_NO_CONFIG", "true")
         .env_remove("SUBRAUMCTL_PIZZAMAT_DEBUG")
         .output()
         .unwrap()

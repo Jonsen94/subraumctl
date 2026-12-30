@@ -11,6 +11,7 @@ workspace = true
 [features]
 netdetect = ["dep:subraumctl-netdetect"]
 audio-pulse = ["dep:subraumctl-audio", "subraumctl-cli/audio-pulse"]
+config = ["dep:subraumctl-config", "subraumctl-cli/config"]
 strichliste = ["dep:subraumctl-strichliste", "subraumctl-cli/strichliste"]
 tui-mouse = []
 user = ["dep:subraumctl-presence", "subraumctl-cli/user"]
@@ -20,6 +21,7 @@ self-update = ["dep:subraumctl-update", "subraumctl-cli/self-update"]
 subraumctl-audio = { workspace = true, optional = true }
 subraumctl-cli.workspace = true
 subraumctl-climate.workspace = true
+subraumctl-config = { workspace = true, optional = true }
 subraumctl-heizung.workspace = true
 subraumctl-history.workspace = true
 subraumctl-influx.workspace = true

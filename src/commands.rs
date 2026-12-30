@@ -176,6 +176,8 @@ pub async fn run(cli: Cli) -> Result<()> {
         CliCommand::Subscribe(args) => subscribe_command(&global, args).await,
         CliCommand::Monitor(args) => monitor(&global, args).await,
         CliCommand::Tui(args) => run_tui(global.clone(), args).await,
+        #[cfg(feature = "config")]
+        CliCommand::Config(args) => crate::config_cli::run(&global, args.command),
         CliCommand::Man(args) => render_man(args),
         CliCommand::Completions(args) => render_completions(args),
     }
@@ -1363,6 +1365,8 @@ async fn run_tui(global: GlobalArgs, args: TuiArgs) -> Result<()> {
         graph_layout: args.graph_layout,
         verbose: global.verbose,
         dry_run: global.dry_run,
+        #[cfg(feature = "config")]
+        config: global.config.clone(),
     };
     tui::run(options).await
 }

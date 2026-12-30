@@ -1,0 +1,15 @@
+[package]
+name = "subraumctl-config"
+description = "The subraumctl configuration file and its layering under the command line"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+subraumctl-core.workspace = true
+
+clap.workspace = true
+toml.workspace = true

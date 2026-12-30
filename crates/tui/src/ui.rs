@@ -566,6 +566,15 @@ fn draw_text_input(frame: &mut Frame, area: Rect, app: &App) {
         TextInputMode::ExactWarm { input } => ("Warm white value (0..255)".to_string(), input),
         TextInputMode::ExactCold { input } => ("Cold white value (0..255)".to_string(), input),
         TextInputMode::ExactLaser { input } => ("Laser power (0..255)".to_string(), input),
+        #[cfg(feature = "config")]
+        TextInputMode::Setting { index, input } => (
+            app.settings
+                .rows
+                .get(*index)
+                .map(|setting| format!("{} (config file)", setting.option.name()))
+                .unwrap_or_default(),
+            input,
+        ),
         TextInputMode::ExactAudioVolume { room, input } => (
             format!(
                 "Set {} volume (0..{}%)",
@@ -579,6 +588,13 @@ fn draw_text_input(frame: &mut Frame, area: Rect, app: &App) {
             input,
         ),
     };
+
+    // A password is not echoed while it is typed.
+    #[cfg(feature = "config")]
+    let secret = matches!(mode, TextInputMode::Setting { index, .. }
+        if app.settings.rows.get(*index).is_some_and(|setting| setting.option.secret));
+    #[cfg(not(feature = "config"))]
+    let secret = false;
 
     let popup_area = centered_rect(55, 30, area);
     frame.render_widget(Clear, popup_area);
@@ -595,7 +611,11 @@ fn draw_text_input(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(block, popup_area);
     let line = Line::from(vec![
         Span::styled("value: ", Style::default().fg(app.theme.muted)),
-        Span::raw(input.value()),
+        Span::raw(if secret {
+            "•".repeat(input.value().chars().count())
+        } else {
+            input.value().to_owned()
+        }),
     ]);
     frame.render_widget(Paragraph::new(line), inner);
     let x = inner.x + 7 + input.visual_cursor() as u16;
