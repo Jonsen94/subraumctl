@@ -28,6 +28,10 @@ pub enum PendingCommand {
         actions: Vec<Action>,
         destructive: bool,
     },
+    /// Lower the audio maximum back to 100% together with every room above it.
+    AudioMaximumOff {
+        actions: Vec<Action>,
+    },
     Heizung(crate::heizung::Request),
     Soundboard(crate::soundboard::Request),
     #[cfg(feature = "strichliste")]
@@ -41,7 +45,10 @@ impl PendingCommand {
                 description,
                 actions,
                 destructive,
-            } => (description, actions, destructive),
+            } => (description.clone(), actions, *destructive),
+            Self::AudioMaximumOff { actions } => {
+                ("lower maximum volume to 100%".to_string(), actions, false)
+            }
             Self::Heizung(request) => {
                 return vec![
                     "Set heating targets".into(),
@@ -57,14 +64,14 @@ impl PendingCommand {
             #[cfg(feature = "strichliste")]
             Self::Strichliste(command) => return command.preview_lines(),
         };
-        let mut lines = vec![description.clone()];
+        let mut lines = vec![description];
         for action in actions.iter().take(max_actions) {
             lines.push(action.describe());
         }
         if actions.len() > max_actions {
             lines.push(format!("… {} more action(s)", actions.len() - max_actions));
         }
-        if *destructive {
+        if destructive {
             lines.push("WARNING: destructive command".to_string());
         }
         lines

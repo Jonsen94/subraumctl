@@ -693,13 +693,7 @@ impl App {
             }
             Popup::ConfirmCommand { pending, .. } => {
                 if choice.is_confirm() {
-                    match pending {
-                        PendingCommand::Device { actions, .. } => self.send_actions(actions),
-                        PendingCommand::Heizung(request) => self.send_heizung(request),
-                        PendingCommand::Soundboard(request) => self.send_soundboard(request),
-                        #[cfg(feature = "strichliste")]
-                        PendingCommand::Strichliste(request) => self.send_strichliste(request),
-                    }
+                    self.confirm_pending(pending);
                 } else {
                     self.set_status("command cancelled", StatusKind::Info);
                 }
@@ -1298,13 +1292,7 @@ impl App {
                 } else if matches!(key.code, KeyCode::Char('y'))
                     || (matches!(key.code, KeyCode::Enter) && selected.is_confirm())
                 {
-                    match pending {
-                        PendingCommand::Device { actions, .. } => self.send_actions(actions),
-                        PendingCommand::Heizung(request) => self.send_heizung(request),
-                        PendingCommand::Soundboard(request) => self.send_soundboard(request),
-                        #[cfg(feature = "strichliste")]
-                        PendingCommand::Strichliste(request) => self.send_strichliste(request),
-                    }
+                    self.confirm_pending(pending);
                 } else if matches!(key.code, KeyCode::Char('n') | KeyCode::Esc)
                     || (matches!(key.code, KeyCode::Enter) && !selected.is_confirm())
                 {
@@ -2018,25 +2006,54 @@ impl App {
     }
 
     fn toggle_audio_maximum(&mut self) {
-        self.audio.raise_maximum_volume = !self.audio.raise_maximum_volume;
         if !self.audio.raise_maximum_volume {
-            let clamped_rooms: Vec<_> = self
-                .audio
-                .volumes
-                .iter_mut()
-                .enumerate()
-                .filter_map(|(index, volume)| {
-                    if volume.is_some_and(|volume| volume > 100) {
-                        *volume = Some(100);
-                        Some(AudioRoom::ALL[index])
-                    } else {
-                        None
-                    }
-                })
-                .collect();
-            for room in clamped_rooms {
-                self.request_command(ControlCommand::AudioVolume { room, percent: 100 });
+            self.audio.raise_maximum_volume = true;
+            return;
+        }
+        // Rooms above the normal limit are lowered together with the limit, as
+        // one batch: a single confirmation in safe mode, all or nothing.
+        let commands: Vec<_> = AudioRoom::ALL
+            .into_iter()
+            .filter(|room| self.audio.volumes[room.index()].is_some_and(|volume| volume > 100))
+            .map(|room| ControlCommand::AudioVolume { room, percent: 100 })
+            .collect();
+        if commands.is_empty() {
+            self.lower_audio_maximum(Vec::new());
+        } else if !self.connection.is_connected() {
+            self.lower_audio_maximum(Vec::new());
+            self.set_status(
+                "Not connected — rooms above 100% were not lowered.",
+                StatusKind::Error,
+            );
+        } else if let Some(actions) = self.expand_commands(&commands) {
+            if self.safe_mode {
+                self.popup = Some(Popup::ConfirmCommand {
+                    pending: PendingCommand::AudioMaximumOff { actions },
+                    selected: ConfirmChoice::Cancel,
+                });
+            } else {
+                self.lower_audio_maximum(actions);
             }
+        }
+    }
+
+    /// Switch the raised maximum off and publish the volumes that enforce it.
+    fn lower_audio_maximum(&mut self, actions: Vec<Action>) {
+        self.audio.raise_maximum_volume = false;
+        for volume in &mut self.audio.volumes {
+            *volume = volume.map(|volume| volume.min(100));
+        }
+        self.send_actions(actions);
+    }
+
+    fn confirm_pending(&mut self, pending: PendingCommand) {
+        match pending {
+            PendingCommand::Device { actions, .. } => self.send_actions(actions),
+            PendingCommand::AudioMaximumOff { actions } => self.lower_audio_maximum(actions),
+            PendingCommand::Heizung(request) => self.send_heizung(request),
+            PendingCommand::Soundboard(request) => self.send_soundboard(request),
+            #[cfg(feature = "strichliste")]
+            PendingCommand::Strichliste(request) => self.send_strichliste(request),
         }
     }
 
@@ -2396,19 +2413,26 @@ impl App {
         self.request_commands(description, &[command]);
     }
 
-    /// Request several commands as one batch: in safe mode they share a single
-    /// confirmation and are all sent on confirm, or none on cancel.
-    fn request_commands(&mut self, description: String, commands: &[ControlCommand]) {
+    fn expand_commands(&mut self, commands: &[ControlCommand]) -> Option<Vec<Action>> {
         let mut actions = Vec::new();
         for command in commands {
             match command.expand(&self.options.smoothie_url) {
                 Ok(expanded) => actions.extend(expanded),
                 Err(err) => {
                     self.set_status(format!("error: {err}"), StatusKind::Error);
-                    return;
+                    return None;
                 }
             }
         }
+        Some(actions)
+    }
+
+    /// Request several commands as one batch: in safe mode they share a single
+    /// confirmation and are all sent on confirm, or none on cancel.
+    fn request_commands(&mut self, description: String, commands: &[ControlCommand]) {
+        let Some(actions) = self.expand_commands(commands) else {
+            return;
+        };
 
         let has_mqtt = actions
             .iter()
@@ -3061,6 +3085,35 @@ mod tests {
             entries[1].payload,
             r#"{"args":"cook 100%","user":"subraumctl"}"#
         );
+    }
+
+    #[test]
+    fn lowering_the_maximum_in_safe_mode_is_one_all_or_nothing_confirmation() {
+        let mut app = audio_test_app();
+        app.safe_mode = true;
+        app.audio.raise_maximum_volume = true;
+        app.audio.volumes = [Some(150), Some(100), Some(200), None];
+        app.audio.focus = AudioRoom::ALL.len() * 4;
+
+        testing::press(&mut app, KeyCode::Enter);
+        assert!(matches!(
+            &app.popup,
+            Some(Popup::ConfirmCommand {
+                pending: PendingCommand::AudioMaximumOff { actions },
+                ..
+            }) if actions.len() == 2
+        ));
+        // Cancel: nothing is sent and nothing changes.
+        testing::press(&mut app, KeyCode::Char('n'));
+        assert!(app.audio.raise_maximum_volume);
+        assert_eq!(app.audio.volumes[0], Some(150));
+        assert_eq!(app.traffic.len(), 0);
+
+        testing::press(&mut app, KeyCode::Enter);
+        testing::press(&mut app, KeyCode::Char('y'));
+        assert!(!app.audio.raise_maximum_volume);
+        assert_eq!(app.audio.volumes, [Some(100), Some(100), Some(100), None]);
+        assert_eq!(app.traffic.filtered(Section::Audio).len(), 2);
     }
 
     #[test]
