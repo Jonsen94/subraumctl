@@ -709,13 +709,16 @@ where
         .map(drop)
 }
 
+/// A one-shot read of retained status: it returns once all `expected` topics
+/// arrived or the broker has nothing more to send, at the latest after
+/// `--wait`.
 async fn collect_messages(
     options: &MqttOptions,
     topics: &[String],
-    deadline: Deadline,
-    max_count: Option<usize>,
+    expected: &[String],
+    wait: u64,
 ) -> Result<Vec<(String, String)>> {
-    let messages = mqtt::read(options, topics, deadline, max_count).await?;
+    let messages = mqtt::read(options, topics, expected, wait_deadline(wait)).await?;
     Ok(messages
         .iter()
         .map(|message| {
@@ -823,8 +826,8 @@ async fn alert_led(global: &GlobalArgs, watch: bool) -> Result<()> {
         })
         .await?;
     } else {
-        let messages =
-            collect_messages(&options, &[topic], wait_deadline(global.wait), Some(1)).await?;
+        let expected = [topic.clone()];
+        let messages = collect_messages(&options, &[topic], &expected, global.wait).await?;
         if let Some((_, payload)) = messages.first() {
             alert_event(payload).print(None, json, quiet)?;
         } else {
@@ -852,8 +855,8 @@ async fn white_light_status(global: &GlobalArgs, watch: bool) -> Result<()> {
         })
         .await?;
     } else {
-        let messages =
-            collect_messages(&options, &[topic], wait_deadline(global.wait), None).await?;
+        let expected = white_light::status_topics();
+        let messages = collect_messages(&options, &[topic], &expected, global.wait).await?;
         ensure!(
             !messages.is_empty(),
             "no white-light status received within {} s",
@@ -895,8 +898,8 @@ async fn smoothie_status(global: &GlobalArgs, watch: bool) -> Result<()> {
         })
         .await?;
     } else {
-        let messages =
-            collect_messages(&options, &[topic], wait_deadline(global.wait), None).await?;
+        let expected = crate::smoothiesaur::status_topics();
+        let messages = collect_messages(&options, &[topic], &expected, global.wait).await?;
         ensure!(
             !messages.is_empty(),
             "no smoothiesaur status received within {} s",
@@ -1118,13 +1121,8 @@ async fn status(global: &GlobalArgs) -> Result<()> {
     }
 
     let options = options_from_global(global);
-    let messages = collect_messages(
-        &options,
-        &[TOPIC_ALERT_CONDITION.to_string()],
-        wait_deadline(global.wait),
-        Some(1),
-    )
-    .await?;
+    let topic = [TOPIC_ALERT_CONDITION.to_string()];
+    let messages = collect_messages(&options, &topic, &topic, global.wait).await?;
     let alert = messages.first().map(|(_, payload)| parse_alert(payload));
     Event {
         json: json!({

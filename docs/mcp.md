@@ -200,7 +200,8 @@ these values are not energy totals in kWh. Failed/partial responses return an
 error rather than invented readings. Request cancellation stops history reads.
 
 Live MQTT device reads are one-shot snapshots, using retained messages where available.
-`--wait` bounds collection (default 3 seconds, clamped to 1–30 in MCP); missing
+`--wait` bounds collection (default 3 seconds, clamped to 1–30 in MCP); a read
+returns as soon as every topic arrived, or 300 ms after the last message; missing
 values are `null`, malformed numeric/boolean readings are `null`, and unknown
 alert conditions become `unknown`. MQTT sessions are always clean; MCP rejects
 `--no-clean-session` to prevent inherited subscriptions. Device IO is serialized.

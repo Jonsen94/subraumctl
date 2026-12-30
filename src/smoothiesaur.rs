@@ -15,6 +15,16 @@ pub const FLOW_TOPIC: &str = "smoothie/coolant/flow";
 pub const SAFETY_TOPIC: &str = "smoothie/safetyLoop";
 pub const LASER_TOPIC: &str = "smoothie/laserpower";
 
+/// Every status topic a complete smoothiesaur reading consists of.
+pub fn status_topics() -> Vec<String> {
+    SmoothieRelay::ALL
+        .into_iter()
+        .map(|relay| format!("{RELAY_TOPIC_PREFIX}{}", relay.topic_name()))
+        .chain(TEMP_TOPICS.iter().map(|(topic, _)| (*topic).to_string()))
+        .chain([FLOW_TOPIC, SAFETY_TOPIC, LASER_TOPIC].map(str::to_string))
+        .collect()
+}
+
 pub const TEMP_TOPICS: [(&str, &str); 5] = [
     (
         "smoothie/mexicanTemp/relayControl",

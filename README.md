@@ -42,7 +42,8 @@ the MQTT broker directly. The broker is selected with `--broker` (or
 | `monitor` | Stream decoded status topics; `--kind alert\|white-light\|smoothiesaur\|all` selects the group, `--duration <secs>` stops after that time |
 
 The global `--wait <secs>` option (default 3) is the timeout for `status` and
-`subscribe`.
+`subscribe`. Status reads return earlier: as soon as every expected topic
+arrived, or 300 ms after the last message once the broker has sent something.
 
 ```sh
 subraumctl status

@@ -6,6 +6,7 @@
 //! tokens and push incoming messages (and a `None` on connection loss) into a
 //! channel, so nothing polls and nothing blocks a thread.
 
+use std::collections::HashSet;
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock};
@@ -135,6 +136,12 @@ pub enum MqttEvent {
         reason: String,
     },
 }
+
+/// How long a one-shot read waits for another message after the last one.
+pub const QUIET: Duration = Duration::from_millis(300);
+
+/// A one-shot read never holds more messages than this.
+const MAX_COLLECTED: usize = 512;
 
 /// Wait for a paho token, but never longer than `limit`.
 async fn bounded<T>(
@@ -321,18 +328,31 @@ impl Session {
         }
     }
 
-    /// Collect messages until `deadline` or until `max_messages` arrived.
-    pub async fn collect(
+    /// Collect the messages of a one-shot read.
+    ///
+    /// The read is complete as soon as every topic in `expected` has been
+    /// seen. It also ends once nothing arrived for [`QUIET`] after the first
+    /// message: a broker sends its retained messages in one burst, so what
+    /// is still missing then is not retained. `deadline` is the upper bound
+    /// and the only limit while nothing has arrived at all.
+    pub async fn collect<T: AsRef<str>>(
         &mut self,
+        expected: &[T],
         deadline: Instant,
-        max_messages: Option<usize>,
     ) -> Result<Vec<paho::Message>, MqttError> {
+        let mut missing: HashSet<&str> = expected.iter().map(AsRef::as_ref).collect();
         let mut messages = Vec::new();
-        while max_messages.is_none_or(|max| messages.len() < max) {
-            match self.next(Some(deadline)).await? {
-                Some(message) => messages.push(message),
-                None => break,
+        let mut wait_until = deadline;
+        while messages.len() < MAX_COLLECTED {
+            let Some(message) = self.next(Some(wait_until)).await? else {
+                break;
+            };
+            missing.remove(message.topic());
+            messages.push(message);
+            if missing.is_empty() && !expected.is_empty() {
+                break;
             }
+            wait_until = deadline.min(Instant::now() + QUIET);
         }
         Ok(messages)
     }
@@ -378,15 +398,16 @@ fn destroy(client: paho::AsyncClient, guard: tokio::sync::OwnedMutexGuard<()>) {
     });
 }
 
-/// One bounded read: connect, subscribe, collect, disconnect.
-pub async fn read<T: AsRef<str>>(
+/// One bounded read: connect, subscribe, collect, disconnect. See
+/// [`Session::collect`] for when it ends.
+pub async fn read<T: AsRef<str>, E: AsRef<str>>(
     options: &MqttOptions,
     topics: &[T],
+    expected: &[E],
     deadline: Instant,
-    max_messages: Option<usize>,
 ) -> Result<Vec<paho::Message>, MqttError> {
     let mut session = Session::open(options, topics).await?;
-    let result = session.collect(deadline, max_messages).await;
+    let result = session.collect(expected, deadline).await;
     session.disconnect().await;
     result
 }

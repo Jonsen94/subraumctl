@@ -398,38 +398,23 @@ impl Backend for DeviceBackend {
         let topics = snapshot.topics();
         let mut session = self.mqtt_session(&topics).await?;
         let deadline = tokio::time::Instant::now() + self.wait;
+        let collected = tokio::select! {
+            collected = session.collect(&topics, deadline) => collected.map_err(mqtt_error),
+            _ = context.ct.cancelled() => Err(eyre!("request cancelled")),
+        };
+        session.disconnect().await;
         let mut messages = std::collections::HashMap::new();
-        let mut received = 0;
-        let mut result = Ok(());
-        while messages.len() < topics.len() && received < 512 {
-            let next = tokio::select! {
-                next = session.next(Some(deadline)) => next,
-                _ = context.ct.cancelled() => {
-                    result = Err(eyre!("request cancelled"));
-                    break;
-                }
-            };
-            match next {
-                Ok(Some(message)) => {
-                    received += 1;
-                    if !topics.iter().any(|topic| topic == message.topic())
-                        || message.payload().len() > 4096
-                    {
-                        continue;
-                    }
-                    if let Ok(payload) = std::str::from_utf8(message.payload()) {
-                        messages.insert(message.topic().to_string(), payload.to_string());
-                    }
-                }
-                Ok(None) => break,
-                Err(error) => {
-                    result = Err(mqtt_error(error));
-                    break;
-                }
+        for message in collected? {
+            if !topics.iter().any(|topic| topic == message.topic())
+                || message.payload().len() > 4096
+            {
+                continue;
+            }
+            if let Ok(payload) = std::str::from_utf8(message.payload()) {
+                messages.insert(message.topic().to_string(), payload.to_string());
             }
         }
-        session.disconnect().await;
-        result.map(|()| snapshot.decode(&messages))
+        Ok(snapshot.decode(&messages))
     }
 
     async fn send(

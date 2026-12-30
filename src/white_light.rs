@@ -99,6 +99,13 @@ pub fn ids() -> impl Iterator<Item = &'static str> {
     CELLS.iter().map(|cell| cell.id)
 }
 
+/// The retained status topic of every known cell.
+pub fn status_topics() -> Vec<String> {
+    ids()
+        .map(|id| format!("{}{id}", crate::action::TOPIC_WHITE_LIGHT_STATUS_PREFIX))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

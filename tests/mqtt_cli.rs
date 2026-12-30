@@ -120,3 +120,28 @@ fn lost_connections_and_empty_reads_exit_non_zero() {
         assert_eq!(output.status.code(), Some(2), "{output:?}");
     }
 }
+
+#[test]
+fn one_shot_reads_do_not_wait_out_the_deadline() {
+    let mut retained = vec![("light/esp/status/LM3_TEST".to_string(), "1".to_string())];
+    retained.extend(
+        subraumctl::smoothiesaur::status_topics()
+            .into_iter()
+            .map(|topic| (topic, "1".to_string())),
+    );
+    let broker = Broker::start(Config {
+        retained,
+        ..Config::default()
+    });
+    let start = std::time::Instant::now();
+    // Every expected topic is retained: done with the last one.
+    let output = cli(&broker, &["--json", "--wait", "60", "smoothie", "status"]);
+    let smoothie: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(smoothie["relays"]["sterilizer"], true);
+    // One of fifteen cells is retained: done once the broker goes quiet.
+    let output = cli(&broker, &["--wait", "60", "white-light", "status"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{output:?}");
+    assert!(stdout.contains("LM3_TEST = on"), "{stdout}");
+    assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+}
