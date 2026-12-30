@@ -12,7 +12,9 @@ use eyre::{Result, ensure, eyre};
 use serde_json::{Value, json};
 
 use crate::cli::GlobalArgs;
+use crate::output::{escape_control, http_failure, log_failed_url};
 
+const SERVICE: &str = "Strichliste";
 pub const MCP_COMMENT: &str = "triggered by mcp";
 pub const DEFAULT_URL: &str = "https://mate.wahrhe.it/strich-api";
 
@@ -243,24 +245,23 @@ impl Client {
     }
 
     async fn get(&self, path: &str) -> Result<Value> {
+        let url = self.endpoint(path)?;
         let response = self
             .http
-            .get(self.endpoint(path)?)
+            .get(url.clone())
             .send()
             .await
-            .map_err(|_| eyre!("Strichliste read failed"))?;
-        ensure!(
-            response.status().is_success(),
-            "Strichliste GET /{path} rejected: HTTP {}",
-            response.status()
-        );
+            .map_err(|error| http_failure(SERVICE, url.as_str(), &error))?;
+        if !response.status().is_success() {
+            return Err(status_error(response, false).await);
+        }
         // Bound list responses as well as individual accounts.
         let mut response = response;
         let mut bytes = Vec::new();
         while let Some(chunk) = response
             .chunk()
             .await
-            .map_err(|_| eyre!("Strichliste read failed"))?
+            .map_err(|error| http_failure(SERVICE, url.as_str(), &error))?
         {
             ensure!(
                 bytes.len() + chunk.len() <= 8 * 1024 * 1024,
@@ -474,21 +475,28 @@ impl Client {
     }
 
     async fn post(&self, user_id: u64, body: Value) -> Result<Value> {
+        let url = self.endpoint(&format!("user/{user_id}/transaction"))?;
         let response = self
             .http
-            .post(self.endpoint(&format!("user/{user_id}/transaction"))?)
+            .post(url.clone())
             .header("Content-Type", "application/json")
             .body(serde_json::to_vec(&body)?)
             .send()
             .await
-            .map_err(|_| {
-                eyre!("Strichliste transaction outcome unknown; check your balance before retrying")
+            .map_err(|error| {
+                let failure = http_failure(SERVICE, url.as_str(), &error);
+                // Without a connection the request never left this machine.
+                if error.is_connect() {
+                    eyre!("{failure}; nothing was booked")
+                } else {
+                    eyre!(
+                        "{failure}; transaction outcome unknown; check your balance before retrying"
+                    )
+                }
             })?;
-        ensure!(
-            response.status().is_success(),
-            "Strichliste POST /user/{user_id}/transaction returned HTTP {}; transaction was not confirmed; check your balance before retrying",
-            response.status()
-        );
+        if !response.status().is_success() {
+            return Err(status_error(response, true).await);
+        }
         // Never expose the raw response: it may include other users or transaction history.
         Ok(json!({"submitted": true, "value_eur": body["value"]}))
     }
@@ -507,6 +515,50 @@ impl Client {
             }),
         )
         .await
+    }
+}
+
+/// A non-2xx answer. Strichliste explains 4xx rejections in `error.message`;
+/// only that text is shown, never the rest of the body.
+async fn status_error(mut response: reqwest::Response, booking: bool) -> eyre::Report {
+    let status = response.status();
+    let code = status.as_u16();
+    log_failed_url(SERVICE, response.url().as_str(), &format!("HTTP {code}"));
+    if !status.is_client_error() {
+        return if booking {
+            eyre!(
+                "Strichliste returned HTTP {code}; transaction was not confirmed; check your balance before retrying"
+            )
+        } else {
+            eyre!("Strichliste returned HTTP {code}")
+        };
+    }
+    let mut bytes = Vec::new();
+    while let Ok(Some(chunk)) = response.chunk().await {
+        if bytes.len() + chunk.len() > 64 * 1024 {
+            bytes.clear();
+            break;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let message = serde_json::from_slice::<Value>(&bytes)
+        .ok()
+        .and_then(|body| Some(body["error"]["message"].as_str()?.trim().to_owned()))
+        .filter(|message| !message.is_empty())
+        .map(|message| {
+            escape_control(&message)
+                .chars()
+                .take(200)
+                .collect::<String>()
+        });
+    let detail = match message {
+        Some(message) => format!("HTTP {code}: {message}"),
+        None => format!("HTTP {code}"),
+    };
+    if booking {
+        eyre!("Strichliste rejected the request ({detail}); nothing was booked")
+    } else {
+        eyre!("Strichliste rejected the request ({detail})")
     }
 }
 

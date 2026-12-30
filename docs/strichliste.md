@@ -131,7 +131,8 @@ balance or any transaction amounts. JSON/MCP results retain full precision.
 Requests run in the background; repeated activation while busy does not enqueue
 duplicate payments. Successful writes refresh balance and rank. Failed reads
 keep previous values labelled `(previous)`. Unconfirmed writes are never retried.
-Transaction HTTP errors include the endpoint and status code.
+Transaction HTTP errors include the status code and, for 4xx rejections, the
+server's own message; they never include the URL.
 Failed transactions open a persistent error dialog; **Enter** or **Esc** closes it.
 `--dry-run` previews operations without HTTP or invented balances/search results.
 

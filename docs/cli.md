@@ -15,6 +15,20 @@ The line is the error message followed by its causes, joined with `: `. It is
 coloured only when stderr is a terminal and `NO_COLOR` is unset. Add `-v` for
 the full report with source locations.
 
+HTTP failures name the service and the kind of failure, never the URL:
+
+```text
+subraumctl: InfluxDB request failed: timed out
+subraumctl: InfluxDB request failed: connection refused
+subraumctl: InfluxDB request failed: DNS lookup failed
+subraumctl: InfluxDB returned HTTP 502
+subraumctl: Strichliste rejected the request (HTTP 400: Transaction boundary exceeded); nothing was booked
+```
+
+`-v` additionally logs the URL of the failed request, always without user
+name and password. Names and comments from Strichliste are printed as they
+are; only control characters are escaped.
+
 | Exit status | Meaning |
 |---|---|
 | 0 | success |

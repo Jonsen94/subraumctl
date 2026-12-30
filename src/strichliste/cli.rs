@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 use super::{Client, Options, Request, User};
 use crate::cli::{GlobalArgs, StrichlisteCommand};
+use crate::output::escape_control;
 
 pub async fn run(global: &GlobalArgs, command: StrichlisteCommand) -> Result<()> {
     let (request, comment) = match command {
@@ -45,11 +46,11 @@ pub async fn run(global: &GlobalArgs, command: StrichlisteCommand) -> Result<()>
                 for transaction in transactions {
                     println!(
                         "{}  {:+.2} EUR  {}  #{}  {}",
-                        transaction.created_at.escape_debug(),
+                        escape_control(&transaction.created_at),
                         transaction.value_eur,
                         transaction.kind(),
                         transaction.id,
-                        transaction.comment.as_deref().unwrap_or("").escape_debug(),
+                        escape_control(transaction.comment.as_deref().unwrap_or("")),
                     );
                 }
             }
@@ -173,7 +174,7 @@ fn search<'a>(
                 output,
                 "{}: {} (id {})",
                 index + 1,
-                user.name.escape_debug(),
+                escape_control(&user.name),
                 user.id
             )?;
         }

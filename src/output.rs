@@ -143,6 +143,61 @@ impl DryRun {
     }
 }
 
+/// Why an HTTP request failed, as a short kind without URL or library text.
+pub fn http_error_kind(error: &reqwest::Error) -> &'static str {
+    if error.is_timeout() {
+        return "timed out";
+    }
+    let mut source = std::error::Error::source(error);
+    while let Some(cause) = source {
+        let refused = cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.kind() == std::io::ErrorKind::ConnectionRefused);
+        if refused {
+            return "connection refused";
+        }
+        let text = cause.to_string().to_lowercase();
+        if text.contains("dns error") || text.contains("failed to lookup address") {
+            return "DNS lookup failed";
+        }
+        source = cause.source();
+    }
+    if error.is_connect() {
+        "connection failed"
+    } else if error.is_decode() || error.is_body() {
+        "invalid response"
+    } else {
+        "request failed"
+    }
+}
+
+/// `<service> request failed: <kind>`. The URL is only logged, at the level
+/// `-v` shows, and without credentials.
+pub fn http_failure(service: &str, url: &str, error: &reqwest::Error) -> eyre::Report {
+    let kind = http_error_kind(error);
+    log_failed_url(service, url, kind);
+    eyre::eyre!("{service} request failed: {kind}")
+}
+
+/// Record which URL a failure belongs to, for `-v`.
+pub fn log_failed_url(service: &str, url: &str, reason: &str) {
+    tracing::info!("{service} request to {} failed: {reason}", redact_url(url));
+}
+
+/// Text from a server or another user, safe to print on a terminal: control
+/// characters are escaped, everything else (umlauts, emoji) is kept.
+pub fn escape_control(text: &str) -> String {
+    let mut escaped = String::with_capacity(text.len());
+    for character in text.chars() {
+        if character.is_control() {
+            escaped.extend(character.escape_default());
+        } else {
+            escaped.push(character);
+        }
+    }
+    escaped
+}
+
 /// The URL without user name and password.
 pub fn redact_url(url: &str) -> String {
     match reqwest::Url::parse(url) {
@@ -230,6 +285,14 @@ mod tests {
             .unwrap_err();
         assert_eq!(error_line(&quoted, false), "subraumctl: outer: inner");
         assert!(error_line(&quoted, true).starts_with("\x1b[1;31msubraumctl:\x1b[0m "));
+    }
+
+    #[test]
+    fn only_control_characters_are_escaped() {
+        assert_eq!(
+            escape_control("Käse 🍕\x1b[31m\n\u{9b}"),
+            "Käse 🍕\\u{1b}[31m\\n\\u{9b}"
+        );
     }
 
     #[test]

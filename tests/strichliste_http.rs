@@ -453,7 +453,6 @@ async fn read_rejections_report_route_and_status_without_response_bodies() {
             .await
             .unwrap_err()
             .to_string();
-        assert!(error.contains("GET /user/27"));
         assert!(error.contains(&format!("HTTP {status}")));
         assert!(!error.contains("PRIVATE"));
         assert!(!error.contains("127.0.0.1"));
@@ -565,10 +564,28 @@ async fn invalid_amounts_dry_run_and_errors_never_leak_raw_data() {
             .await
             .unwrap_err();
         assert!(!error.to_string().contains("PRIVATE"));
-        assert!(error.to_string().contains("POST /user/27/transaction"));
+        assert!(!error.to_string().contains("127.0.0.1"));
         assert!(error.to_string().contains(&format!("HTTP {status}")));
         assert_eq!(server.join().unwrap().len(), 2);
     }
+    // A 4xx rejection carries the server's reason and says nothing was booked.
+    let (url, server) = fixture::server(vec![
+        (200, fixture::user()),
+        (
+            400,
+            json!({"error": {"message": "Kontolimit überschritten", "class": "PRIVATE"}}),
+        ),
+    ]);
+    let error = Client::new(options(url))
+        .unwrap()
+        .execute(&Request::Pay(1.0), "")
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "Strichliste rejected the request (HTTP 400: Kontolimit überschritten); nothing was booked"
+    );
+    server.join().unwrap();
 }
 
 #[test]

@@ -89,20 +89,22 @@ pub async fn query(options: &Options, database: &str, query: &str) -> Result<Val
         .timeout(options.timeout)
         .build()
         .map_err(|_| eyre!("could not create InfluxDB HTTP client"))?;
+    // The URL is only logged (see `-v`); errors name the kind of failure.
     let response = client
         .get(url)
         .send()
         .await
-        .map_err(|_| eyre!("InfluxDB request failed or timed out"))?;
-    ensure!(
-        response.status().is_success(),
-        "InfluxDB HTTP status {}",
-        response.status()
-    );
+        .map_err(|error| crate::output::http_failure("InfluxDB", &options.url, &error))?;
+    let status = response.status();
+    if !status.is_success() {
+        let reason = format!("HTTP {}", status.as_u16());
+        crate::output::log_failed_url("InfluxDB", &options.url, &reason);
+        return Err(eyre!("InfluxDB returned {reason}"));
+    }
     let bytes = response
         .bytes()
         .await
-        .map_err(|_| eyre!("could not read InfluxDB response"))?;
+        .map_err(|error| crate::output::http_failure("InfluxDB", &options.url, &error))?;
     let value: Value =
         serde_json::from_slice(&bytes).map_err(|_| eyre!("invalid InfluxDB JSON"))?;
     validate_response(&value)?;

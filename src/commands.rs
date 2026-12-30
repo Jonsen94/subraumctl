@@ -506,12 +506,12 @@ async fn execute_command(global: &GlobalArgs, command: &ControlCommand) -> Resul
                 .header("Content-Type", "text/plain; charset=utf-8")
                 .body(body.clone())
                 .send()
-                .await?;
+                .await
+                .map_err(|error| output::http_failure("smoothiesaur", &url, &error))?;
             if !response.status().is_success() {
-                return Err(eyre!(
-                    "HTTP request to {url} failed with status {}",
-                    response.status()
-                ));
+                let reason = format!("HTTP {}", response.status().as_u16());
+                output::log_failed_url("smoothiesaur", &url, &reason);
+                return Err(eyre!("smoothiesaur returned {reason}"));
             }
             output::print_http_sent(&url, &body, global.json, global.quiet)?;
         }
