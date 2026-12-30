@@ -30,10 +30,6 @@ pub struct PresenceOptions {
     pub user: Option<String>,
     /// Send `login` once when the TUI starts.
     pub auto_login: bool,
-    /// Whether auto-login may run where this TUI was started, for example
-    /// only inside the subraum network. `false` skips it with a status line;
-    /// logging in from the Presence tab is not affected.
-    pub auto_login_allowed: bool,
     /// Send `logout` when the TUI exits, if this run logged the user in.
     pub auto_logout: bool,
 }
@@ -44,7 +40,6 @@ impl Default for PresenceOptions {
             connection: Options::default(),
             user: None,
             auto_login: false,
-            auto_login_allowed: true,
             auto_logout: false,
         }
     }
@@ -100,6 +95,8 @@ pub struct State {
     pub logged_in_here: bool,
     /// A login was sent and EDI has not answered it yet.
     pub login_pending: bool,
+    /// The automatic login waits for the first answer of the network check.
+    pub auto_login_deferred: bool,
 }
 
 impl Default for State {
@@ -117,6 +114,7 @@ impl Default for State {
             eta: None,
             logged_in_here: false,
             login_pending: false,
+            auto_login_deferred: false,
         }
     }
 }
@@ -167,15 +165,38 @@ impl App {
                 StatusKind::Error,
             );
         } else if options.auto_login {
-            if !options.auto_login_allowed {
-                self.set_status("Auto-login skipped: not allowed here", StatusKind::Info);
-            } else if !self.options.connect {
+            if !self.options.connect {
                 self.set_status("Auto-login skipped: --no-connect", StatusKind::Info);
-            } else if let Ok(request) = Request::login(options.user.as_deref()) {
-                self.send_presence(request);
+            } else if self.network_answer_pending() {
+                self.presence.auto_login_deferred = true;
+            } else {
+                self.auto_login();
             }
         }
         self.maybe_refresh_presence();
+    }
+
+    /// The automatic login waited for the network check; its answer is in.
+    // Called by the network check, which not every build has.
+    #[cfg_attr(not(feature = "netdetect"), allow(dead_code))]
+    pub(super) fn resume_auto_login(&mut self) {
+        if std::mem::take(&mut self.presence.auto_login_deferred) {
+            self.auto_login();
+        }
+    }
+
+    /// Log in, unless the network check ran and did not find the subraum:
+    /// announcing an arrival from elsewhere would be wrong. Logging in from
+    /// the Presence tab is not affected.
+    fn auto_login(&mut self) {
+        if self.network_check_denies_inside() {
+            self.set_status(
+                "Auto-login skipped: not in the subraum network (l on Presence logs in anyway)",
+                StatusKind::Info,
+            );
+        } else if let Ok(request) = Request::login(self.options.presence.user.as_deref()) {
+            self.send_presence(request);
+        }
     }
 
     pub(super) fn exit_logout(&self) -> ExitLogout {
@@ -585,7 +606,7 @@ mod tests {
     }
 
     #[test]
-    fn auto_login_needs_a_name_permission_and_a_connecting_start() {
+    fn auto_login_needs_a_name_and_a_connecting_start() {
         let auto = |user| PresenceOptions {
             auto_login: true,
             auto_logout: true,
@@ -599,19 +620,54 @@ mod tests {
         assert!(status.contains("--user"), "{status}");
         assert_eq!(app.exit_logout(), ExitLogout::Nothing);
 
-        let (mut app, mut rx) = open(PresenceOptions {
-            auto_login_allowed: false,
-            ..auto(Some("alice"))
-        });
-        app.section = Section::Overview;
-        app.start_presence();
-        assert!(rx.try_recv().is_err());
-        assert!(app.status.as_ref().unwrap().text.contains("not allowed"));
-
         let (mut app, mut rx) = open(auto(Some("alice")));
         app.options.connect = false;
         app.start_presence();
         assert!(rx.try_recv().is_err(), "no login and no automatic read");
+    }
+
+    #[cfg(feature = "netdetect")]
+    #[test]
+    fn auto_login_waits_for_the_network_check_and_only_runs_inside() {
+        use crate::network::NetworkState;
+        use crate::network::tests::{detecting, report};
+
+        let start = || {
+            let (tx, rx) = mpsc::unbounded_channel();
+            let mut app = testing::app(TuiOptions {
+                presence: PresenceOptions {
+                    auto_login: true,
+                    auto_logout: true,
+                    ..options(Some("alice"))
+                },
+                ..detecting()
+            });
+            app.presence.tx = Some(tx);
+            app.start_presence();
+            (app, rx)
+        };
+
+        let (mut app, mut rx) = start();
+        assert!(rx.try_recv().is_err(), "nothing before the check answers");
+        assert_eq!(app.exit_logout(), ExitLogout::Nothing);
+        app.handle_network_event(report(NetworkState::Inside));
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            Request::login(Some("alice")).unwrap()
+        );
+        // A later check never logs in again.
+        app.handle_network_event(report(NetworkState::Inside));
+        assert!(rx.try_recv().is_err());
+
+        let (mut app, mut rx) = start();
+        app.handle_network_event(report(NetworkState::Outside));
+        assert!(rx.try_recv().is_err());
+        let status = app.status.as_ref().unwrap().text.clone();
+        assert!(
+            status.contains("Auto-login skipped: not in the subraum"),
+            "{status}"
+        );
+        assert_eq!(app.exit_logout(), ExitLogout::Nothing);
     }
 
     #[test]

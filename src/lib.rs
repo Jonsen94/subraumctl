@@ -8,10 +8,10 @@
 #[cfg(feature = "audio-pulse")]
 mod audio_cli;
 pub mod commands;
-#[cfg(feature = "user")]
-mod presence_cli;
 #[cfg(feature = "config")]
 mod config_cli;
+#[cfg(feature = "user")]
+mod presence_cli;
 #[cfg(feature = "strichliste")]
 mod strichliste_cli;
 #[cfg(feature = "self-update")]

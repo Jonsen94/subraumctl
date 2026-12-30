@@ -89,6 +89,12 @@ is killed.
 Both options need a configured name. Without one the status line says so once
 and nothing is sent. With `--no-connect`, auto-login is skipped.
 
+With [network detection](network.md) on, auto-login waits for the first
+answer of the check and is skipped unless it says `inside`, so starting the
+TUI at home does not announce you in the room. Logging in from the Presence
+tab still works anywhere. With detection off or not built in, auto-login is
+sent without this check.
+
 ## Command line
 
 ```sh

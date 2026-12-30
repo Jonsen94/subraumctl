@@ -56,6 +56,16 @@ mod stand_in {
 
         pub(crate) fn cancel_deferred_connect(&mut self) {}
 
+        #[cfg(feature = "user")]
+        pub(crate) fn network_answer_pending(&self) -> bool {
+            false
+        }
+
+        #[cfg(feature = "user")]
+        pub(crate) fn network_check_denies_inside(&self) -> bool {
+            false
+        }
+
         pub(crate) fn handle_network_event(&mut self, event: Event) {
             match event {}
         }
@@ -114,6 +124,19 @@ mod enabled {
             self.network.connect_deferred = false;
         }
 
+        /// A check is on and has not answered yet.
+        #[cfg(feature = "user")]
+        pub(crate) fn network_answer_pending(&self) -> bool {
+            self.options.network.is_active() && self.network.report.is_none()
+        }
+
+        /// A check is on and did not find the subraum network. With detection
+        /// off nothing is known, and nothing is denied.
+        #[cfg(feature = "user")]
+        pub(crate) fn network_check_denies_inside(&self) -> bool {
+            self.options.network.is_active() && self.network.state != NetworkState::Inside
+        }
+
         /// Start a check unless one is running. `false` when detection is off.
         pub(crate) fn check_network(&mut self, announced: bool) -> bool {
             if !self.options.network.is_active() {
@@ -162,6 +185,8 @@ mod enabled {
                 };
                 self.set_status(format!("Network: {state} — {summary}"), kind);
             }
+            #[cfg(feature = "user")]
+            self.resume_auto_login();
         }
 
         /// `net: inside` for the header; `None` when detection is off.

@@ -1353,7 +1353,6 @@ async fn run_tui(global: GlobalArgs, args: TuiArgs) -> Result<()> {
             connection: crate::presence::Options::from(&global),
             user: global.personal_user().map(str::to_owned),
             auto_login: args.auto_login,
-            auto_login_allowed: auto_login_allowed(&global),
             auto_logout: args.auto_logout,
         },
         influx: crate::influx::Options::from(&global),
@@ -1369,15 +1368,6 @@ async fn run_tui(global: GlobalArgs, args: TuiArgs) -> Result<()> {
         config: global.config.clone(),
     };
     tui::run(options).await
-}
-
-/// Whether `tui --auto-login` may log the user in where subraumctl runs.
-///
-/// The one place to require more than the option itself, for example being
-/// inside the subraum network. Logging in by hand is not affected.
-#[cfg(feature = "user")]
-fn auto_login_allowed(_global: &GlobalArgs) -> bool {
-    true
 }
 
 fn apply_theme_color(
