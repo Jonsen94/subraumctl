@@ -98,11 +98,25 @@ impl Group {
         }
     }
 
+    /// Every group is read-only unless the config says otherwise. Keep this
+    /// match exhaustive: a new group must choose its default deliberately,
+    /// and writes always need an explicit `"w"`.
     fn default_permission(self) -> Permission {
         match self {
-            Self::Outlet | Self::Smoothiesaur | Self::Publish => Permission::Disabled,
-            Self::Status | Self::Climate | Self::Power | Self::Strichliste => Permission::Read,
-            _ => Permission::Write,
+            Self::Dmx
+            | Self::WhiteLight
+            | Self::Outlet
+            | Self::Alert
+            | Self::System
+            | Self::Smoothiesaur
+            | Self::Status
+            | Self::Publish
+            | Self::Heizung
+            | Self::Climate
+            | Self::Power
+            | Self::Pizzamat
+            | Self::Music
+            | Self::Strichliste => Permission::Read,
         }
     }
 }
@@ -142,22 +156,42 @@ impl Config {
     pub fn warnings(&self) -> Vec<String> {
         let mut warnings = Vec::new();
         for group in Group::ALL {
-            if self.permission(group) == Permission::Read && !group.supports(Access::Read) {
+            // Only an explicit entry is a mistake; the read-only default
+            // simply leaves write-only groups without tools.
+            if self.tools.get(&group) == Some(&Permission::Read) && !group.supports(Access::Read) {
                 warnings.push(format!(
                     "MCP group '{}' is write-only; permission 'r' disables it",
                     group.name()
                 ));
             }
-            if matches!(group, Group::Outlet | Group::Smoothiesaur)
-                && (self.allows(group, Access::Read) || self.allows(group, Access::Write))
-            {
+            if self.allows(group, Access::Write) {
+                let risk = match group {
+                    Group::Publish => {
+                        "ANY MQTT topic and payload can be published, bypassing every other group restriction"
+                    }
+                    Group::Outlet | Group::Smoothiesaur => {
+                        "this is dangerous and might break things"
+                    }
+                    _ => "the MCP client can change this state",
+                };
                 warnings.push(format!(
-                    "MCP group '{}' is enabled: this is dangerous and might break things",
+                    "MCP group '{}' is write-enabled: {risk}",
                     group.name()
                 ));
             }
         }
         warnings
+    }
+
+    /// Tests that exercise write tools opt in to every group at once.
+    #[cfg(test)]
+    pub(super) fn all_writes() -> Self {
+        Self {
+            tools: Group::ALL
+                .into_iter()
+                .map(|group| (group, Permission::Write))
+                .collect(),
+        }
     }
 }
 
@@ -166,18 +200,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn defaults_allow_supported_operations_except_explicit_opt_ins() {
+    fn defaults_are_read_only_for_every_group() {
         let config: Config = toml::from_str("").unwrap();
         for group in Group::ALL {
-            let enabled = !matches!(group, Group::Outlet | Group::Smoothiesaur | Group::Publish);
-            for access in [Access::Read, Access::Write] {
-                assert_eq!(
-                    config.allows(group, access),
-                    enabled
-                        && group.supports(access)
-                        && !(group == Group::Strichliste && access == Access::Write)
-                );
-            }
+            assert_eq!(config.permission(group), Permission::Read);
+            assert_eq!(
+                config.allows(group, Access::Read),
+                group.supports(Access::Read)
+            );
+            assert!(!config.allows(group, Access::Write));
         }
         assert!(config.warnings().is_empty());
     }
@@ -206,18 +237,21 @@ mod tests {
     }
 
     #[test]
-    fn dangerous_groups_warn_only_when_effectively_enabled() {
-        let config: Config = toml::from_str("[tools]\noutlet = 'w'\nsmoothiesaur = 'r'").unwrap();
-        let warnings = config.warnings();
-        assert_eq!(warnings.len(), 2);
-        assert!(
-            warnings
-                .iter()
-                .all(|w| w.contains("dangerous and might break things"))
-        );
-        let config: Config = toml::from_str("[tools]\noutlet = 'r'").unwrap();
-        assert_eq!(config.warnings().len(), 1);
-        assert!(config.warnings()[0].contains("write-only"));
+    fn every_write_enabled_group_warns() {
+        for group in Group::ALL {
+            let config: Config =
+                toml::from_str(&format!("[tools]\n{} = 'w'", group.name())).unwrap();
+            let warnings = config.warnings();
+            assert_eq!(
+                warnings.len(),
+                usize::from(group.supports(Access::Write)),
+                "{warnings:?}"
+            );
+            if let Some(warning) = warnings.first() {
+                assert!(warning.contains(&format!("'{}' is write-enabled", group.name())));
+                assert_eq!(warning.contains("ANY MQTT topic"), group == Group::Publish);
+            }
+        }
     }
 
     #[test]

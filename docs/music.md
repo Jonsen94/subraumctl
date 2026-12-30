@@ -113,8 +113,8 @@ It does not read status.
 
 ## MCP
 
-The `music` permission group defaults to `w`; set `music = "r"` for status and
-the station catalogue only, or `x` to hide and disable every music tool.
+The `music` permission group defaults to `r`: status and the station catalogue
+only. Set `music = "w"` to allow playback control, or `x` to hide and disable every music tool.
 
 - `music_status`: read playback state, title and time.
 - `music_stations`: static station ids and names.

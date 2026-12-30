@@ -1,4 +1,4 @@
 [tools]
 outlet = "w"
-smoothiesaur = "r"
-publish = "r"
+dmx = "r"
+publish = "w"

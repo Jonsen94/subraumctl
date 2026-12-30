@@ -81,47 +81,25 @@ fn real_stdio_keeps_startup_warnings_off_the_protocol_stream() {
         names,
         [
             "alert_led",
-            "alert_radiation",
-            "alert_sob",
             "climate_history",
             "climate_status",
-            "dmx",
             "heizung_get",
             "heizung_rooms",
-            "heizung_set",
             "heizung_status",
-            "music_next",
-            "music_pause",
-            "music_play",
-            "music_previous",
-            "music_station",
             "music_stations",
             "music_status",
             "outlet",
-            "pizzamat_add",
-            "pizzamat_clear",
-            "pizzamat_commit",
-            "pizzamat_join",
             "pizzamat_list",
-            "pizzamat_lock",
-            "pizzamat_remove",
-            "pizzamat_reset",
-            "pizzamat_service_add",
-            "pizzamat_service_remove",
             "pizzamat_services",
-            "pizzamat_set_default",
-            "pizzamat_start",
-            "pizzamat_unlock",
             "power_history",
             "power_status",
+            "publish",
             "smoothiesaur_status",
             "status",
             #[cfg(feature = "strichliste")]
             "strichliste_balance",
             #[cfg(feature = "strichliste")]
             "strichliste_rank",
-            "system_telinit",
-            "white_light_apply",
             "white_light_cells",
             "white_light_status"
         ]
@@ -146,9 +124,9 @@ fn real_stdio_keeps_startup_warnings_off_the_protocol_stream() {
         .unwrap()
         .read_to_string(&mut stderr)
         .unwrap();
-    assert!(stderr.contains("'outlet' is enabled: this is dangerous and might break things"));
-    assert!(stderr.contains("'smoothiesaur' is enabled: this is dangerous and might break things"));
-    assert!(stderr.contains("'publish' is write-only; permission 'r' disables it"));
+    assert!(stderr.contains("'outlet' is write-enabled: this is dangerous and might break things"));
+    assert!(stderr.contains("'publish' is write-enabled: ANY MQTT topic and payload"));
+    assert!(stderr.contains("'dmx' is write-only; permission 'r' disables it"));
     assert_eq!(stderr.lines().count(), 3, "{stderr}");
 }
 

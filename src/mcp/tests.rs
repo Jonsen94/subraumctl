@@ -513,7 +513,7 @@ async fn heating_dry_run_and_connection_errors_hide_endpoint_credentials() {
         .global;
         for dry_run in [true, false] {
             global.dry_run = dry_run;
-            let mut server = McpServer::new(Config::default());
+            let mut server = McpServer::new(Config::all_writes());
             tools::register(
                 &mut server,
                 Arc::new(backend::DeviceBackend::new(&global).unwrap()),
@@ -552,7 +552,7 @@ async fn heating_dry_run_and_connection_errors_hide_endpoint_credentials() {
 async fn lighting_validates_before_device_io() {
     tokio::time::timeout(Duration::from_secs(5), async {
         let backend = Arc::new(RecordingBackend::default());
-        let mut server = McpServer::new(Config::default());
+        let mut server = McpServer::new(Config::all_writes());
         tools::register(&mut server, backend.clone()).unwrap();
         let (mut client, task) = start(server);
         client.initialize().await;
@@ -614,7 +614,7 @@ async fn lighting_validates_before_device_io() {
 async fn control_writes_use_domain_commands_and_respect_read_only_groups() {
     tokio::time::timeout(Duration::from_secs(5), async {
         let backend = Arc::new(RecordingBackend::default());
-        let config = toml::from_str("[tools]\ndmx = 'r'\nsystem = 'x'").unwrap();
+        let config = toml::from_str("[tools]\ndmx = 'r'\nsystem = 'x'\nalert = 'w'").unwrap();
         let mut server = McpServer::new(config);
         tools::register(&mut server, backend.clone()).unwrap();
         let (mut client, task) = start(server);
@@ -789,7 +789,7 @@ async fn dry_run_skips_io_and_backend_errors_do_not_expose_connection_details() 
         global.no_clean_session = false;
         for dry_run in [true, false] {
             global.dry_run = dry_run;
-            let mut server = McpServer::new(Config::default());
+            let mut server = McpServer::new(Config::all_writes());
             tools::register(
                 &mut server,
                 Arc::new(backend::DeviceBackend::new(&global).unwrap()),
@@ -851,8 +851,10 @@ async fn foundation_negotiates_lists_no_tools_and_rejects_calls() {
 #[tokio::test]
 async fn listing_and_calls_enforce_the_same_permissions() {
     tokio::time::timeout(Duration::from_secs(5), async {
-        let config: Config =
-            toml::from_str("[tools]\nmusic = 'r'\ndmx = 'r'\nalert = 'x'").unwrap();
+        let config: Config = toml::from_str(
+            "[tools]\nmusic = 'r'\ndmx = 'r'\nalert = 'x'\nwhite_light = 'w'\nsmoothiesaur = 'x'",
+        )
+        .unwrap();
         let mut server = McpServer::new(config);
         let calls = Arc::new(AtomicUsize::new(0));
         for (name, group, access) in [

@@ -102,8 +102,8 @@ room for the static catalogue); `--quiet` suppresses human output.
 
 ## MCP
 
-The `heizung` permission group defaults to `w`. Set `heizung = "r"` for reads
-only or `heizung = "x"` to hide and disable every heating tool.
+The `heizung` permission group defaults to `r` (reads only). Set
+`heizung = "w"` to allow `heizung_set`, or `heizung = "x"` to hide and disable every heating tool.
 
 - `heizung_rooms`: static room catalogue, no arguments.
 - `heizung_get`, `heizung_status`: `{"rooms":["hack","make"]}`; omitted/empty

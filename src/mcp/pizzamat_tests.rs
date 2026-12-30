@@ -142,7 +142,7 @@ async fn pizzamat_dry_run_needs_no_broker_and_uses_configured_user() {
     ])
     .unwrap()
     .global;
-    let mut server = McpServer::new(Config::default());
+    let mut server = McpServer::new(Config::all_writes());
     tools::register(
         &mut server,
         Arc::new(backend::DeviceBackend::new(&global).unwrap()),

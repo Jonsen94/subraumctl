@@ -19,13 +19,16 @@ Pizzamat reads return the ordering service's text replies, including participant
 names and food choices. It uses a separate AMQP endpoint and Pizzamat order identity;
 see [Pizzamat setup and tools](pizzamat.md). `pizzamat = "x"` disables this group.
 
-Outlet control, Smoothiesaur, and raw publishing are disabled by default.
+**Every group is read-only by default.** A write tool exists only when its group
+is set to `"w"` in the config file, so a server started without `--config` cannot
+change anything. Groups without read tools (`dmx`, `outlet`, `system`, `publish`)
+therefore expose nothing by default.
 **`publish = "w"` explicitly bypasses the command restrictions:** any MQTT topic
 and literal payload is permitted, even for otherwise disabled groups. It does
-not read payload files. Keep it `x` to preserve the restricted command boundary.
-`system_telinit` is enabled by default and can switch room systems off; set
-`system = "x"` to prohibit it. These permissions govern MCP, not CLI/TUI access
-or other tools granted to the agent by its host.
+not read payload files. Leave it unset to preserve the restricted command boundary.
+`system = "w"` enables `system_telinit`, which can switch room systems off.
+These permissions govern MCP, not CLI/TUI access or other tools granted to the
+agent by its host.
 
 ## Start it
 
@@ -70,26 +73,31 @@ unknown keys, duplicate entries, and invalid permissions abort startup.
 - `w`: read and write operations supported by the group.
 - `x`: disabled; hidden from `tools/list` and rejected on direct calls.
 
-`r` on a write-only group disables it and prints a warning. Enabling `outlet` or
-`smoothiesaur` prints that this is dangerous and might break things (including
-Smoothiesaur `r`). These startup warnings also appear with `--quiet`/`RUST_LOG=off`.
+Every group that is write-enabled prints a startup warning, with a stronger
+one for `outlet`, `smoothiesaur` and above all `publish`. An explicit `r` on a
+group without read tools prints a warning too. These warnings also appear with
+`--quiet`/`RUST_LOG=off`.
 
-| Config group | Read tools | Write tools | Default |
-|---|---|---|---|
-| `dmx` | — | `dmx` | `w` |
-| `white_light` | `white_light_cells`, `white_light_status` | `white_light_apply` | `w` |
-| `outlet` | — | `outlet` | `x` |
-| `alert` | `alert_led` | `alert_radiation`, `alert_sob` | `w` |
-| `system` | — | `system_telinit` | `w` |
-| `heizung` | `heizung_rooms`, `heizung_get`, `heizung_status` | `heizung_set` | `w` |
-| `climate` | `climate_status`, `climate_history` | — | `r` |
-| `power` | `power_status`, `power_history` | — | `r` |
-| `smoothiesaur` | `smoothiesaur_status` | `smoothiesaur_relay`, `smoothiesaur_laser`, `smoothiesaur_zero` | `x` |
-| `pizzamat` | `pizzamat_list`, `pizzamat_services` | `pizzamat_start`, `pizzamat_join`, `pizzamat_add`, `pizzamat_remove`, `pizzamat_clear`, `pizzamat_commit`, `pizzamat_lock`, `pizzamat_unlock`, `pizzamat_reset`, `pizzamat_set_default`, `pizzamat_service_add`, `pizzamat_service_remove` | `w` |
-| `music` | `music_status`, `music_stations` | `music_play`, `music_pause`, `music_next`, `music_previous`, `music_station` | `w` |
-| `strichliste` (build feature) | `strichliste_balance`, `strichliste_rank` | `strichliste_pay`, `strichliste_add` (also require `--strichliste-mcp-writes`) | `r` |
-| `status` | `status` | — | `r` |
-| `publish` | — | `publish` | `x` |
+The default for every group is `r`. Releases before this change enabled writes
+for `dmx`, `white_light`, `alert`, `system`, `heizung`, `pizzamat` and `music`
+by default; add `"w"` for the groups an agent should control.
+
+| Config group | Read tools (default) | Write tools (need `"w"`) |
+|---|---|---|
+| `dmx` | — | `dmx` |
+| `white_light` | `white_light_cells`, `white_light_status` | `white_light_apply` |
+| `outlet` | — | `outlet` |
+| `alert` | `alert_led` | `alert_radiation`, `alert_sob` |
+| `system` | — | `system_telinit` |
+| `heizung` | `heizung_rooms`, `heizung_get`, `heizung_status` | `heizung_set` |
+| `climate` | `climate_status`, `climate_history` | — |
+| `power` | `power_status`, `power_history` | — |
+| `smoothiesaur` | `smoothiesaur_status` | `smoothiesaur_relay`, `smoothiesaur_laser`, `smoothiesaur_zero` |
+| `pizzamat` | `pizzamat_list`, `pizzamat_services` | `pizzamat_start`, `pizzamat_join`, `pizzamat_add`, `pizzamat_remove`, `pizzamat_clear`, `pizzamat_commit`, `pizzamat_lock`, `pizzamat_unlock`, `pizzamat_reset`, `pizzamat_set_default`, `pizzamat_service_add`, `pizzamat_service_remove` |
+| `music` | `music_status`, `music_stations` | `music_play`, `music_pause`, `music_next`, `music_previous`, `music_station` |
+| `strichliste` (build feature) | `strichliste_balance`, `strichliste_rank` | `strichliste_pay`, `strichliste_add` (also require `--strichliste-mcp-writes`) |
+| `status` | `status` | — |
+| `publish` | — | `publish` |
 
 Examples of tool arguments: `dmx` accepts
 `{"group":"subraum.all","animation":"rainbow"}`; `white_light_apply` accepts
@@ -124,7 +132,7 @@ static station ids and names; `music_station` accepts
 Strichliste tools require `mcp` and the default-enabled `strichliste` build feature. The account
 and API URL are fixed by startup options/environment. Balance and rank return
 only the configured user's values; there are no recipient, search, other-user,
-transfer or history tools. Both payment tools are disabled by default and require
+transfer or history tools. Both payment tools require
 **both** `strichliste = "w"` and `--strichliste-mcp-writes` (or
 `SUBRAUMCTL_STRICHLISTE_MCP_WRITES=true`). They accept only `{"amount":1.25}` in
 euros, and set the transaction comment to exactly `triggered by mcp`.

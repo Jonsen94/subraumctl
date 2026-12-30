@@ -75,8 +75,8 @@ does not itself mean the requested change was accepted; read the response.
 
 ## MCP
 
-The `pizzamat` permission group defaults to `w`; `r` exposes only list/services,
-and `x` hides and rejects all Pizzamat tools. The read tools expose participant
+The `pizzamat` permission group defaults to `r`, which exposes only
+list/services; `pizzamat = "w"` enables the order tools, and `x` hides and rejects all Pizzamat tools. The read tools expose participant
 names and food choices, as returned by Pizzamat.
 
 | Tool | Arguments |
