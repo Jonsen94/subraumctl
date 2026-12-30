@@ -99,7 +99,7 @@ pub struct GlobalArgs {
     pub no_clean_session: bool,
 
     /// Timeout in seconds for get/subscribe/status commands
-    #[arg(long, global = true, default_value_t = 3)]
+    #[arg(long, global = true, default_value_t = 3, value_parser = clap::value_parser!(u64).range(1..=86400))]
     pub wait: u64,
 
     /// Smoothiesaur command endpoint

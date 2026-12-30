@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use clap::CommandFactory;
-use eyre::{Result, WrapErr, eyre};
+use eyre::{Result, WrapErr, ensure, eyre};
 
 use crate::action::{
     Action, ControlCommand, SmoothieRelay, TOPIC_ALERT_CONDITION, TOPIC_SMOOTHIE_PREFIX,
@@ -431,11 +431,9 @@ fn options_from_global(global: &GlobalArgs) -> MqttOptions {
 }
 
 fn wait_deadline(seconds: u64) -> Option<Instant> {
-    if seconds == 0 {
-        None
-    } else {
-        Some(Instant::now() + Duration::from_secs(seconds))
-    }
+    // The CLI range-checks --wait, so this neither overflows nor means
+    // "forever": one-shot reads always end.
+    Some(Instant::now() + Duration::from_secs(seconds.clamp(1, 86400)))
 }
 
 async fn execute_command(global: &GlobalArgs, command: &ControlCommand) -> Result<()> {
@@ -520,7 +518,7 @@ fn stream_messages<F>(
     deadline: Option<Instant>,
     max_count: Option<usize>,
     mut on_message: F,
-) -> Result<()>
+) -> Result<usize>
 where
     F: FnMut(&str, &str) -> Result<()>,
 {
@@ -532,6 +530,7 @@ where
         mqtt::subscribe(&client, topic)?;
     }
     let mut seen = 0usize;
+    let mut lost = false;
 
     loop {
         if let Some(max) = max_count {
@@ -557,9 +556,17 @@ where
                 on_message(&topic, &payload)?;
                 seen += 1;
             }
-            Ok(None) => break,
+            // paho sends `None` when the connection drops.
+            Ok(None) => {
+                lost = true;
+                break;
+            }
             Err(_) => {
-                if deadline.is_some() || !client.is_connected() {
+                if !client.is_connected() {
+                    lost = true;
+                    break;
+                }
+                if deadline.is_some() {
                     break;
                 }
             }
@@ -567,7 +574,21 @@ where
     }
 
     mqtt::disconnect(&client);
-    Ok(())
+    ensure!(!lost, "connection to the MQTT broker was lost");
+    Ok(seen)
+}
+
+/// Stream until the deadline or an interrupt; the message count is irrelevant.
+fn watch_messages<F>(
+    options: &MqttOptions,
+    topics: &[String],
+    deadline: Option<Instant>,
+    on_message: F,
+) -> Result<()>
+where
+    F: FnMut(&str, &str) -> Result<()>,
+{
+    stream_messages(options, topics, deadline, None, on_message).map(drop)
 }
 
 fn collect_messages(
@@ -601,13 +622,16 @@ async fn subscribe_command(global: &GlobalArgs, args: SubscribeArgs) -> Result<(
     }
 
     let options = options_from_global(global);
+    let wait = global.wait;
     let topic = args.topic;
     let json = global.json;
     let quiet = global.quiet;
     tokio::task::spawn_blocking(move || -> Result<()> {
-        stream_messages(&options, &[topic], deadline, max_count, |topic, payload| {
+        let seen = stream_messages(&options, &[topic], deadline, max_count, |topic, payload| {
             output::print_message(topic, payload, json, quiet)
-        })
+        })?;
+        ensure!(seen > 0, "no message received within {wait} s");
+        Ok(())
     })
     .await??;
     Ok(())
@@ -648,7 +672,7 @@ async fn alert_led(global: &GlobalArgs, watch: bool) -> Result<()> {
 
     if watch {
         tokio::task::spawn_blocking(move || -> Result<()> {
-            stream_messages(&options, &[topic], None, None, |topic, payload| {
+            watch_messages(&options, &[topic], None, |topic, payload| {
                 let state = parse_alert(payload);
                 output::print_decoded(
                     topic,
@@ -691,7 +715,7 @@ async fn white_light_status(global: &GlobalArgs, watch: bool) -> Result<()> {
 
     if watch {
         tokio::task::spawn_blocking(move || -> Result<()> {
-            stream_messages(&options, &[topic], None, None, |topic, payload| {
+            watch_messages(&options, &[topic], None, |topic, payload| {
                 let id = topic
                     .strip_prefix(TOPIC_WHITE_LIGHT_STATUS_PREFIX)
                     .unwrap_or(topic);
@@ -702,6 +726,11 @@ async fn white_light_status(global: &GlobalArgs, watch: bool) -> Result<()> {
         .await??;
     } else {
         let messages = collect_messages(&options, &[topic], wait_deadline(global.wait), None)?;
+        ensure!(
+            !messages.is_empty(),
+            "no white-light status received within {} s",
+            global.wait
+        );
         let mut states: HashMap<String, String> = HashMap::new();
         for (topic, payload) in messages {
             let id = topic
@@ -745,13 +774,18 @@ async fn smoothie_status(global: &GlobalArgs, watch: bool) -> Result<()> {
     if watch {
         tokio::task::spawn_blocking(move || -> Result<()> {
             let mut status = SmoothieStatus::default();
-            stream_messages(&options, &[topic], None, None, |topic, payload| {
+            watch_messages(&options, &[topic], None, |topic, payload| {
                 print_smoothie_message(&mut status, topic, payload, json, quiet)
             })
         })
         .await??;
     } else {
         let messages = collect_messages(&options, &[topic], wait_deadline(global.wait), None)?;
+        ensure!(
+            !messages.is_empty(),
+            "no smoothiesaur status received within {} s",
+            global.wait
+        );
         let mut status = SmoothieStatus::default();
         for (topic, payload) in &messages {
             status.apply(topic, payload, Instant::now());
@@ -937,7 +971,7 @@ async fn monitor(global: &GlobalArgs, args: MonitorArgs) -> Result<()> {
 
     tokio::task::spawn_blocking(move || -> Result<()> {
         let mut smoothie = SmoothieStatus::default();
-        stream_messages(&options, &topics, deadline, None, |topic, payload| {
+        watch_messages(&options, &topics, deadline, |topic, payload| {
             if topic.starts_with(TOPIC_SMOOTHIE_PREFIX) {
                 print_smoothie_message(&mut smoothie, topic, payload, json, quiet)
             } else if let Some(id) = topic.strip_prefix(TOPIC_WHITE_LIGHT_STATUS_PREFIX) {

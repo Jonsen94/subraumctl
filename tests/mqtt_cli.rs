@@ -60,3 +60,25 @@ fn refused_subscriptions_and_websocket_brokers_fail_clearly() {
         String::from_utf8_lossy(&output.stderr).contains("WebSocket brokers are not supported")
     );
 }
+
+#[test]
+fn lost_connections_and_empty_reads_exit_non_zero() {
+    // A watch must not exit 0 when the broker goes away.
+    let broker = Broker::start(Config {
+        drop_after_subscribe: true,
+        ..Config::default()
+    });
+    let output = cli(&broker, &["alert", "led", "--watch"]);
+    assert!(!output.status.success(), "{output:?}");
+    assert!(String::from_utf8_lossy(&output.stderr).contains("broker was lost"));
+
+    let broker = Broker::start(Config::default());
+    let output = cli(&broker, &["--wait", "1", "subscribe", "nothing/here"]);
+    assert!(!output.status.success(), "{output:?}");
+
+    // Out-of-range waits are usage errors, not panics or hangs.
+    for wait in ["0", "18446744073709551615"] {
+        let output = cli(&broker, &["--wait", wait, "--dry-run", "subscribe", "x"]);
+        assert_eq!(output.status.code(), Some(2), "{output:?}");
+    }
+}
