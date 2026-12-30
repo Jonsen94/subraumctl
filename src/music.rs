@@ -640,9 +640,19 @@ pub async fn execute(options: &Options, request: &Request, dry_run: bool) -> Res
                 !uri.is_empty() && !uri.contains(['\n', '\r']),
                 "station has no playable URI"
             );
-            connection.send("clear").await?;
+            // Append first and only then drop the old queue: if MPD rejects
+            // the URI, whatever was playing keeps playing.
+            let old_length = connection
+                .send("status")
+                .await?
+                .iter()
+                .find_map(|line| line.strip_prefix("playlistlength: ")?.parse::<usize>().ok())
+                .unwrap_or(0);
             connection.send(&format!("add {}", quote(uri))).await?;
-            connection.send("play").await?;
+            connection.send(&format!("play {old_length}")).await?;
+            if old_length > 0 {
+                connection.send(&format!("delete 0:{old_length}")).await?;
+            }
             Ok(Outcome::Submitted)
         }
     }
@@ -1082,7 +1092,8 @@ mod tests {
             vec!["password \"secret\"", "status", "currentsong"]
         );
 
-        let (address, server) = fake_server(vec!["OK\n", "OK\n", "OK\n"]).await;
+        let (address, server) =
+            fake_server(vec!["playlistlength: 2\nOK\n", "OK\n", "OK\n", "OK\n"]).await;
         let options = Options {
             address,
             password: None,
@@ -1098,9 +1109,10 @@ mod tests {
         assert_eq!(
             server.await.unwrap(),
             vec![
-                "clear",
+                "status",
                 "add \"hardbass/Slav Hard Bass Dance 10 Hours.webm\"",
-                "play"
+                "play 2",
+                "delete 0:2"
             ]
         );
     }
