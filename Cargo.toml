@@ -32,6 +32,7 @@ subraumctl-soundboard = { path = "crates/soundboard" }
 subraumctl-strichliste = { path = "crates/strichliste" }
 subraumctl-theme = { path = "crates/theme" }
 subraumctl-tui = { path = "crates/tui" }
+subraumctl-update = { path = "crates/update" }
 
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive", "env"] }
@@ -41,14 +42,20 @@ color-eyre = "0.6"
 crossterm = "0.29"
 csscolorparser = "0.9"
 eyre = "0.6"
+flate2 = "1"
 futures-lite = "2"
 lapin = "3"
 paho-mqtt = { version = "0.14", features = ["bundled", "ssl"] }
 ratatui = { version = "0.30", features = ["unstable-rendered-line-info"] }
 reqwest = "0.13"
 rmcp = { version = "3.9", default-features = false, features = ["server", "transport-io"] }
+rustix = { version = "1", features = ["fs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.11"
+# Archives are only read; extended attributes are never restored.
+tar = { version = "0.4", default-features = false }
+tempfile = "3"
 thiserror = "2"
 throbber-widgets-tui = "0.11"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal", "net", "io-util"] }
