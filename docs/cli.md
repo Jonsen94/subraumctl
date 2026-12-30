@@ -77,6 +77,9 @@ With `--json` each action is one object with the same fields:
 | `payload` | what would be sent: a string, an object, or `null` for reads |
 | `retain` | MQTT publishes only |
 
+`update` previews only its first request, the release list; what it would
+download is known from the answer alone.
+
 AMQP payloads omit the reply address (`src`), which only exists once a reply
 queue has been created. Retained MQTT publishes read
 `dry-run: mqtt publish (retain) <topic> <payload>` as text.
@@ -98,6 +101,7 @@ and numbers are not wrapped in sentences, and an unknown value is `null`.
 | `monitor` | the objects above with an added `"kind"`: `alert`, `white-light` or `smoothiesaur` |
 | `subscribe` | `{"topic":"…","payload":"…"}` |
 | `network status` | `{"network":"inside","answered":"host:port","targets":["host:port"],"ssid":null,"ssid_matches":null,"elapsed_ms":12}`; see [network detection](network.md) |
+| `update` | one object with `current`, `latest`, `update_available`, `can_self_update`, `refusal` and `updated`; see [Self-update](update.md) |
 
 Alert names are `green`, `blue`, `contact`, `offworld`, `intruder`, `red`,
 `self-destruct`, `biohazard` and `unknown`. Relay names are the ones
@@ -135,6 +139,7 @@ subraumctl --heizung-timeout 30 heizung status   # error: not a global option
 | `--auto-login`, `--auto-logout` | `tui`; both announce you in the room, see [presence](presence.md) |
 | `--pizzamat-amqp-url`, `--pizzamat-user`, `--pizzamat-debug`, `--pizzamat-timeout` | `pizzamat`, `tui`, `mcp` |
 | `--mpd-address`, `--mpd-password`, `--mpd-timeout` | `music`, `tui`, `mcp` |
+| `--update-repo` | `update`, `tui` (builds with the `self-update` feature) |
 
 Each option can also be set through its environment variable,
 `SUBRAUMCTL_<SERVICE>_<NAME>` (for example `SUBRAUMCTL_HEIZUNG_TIMEOUT`).
@@ -190,4 +195,5 @@ no audio status to read: the rooms do not report their state over MQTT.
 The other command groups have their own pages: [Pizzamat](pizzamat.md),
 [Soundboard](soundboard.md), [presence](presence.md), [heating](heizung.md),
 [climate](climate.md), [power](power.md), [music](music.md),
-[Strichliste](strichliste.md) and [network detection](network.md).
+[Strichliste](strichliste.md), [network detection](network.md) and
+[self-update](update.md).

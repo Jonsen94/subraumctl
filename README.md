@@ -32,6 +32,8 @@ Rust CLI and keyboard-driven TUI for the subraum MQTT control system.
 
 [Network detection: is this computer in the subraum, for scripts and the TUI](docs/network.md)
 
+[Self-update from GitHub releases: commands, when checks happen and when it is refused](docs/update.md)
+
 # MQTT commands
 
 Besides the feature-specific commands documented above, four commands talk to
@@ -123,6 +125,7 @@ the commands; everything else lives under `crates/`:
 | HTTP | `http` (error reporting), `influx`, `climate`, `power`, `history`, `strichliste` |
 | MPD | `music` |
 | Front ends | `cli` (command line definition), `tui`, `mcp` |
+| Optional | `update` (self-update from GitHub releases, feature `self-update`) |
 
 A new part goes into a package of its own on top of the client it uses.
 
