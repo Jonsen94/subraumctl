@@ -9,6 +9,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+subraumctl-core.workspace = true
 clap.workspace = true
 csscolorparser.workspace = true
 ratatui.workspace = true

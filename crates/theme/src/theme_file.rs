@@ -14,7 +14,6 @@
 //! [`resolve`].
 
 use std::collections::BTreeMap;
-use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -69,23 +68,7 @@ struct Document {
 /// `$XDG_CONFIG_HOME/subraumctl/theme.toml`, falling back to
 /// `~/.config/subraumctl/theme.toml`. `None` when neither variable is usable.
 pub fn default_path() -> Option<PathBuf> {
-    path_from(
-        std::env::var_os("XDG_CONFIG_HOME"),
-        std::env::var_os("HOME"),
-    )
-}
-
-fn path_from(xdg_config_home: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
-    // The XDG specification says a relative `XDG_CONFIG_HOME` is invalid and
-    // must be ignored.
-    let config = xdg_config_home
-        .map(PathBuf::from)
-        .filter(|path| path.is_absolute())
-        .or_else(|| {
-            home.filter(|home| !home.is_empty())
-                .map(|home| PathBuf::from(home).join(".config"))
-        })?;
-    Some(config.join("subraumctl").join("theme.toml"))
+    subraumctl_core::config_dir::config_file("theme.toml")
 }
 
 /// Parse the contents of a theme file. The error is a one-line description.
@@ -330,21 +313,5 @@ mod tests {
             assert!(notice.contains("ignoring theme file"), "{notice}");
             assert!(!notice.contains('\n'), "{notice}");
         }
-    }
-
-    #[test]
-    fn the_path_follows_xdg_config_home_then_home() {
-        assert_eq!(
-            path_from(Some("/xdg".into()), Some("/home/user".into())),
-            Some(PathBuf::from("/xdg/subraumctl/theme.toml"))
-        );
-        // A relative or empty XDG_CONFIG_HOME is invalid and ignored.
-        for xdg in [None, Some(OsString::new()), Some("relative".into())] {
-            assert_eq!(
-                path_from(xdg, Some("/home/user".into())),
-                Some(PathBuf::from("/home/user/.config/subraumctl/theme.toml"))
-            );
-        }
-        assert_eq!(path_from(None, None), None);
     }
 }
