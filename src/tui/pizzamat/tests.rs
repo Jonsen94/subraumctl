@@ -87,7 +87,7 @@ fn live_requests_work_without_mqtt() {
 }
 
 #[test]
-fn every_pizzamat_operation_bypasses_safe_mode() {
+fn safe_mode_confirms_only_destructive_pizzamat_operations() {
     for safe_mode in [true, false] {
         for operation in Operation::ALL {
             let (mut app, mut rx) = app();
@@ -96,6 +96,13 @@ fn every_pizzamat_operation_bypasses_safe_mode() {
             for _ in operation.fields() {
                 press(&mut app, KeyCode::Char('x'));
                 press(&mut app, KeyCode::Enter);
+            }
+            let destructive = matches!(operation, Operation::Reset | Operation::ServiceRemove);
+            if safe_mode && destructive {
+                // Cancel is the default; nothing is sent until confirmed.
+                assert!(app.popup.is_some(), "{operation:?}");
+                assert!(rx.try_recv().is_err());
+                press(&mut app, KeyCode::Char('y'));
             }
             assert!(app.popup.is_none(), "{operation:?}");
             assert_eq!(rx.try_recv().unwrap().operation, operation);

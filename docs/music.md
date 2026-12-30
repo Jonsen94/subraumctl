@@ -18,6 +18,8 @@ The lower list contains the playback controls and the radio station catalogue.
 - **↑/↓** selects a control or station; **PgUp/PgDn** jumps five entries;
   **Home/End** goes to the first/last entry.
 - **Enter** activates the selected control or starts the selected station.
+  Starting a station replaces the MPD queue, so with safe mode on it asks for
+  confirmation first; play, pause, next and previous are sent immediately.
 - **Space** toggles play/pause using the last status. **n** and **p** send
   next and previous without moving the selection.
 - **Refresh** reads status without sending a playback command.

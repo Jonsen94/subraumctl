@@ -5,7 +5,8 @@ use std::time::{Duration, Instant};
 use crossterm::event::{KeyCode, KeyEvent};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
-use super::app::{App, Section, StatusKind};
+use super::app::{App, Popup, Section, StatusKind};
+use super::safe_mode::{ConfirmChoice, PendingCommand};
 use super::traffic::{TrafficDirection, TrafficEntry, now_hms};
 use crate::music::{self, Options, Outcome, PlaybackStatus, Request, STATIONS, StationId};
 
@@ -97,7 +98,16 @@ impl App {
                     else {
                         return;
                     };
-                    self.request_music(Request::Station(id), true);
+                    // Starting a station replaces the queue, so safe mode
+                    // confirms it; play/pause/next/previous stay immediate.
+                    if self.safe_mode && !self.music.busy {
+                        self.popup = Some(Popup::ConfirmCommand {
+                            pending: PendingCommand::Music(Request::Station(id)),
+                            selected: ConfirmChoice::Cancel,
+                        });
+                    } else {
+                        self.request_music(Request::Station(id), true);
+                    }
                 }
             },
             _ => {}
@@ -118,6 +128,10 @@ impl App {
             },
             true,
         );
+    }
+
+    pub(super) fn send_music(&mut self, request: Request) {
+        self.request_music(request, true);
     }
 
     fn request_music(&mut self, request: Request, announce: bool) {

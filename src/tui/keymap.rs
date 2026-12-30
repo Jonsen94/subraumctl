@@ -561,9 +561,12 @@ pub fn help_text() -> String {
         text.push_str(&format!("  {keys:<18} {action}\n"));
     }
     text.push_str("\nSafe mode\n");
-    text.push_str("  Safe mode is on by default and confirms device MQTT publishes and\n");
-    text.push_str("  smoothiesaur HTTP commands and heating changes. Pizzamat actions\n");
-    text.push_str("  run immediately. Heating status reads need no confirmation.\n");
+    text.push_str("  Safe mode is on by default and confirms device MQTT publishes,\n");
+    text.push_str("  smoothiesaur HTTP commands and heating changes. It also confirms the\n");
+    text.push_str("  destructive Pizzamat actions (reset everyone's orders, remove a\n");
+    text.push_str("  delivery service) and switching the radio station, which replaces\n");
+    text.push_str("  the music queue. Ordinary Pizzamat orders and play/pause/next/previous\n");
+    text.push_str("  run immediately. Status reads need no confirmation.\n");
     text.push_str("  Press S to toggle safe mode; turning\n");
     text.push_str("  it off requires a second confirmation.\n");
     text.push_str("\nQuit semantics\n");

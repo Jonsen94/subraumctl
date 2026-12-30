@@ -33,6 +33,10 @@ pub enum PendingCommand {
         actions: Vec<Action>,
     },
     Heizung(crate::heizung::Request),
+    /// Destructive Pizzamat operations only; ordinary orders are not confirmed.
+    Pizzamat(crate::pizzamat::Request),
+    /// Switching the station, which replaces the MPD queue.
+    Music(crate::music::Request),
     Soundboard(crate::soundboard::Request),
     #[cfg(feature = "strichliste")]
     Strichliste(super::strichliste::Command),
@@ -53,6 +57,24 @@ impl PendingCommand {
                 return vec![
                     "Set heating targets".into(),
                     format!("AMQP cmd/heizung {}", request.args()),
+                ];
+            }
+            Self::Pizzamat(request) => {
+                return vec![
+                    request.operation.label().to_string(),
+                    format!(
+                        "AMQP {} {} (user: {})",
+                        request.operation.command(),
+                        request.args,
+                        request.user
+                    ),
+                    "WARNING: destructive command".to_string(),
+                ];
+            }
+            Self::Music(request) => {
+                return vec![
+                    "Replace the music queue".to_string(),
+                    format!("MPD {}", request.command_preview()),
                 ];
             }
             Self::Soundboard(request) => {

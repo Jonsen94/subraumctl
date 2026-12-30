@@ -34,7 +34,11 @@ fn controls_and_stations_send_explicit_requests() {
     app.music.busy = false;
     press(&mut app, KeyCode::End);
     assert_eq!(app.music.focus, STATIONS_START + STATIONS.len() - 1);
+    // Replacing the queue is confirmed in safe mode; Cancel is the default.
     press(&mut app, KeyCode::Enter);
+    assert!(app.safe_mode && app.popup.is_some());
+    assert!(rx.try_recv().is_err());
+    press(&mut app, KeyCode::Char('y'));
     let Request::Station(station) = rx.try_recv().unwrap() else {
         panic!("expected station request");
     };

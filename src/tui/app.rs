@@ -1324,7 +1324,7 @@ impl App {
                                 &self.options.pizzamat.user,
                                 fields,
                             ) {
-                                Ok(request) => self.send_pizzamat(request),
+                                Ok(request) => self.request_pizzamat(request),
                                 Err(error) => {
                                     self.set_status(error.to_string(), StatusKind::Error);
                                     fields.pop();
@@ -1915,6 +1915,8 @@ impl App {
             PendingCommand::Device { actions, .. } => self.send_actions(actions),
             PendingCommand::AudioMaximumOff { actions } => self.lower_audio_maximum(actions),
             PendingCommand::Heizung(request) => self.send_heizung(request),
+            PendingCommand::Pizzamat(request) => self.send_pizzamat(request),
+            PendingCommand::Music(request) => self.send_music(request),
             PendingCommand::Soundboard(request) => self.send_soundboard(request),
             #[cfg(feature = "strichliste")]
             PendingCommand::Strichliste(request) => self.send_strichliste(request),

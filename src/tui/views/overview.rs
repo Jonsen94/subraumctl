@@ -78,9 +78,14 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         )]),
         Line::from("S toggles safe mode"),
         Line::from(if app.safe_mode {
-            "Device writes confirmed (including heating)"
+            "Confirms device writes and"
         } else {
             "commands are sent immediately"
+        }),
+        Line::from(if app.safe_mode {
+            "destructive actions"
+        } else {
+            ""
         }),
     ];
     frame.render_widget(

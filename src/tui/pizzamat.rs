@@ -2,7 +2,8 @@ use crossterm::event::{KeyCode, KeyEvent};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tui_input::Input;
 
-use super::app::{App, Section, StatusKind, TextInputMode, TextInputState};
+use super::app::{App, Popup, Section, StatusKind, TextInputMode, TextInputState};
+use super::safe_mode::{ConfirmChoice, PendingCommand};
 use super::traffic::{TrafficDirection, TrafficEntry, now_hms};
 use crate::pizzamat::{Operation, Options, Request, transport};
 
@@ -94,7 +95,7 @@ impl App {
                     );
                 } else if operation.fields().is_empty() {
                     match Request::new(operation, &self.options.pizzamat.user, &[]) {
-                        Ok(request) => self.send_pizzamat(request),
+                        Ok(request) => self.request_pizzamat(request),
                         Err(error) => self.set_status(error.to_string(), StatusKind::Error),
                     }
                 } else {
@@ -108,6 +109,24 @@ impl App {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Send a request; in safe mode the destructive ones (resetting everyone's
+    /// orders, removing a delivery service) ask for confirmation first.
+    /// Ordinary orders stay immediate.
+    pub(super) fn request_pizzamat(&mut self, request: Request) {
+        let destructive = matches!(
+            request.operation,
+            Operation::Reset | Operation::ServiceRemove
+        );
+        if self.safe_mode && destructive && !self.pizzamat.busy {
+            self.popup = Some(Popup::ConfirmCommand {
+                pending: PendingCommand::Pizzamat(request),
+                selected: ConfirmChoice::Cancel,
+            });
+        } else {
+            self.send_pizzamat(request);
         }
     }
 
