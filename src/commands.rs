@@ -60,6 +60,8 @@ pub async fn run(cli: Cli) -> Result<()> {
         CliCommand::Strichliste(args) => crate::strichliste_cli::run(&global, args.command).await,
         #[cfg(feature = "mcp")]
         CliCommand::Mcp(args) => crate::mcp::run(args, &global).await,
+        #[cfg(feature = "self-update")]
+        CliCommand::Update(args) => crate::update_cli::run(&global, args).await,
         CliCommand::Dmx(args) => {
             let command = ControlCommand::Dmx {
                 group: args.group,
@@ -1340,6 +1342,8 @@ async fn run_tui(global: GlobalArgs, args: TuiArgs) -> Result<()> {
         influx: crate::influx::Options::from(&global),
         #[cfg(feature = "netdetect")]
         network: crate::netdetect::Options::from(&global),
+        #[cfg(feature = "self-update")]
+        update: crate::update_cli::tui_options(&args)?,
         graph_minutes: args.graph_minutes,
         graph_layout: args.graph_layout,
         verbose: global.verbose,

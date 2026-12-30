@@ -292,6 +292,19 @@ pub enum Popup {
     Connection {
         selected: usize,
     },
+    /// A release to update to; `selected` indexes the offered choices.
+    #[cfg(feature = "self-update")]
+    UpdateOffer {
+        release: subraumctl_update::Release,
+        current_is_release: bool,
+        selected: usize,
+    },
+    /// An update was installed: restart into it now?
+    #[cfg(feature = "self-update")]
+    UpdateRestart {
+        version: String,
+        selected: ConfirmChoice,
+    },
 }
 
 impl Popup {
@@ -302,6 +315,8 @@ impl Popup {
             | Self::SafeModeOff { selected }
             | Self::ConfirmCommand { selected, .. }
             | Self::ThemeReset { selected } => Some(*selected),
+            #[cfg(feature = "self-update")]
+            Self::UpdateRestart { selected, .. } => Some(*selected),
             _ => None,
         }
     }
@@ -312,6 +327,10 @@ impl Popup {
         | Self::ConfirmCommand { selected, .. }
         | Self::ThemeReset { selected } = &mut self
         {
+            *selected = choice;
+        }
+        #[cfg(feature = "self-update")]
+        if let Self::UpdateRestart { selected, .. } = &mut self {
             *selected = choice;
         }
         self
@@ -546,6 +565,8 @@ pub struct App {
     pub outlets: OutletsState,
     pub alerts: AlertsState,
     pub system: SystemState,
+    #[cfg(feature = "self-update")]
+    pub update: super::update::State,
     pub smoothie: SmoothieState,
     pub audio: AudioState,
     pub theme_view: ThemeViewState,
@@ -578,6 +599,8 @@ impl App {
         let theme_preset = options.theme_preset;
 
         let mut app = Self {
+            #[cfg(feature = "self-update")]
+            update: super::update::State::new(&options.update),
             graphs: super::graphs::Graphs::new(options.graph_minutes, options.graph_layout),
             options,
             mqtt_tx,
@@ -1261,6 +1284,14 @@ impl App {
             | Popup::SafeModeOff { .. }
             | Popup::ConfirmCommand { .. }
             | Popup::ThemeReset { .. }) => next = Some(confirmation),
+            #[cfg(feature = "self-update")]
+            confirmation @ Popup::UpdateRestart { .. } => next = Some(confirmation),
+            #[cfg(feature = "self-update")]
+            Popup::UpdateOffer {
+                release,
+                current_is_release,
+                selected,
+            } => next = self.handle_update_offer_key(key, release, current_is_release, selected),
             Popup::Help { scroll } => {
                 // The last frame knows where the text ends; never scroll past it.
                 let end = self.help_max_scroll.get();
@@ -1387,6 +1418,10 @@ impl App {
             }
             Popup::ThemeReset { .. } => {
                 self.set_status("Theme reset cancelled", StatusKind::Info);
+            }
+            #[cfg(feature = "self-update")]
+            Popup::UpdateRestart { version, .. } => {
+                self.resolve_update_restart(&version, confirmed);
             }
             // Not a confirmation: leave it open.
             other => self.popup = Some(other),
@@ -1935,6 +1970,8 @@ impl App {
                 let on = self.system.focus == 0;
                 self.request_command(ControlCommand::Telinit { on });
             }
+            #[cfg(feature = "self-update")]
+            KeyCode::Char('u') => self.check_for_update(),
             _ => {}
         }
     }

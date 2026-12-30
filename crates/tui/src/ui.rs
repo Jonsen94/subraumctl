@@ -459,6 +459,17 @@ fn draw_popups(frame: &mut Frame, area: Rect, app: &App) {
         Popup::ColorPicker { picker } => {
             views::theme::draw_picker(frame, centered_rect(75, 80, area), picker, &app.theme);
         }
+        #[cfg(feature = "self-update")]
+        Popup::UpdateRestart { .. } => {}
+        #[cfg(feature = "self-update")]
+        Popup::UpdateOffer {
+            release,
+            current_is_release,
+            selected,
+        } => {
+            let lines = app.update_offer_lines(release, *current_is_release, *selected);
+            render_popup(frame, area, "Update", lines, 70, 60, &app.theme);
+        }
         Popup::Connection { selected } => {
             let mut lines = vec![
                 Line::from(vec![
@@ -666,6 +677,18 @@ impl Confirm {
                     .collect(),
                 "Send",
                 80,
+            ),
+            #[cfg(feature = "self-update")]
+            Popup::UpdateRestart { version, .. } => (
+                "Update installed",
+                vec![
+                    owned_line(format!("subraumctl {version} is installed.")),
+                    owned_line(
+                        "Restart into it now? Otherwise it runs from the next start.".into(),
+                    ),
+                ],
+                "Restart",
+                70,
             ),
             _ => return None,
         };

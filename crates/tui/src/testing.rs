@@ -51,6 +51,8 @@ pub(crate) fn options(view: TuiView) -> TuiOptions {
         influx: crate::influx::Options::default(),
         #[cfg(feature = "netdetect")]
         network: subraumctl_netdetect::Options::disabled(),
+        #[cfg(feature = "self-update")]
+        update: crate::update::Options::for_tests(),
         graph_minutes: 60,
         graph_layout: GraphLayout::Table,
         verbose: 0,

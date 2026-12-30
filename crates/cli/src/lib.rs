@@ -23,6 +23,9 @@ use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 
+/// The version of this build, as `--version` prints it.
+pub const VERSION: &str = env!("SUBRAUMCTL_VERSION");
+
 use crate::action::{
     AudioRoom, DmxAnimation, DmxGroup, Outlet, RadiationTarget, SmoothieRelay, SobSound,
 };
@@ -34,7 +37,7 @@ use crate::smoothiesaur::DEFAULT_SMOOTHIE_URL;
 #[derive(Parser, Debug)]
 #[command(
     name = "subraumctl",
-    version = env!("SUBRAUMCTL_VERSION"),
+    version = VERSION,
     about = "Control the subraum over MQTT and EDI AMQP",
     long_about = "subraumctl controls the subraum lights, outlets, alerts and \
 smoothiesaur over MQTT (TCP) and HTTP, heating and Pizzamat food orders over EDI AMQP, \
@@ -73,6 +76,8 @@ const PIZZAMAT: &str = "Pizzamat options";
 #[cfg(feature = "user")]
 const PRESENCE: &str = "Presence options";
 const MPD: &str = "MPD options";
+#[cfg(feature = "self-update")]
+const UPDATE: &str = "Update options";
 
 /// Options every command accepts, before or after the command name.
 ///
@@ -660,6 +665,17 @@ pub enum CliCommand {
     #[cfg(feature = "mcp")]
     Mcp(McpArgs),
 
+    /// Look for a newer release on GitHub and replace this binary with it
+    ///
+    /// Every commit on master is released, so "newer" means the release
+    /// published last. Asks before installing unless --yes is given; without a
+    /// terminal and without --yes it only reports.
+    #[cfg(feature = "self-update")]
+    #[command(
+        after_help = "Examples:\n  subraumctl update --check\n  subraumctl update\n  subraumctl update --yes"
+    )]
+    Update(UpdateArgs),
+
     /// Send a DMX animation command to edi/cmd/dmx
     ///
     /// Payload: {"args":"<group> <animation>"}
@@ -907,6 +923,46 @@ pub struct McpArgs {
 
     #[command(flatten)]
     pub services: ServiceArgs,
+}
+
+/// Where releases are looked up, as accepted by `update` and `tui`.
+#[cfg(feature = "self-update")]
+#[derive(Args, Clone, Debug)]
+pub struct UpdateOpts {
+    /// GitHub repository whose releases are used
+    #[arg(
+        long,
+        env = "SUBRAUMCTL_UPDATE_REPO",
+        value_name = "OWNER/NAME",
+        default_value = subraumctl_update::DEFAULT_REPO,
+        help_heading = UPDATE
+    )]
+    pub update_repo: String,
+
+    /// GitHub API base URL; only tests point this elsewhere
+    #[arg(
+        long,
+        env = "SUBRAUMCTL_UPDATE_API_URL",
+        value_name = "URL",
+        default_value = subraumctl_update::DEFAULT_API_URL,
+        hide = true
+    )]
+    pub update_api_url: String,
+}
+
+#[cfg(feature = "self-update")]
+#[derive(Args, Debug)]
+pub struct UpdateArgs {
+    /// Only report whether a newer release exists
+    #[arg(long, conflicts_with = "yes")]
+    pub check: bool,
+
+    /// Install without asking for confirmation
+    #[arg(short = 'y', long)]
+    pub yes: bool,
+
+    #[command(flatten)]
+    pub source: UpdateOpts,
 }
 
 #[derive(Args, Debug)]
@@ -1596,6 +1652,15 @@ pub struct TuiArgs {
     /// Alert LED color
     #[arg(long, value_name = "COLOR")]
     pub alert_color: Option<String>,
+
+    /// Look for a newer release on GitHub when the TUI starts, at most once a day
+    #[cfg(feature = "self-update")]
+    #[arg(long, env = "SUBRAUMCTL_UPDATE_CHECK", help_heading = UPDATE)]
+    pub update_check: bool,
+
+    #[cfg(feature = "self-update")]
+    #[command(flatten)]
+    pub update: UpdateOpts,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
@@ -1757,6 +1822,34 @@ impl From<&GlobalArgs> for crate::strichliste::Options {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "self-update")]
+    #[test]
+    fn update_checks_are_opt_in_and_the_repository_is_configurable() {
+        let cli = Cli::try_parse_from(["subraumctl", "tui"]).unwrap();
+        let CliCommand::Tui(args) = cli.command else {
+            panic!("tui");
+        };
+        assert!(!args.update_check);
+        assert_eq!(args.update.update_repo, subraumctl_update::DEFAULT_REPO);
+        assert_eq!(
+            args.update.update_api_url,
+            subraumctl_update::DEFAULT_API_URL
+        );
+
+        let cli = Cli::try_parse_from(["subraumctl", "tui", "--update-check"]).unwrap();
+        assert!(matches!(cli.command, CliCommand::Tui(args) if args.update_check));
+
+        let cli =
+            Cli::try_parse_from(["subraumctl", "update", "--yes", "--update-repo", "me/fork"])
+                .unwrap();
+        let CliCommand::Update(args) = cli.command else {
+            panic!("update");
+        };
+        assert!(args.yes && !args.check);
+        assert_eq!(args.source.update_repo, "me/fork");
+        assert!(Cli::try_parse_from(["subraumctl", "update", "--check", "--yes"]).is_err());
+    }
+
     use super::*;
     use clap::{CommandFactory, Parser};
 

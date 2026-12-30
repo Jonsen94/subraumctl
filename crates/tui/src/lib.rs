@@ -31,6 +31,8 @@ mod testing;
 mod theme;
 mod traffic;
 mod ui;
+#[cfg(feature = "self-update")]
+mod update;
 mod views;
 
 // The parts this package builds on, under the short names used throughout.
@@ -69,6 +71,8 @@ use crate::smoothiesaur::{HttpCommand, HttpEvent};
 use self::app::App;
 #[cfg(feature = "user")]
 pub use self::presence::PresenceOptions;
+#[cfg(feature = "self-update")]
+pub use self::update::Options as UpdateOptions;
 
 pub struct TuiOptions {
     pub mqtt: MqttOptions,
@@ -94,6 +98,8 @@ pub struct TuiOptions {
     pub influx: crate::influx::Options,
     #[cfg(feature = "netdetect")]
     pub network: subraumctl_netdetect::Options,
+    #[cfg(feature = "self-update")]
+    pub update: UpdateOptions,
     pub graph_minutes: u64,
     pub graph_layout: crate::cli::GraphLayout,
     pub verbose: u8,
@@ -221,6 +227,21 @@ pub async fn run(options: TuiOptions) -> Result<()> {
     // Without network detection the channel is closed and its branch inert.
     #[cfg(not(feature = "netdetect"))]
     drop(network_event_tx);
+    let (update_event_tx, update_events) = mpsc::unbounded_channel::<UpdateEvent>();
+    #[cfg(feature = "self-update")]
+    {
+        let (tx, rx) = mpsc::unbounded_channel();
+        // The start check runs in this task and never holds up the first frame.
+        update::spawn_worker(
+            app.options.update.clone(),
+            app.options.dry_run,
+            rx,
+            update_event_tx,
+        );
+        app.update.tx = Some(tx);
+    }
+    #[cfg(not(feature = "self-update"))]
+    drop(update_event_tx);
     app.maybe_refresh_climate();
     app.maybe_refresh_power();
     app.maybe_refresh_music();
@@ -238,6 +259,7 @@ pub async fn run(options: TuiOptions) -> Result<()> {
         graphs: graph_event_rx,
         strichliste: strichliste_events,
         network: network_events,
+        update: update_events,
     });
 
     while !app.should_quit {
@@ -245,17 +267,23 @@ pub async fn run(options: TuiOptions) -> Result<()> {
         events.pump(&mut app).await;
     }
 
+    // Give the terminal back first: the logout waits for EDI and prints its
+    // outcome for the shell, and a restarted process sets the terminal up
+    // again itself.
+    drop(terminal);
+
+    // Before a restart too: the new process only logs out what it logged in.
     #[cfg(feature = "user")]
-    {
-        // Give the terminal back first: the logout waits for EDI, and its
-        // outcome is printed for the shell.
-        drop(terminal);
-        presence::logout_on_exit(
-            app.exit_logout(),
-            &app.options.presence.connection,
-            app.options.dry_run,
-        )
-        .await;
+    presence::logout_on_exit(
+        app.exit_logout(),
+        &app.options.presence.connection,
+        app.options.dry_run,
+    )
+    .await;
+
+    #[cfg(feature = "self-update")]
+    if app.update.restart {
+        return Err(update::restart(&app.options.update));
     }
 
     Ok(())
@@ -289,6 +317,11 @@ type PresenceEvent = presence::Event;
 /// Nothing sends on this channel in builds without presence.
 #[cfg(not(feature = "user"))]
 type PresenceEvent = std::convert::Infallible;
+#[cfg(feature = "self-update")]
+type UpdateEvent = update::Event;
+/// Nothing sends on this channel in builds without self-update.
+#[cfg(not(feature = "self-update"))]
+type UpdateEvent = std::convert::Infallible;
 
 /// Every channel the event loop listens on.
 struct Inbox {
@@ -305,6 +338,7 @@ struct Inbox {
     graphs: UnboundedReceiver<graphs::Event>,
     strichliste: UnboundedReceiver<StrichlisteEvent>,
     network: UnboundedReceiver<network::Event>,
+    update: UnboundedReceiver<UpdateEvent>,
 }
 
 /// The TUI event loop, split into its two halves so the redraw policy can be
@@ -355,6 +389,7 @@ impl EventLoop {
             Some(event) = inbox.graphs.recv() => { app.handle_graph_event(event); true }
             Some(event) = inbox.strichliste.recv() => { handle_strichliste_event(app, event); true }
             Some(event) = inbox.network.recv() => { app.handle_network_event(event); true }
+            Some(event) = inbox.update.recv() => { handle_update_event(app, event); true }
             _ = self.ticker.tick() => {
                 app.on_tick();
                 self.ticked = true;
@@ -394,6 +429,7 @@ impl EventLoop {
         drain!(graphs, |event| app.handle_graph_event(event));
         drain!(strichliste, |event| handle_strichliste_event(app, event));
         drain!(network, |event| app.handle_network_event(event));
+        drain!(update, |event| handle_update_event(app, event));
     }
 
     /// Draw a frame if one is due and report whether it was drawn.
@@ -449,6 +485,16 @@ fn handle_presence_event(app: &mut App, event: PresenceEvent) {
     #[cfg(feature = "user")]
     app.handle_presence_event(event);
     #[cfg(not(feature = "user"))]
+    {
+        let _ = app;
+        match event {}
+    }
+}
+
+fn handle_update_event(app: &mut App, event: UpdateEvent) {
+    #[cfg(feature = "self-update")]
+    app.handle_update_event(event);
+    #[cfg(not(feature = "self-update"))]
     {
         let _ = app;
         match event {}
@@ -542,6 +588,7 @@ impl EventLoop {
             graphs: closed(),
             strichliste: closed(),
             network: closed(),
+            update: closed(),
         };
         (tx, Self::new(inbox))
     }

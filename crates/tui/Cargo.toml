@@ -13,6 +13,7 @@ netdetect = ["dep:subraumctl-netdetect"]
 strichliste = ["dep:subraumctl-strichliste", "subraumctl-cli/strichliste"]
 tui-mouse = []
 user = ["dep:subraumctl-presence", "subraumctl-cli/user"]
+self-update = ["dep:subraumctl-update", "subraumctl-cli/self-update"]
 
 [dependencies]
 subraumctl-cli.workspace = true
@@ -30,6 +31,7 @@ subraumctl-smoothiesaur.workspace = true
 subraumctl-soundboard.workspace = true
 subraumctl-strichliste = { workspace = true, optional = true }
 subraumctl-theme.workspace = true
+subraumctl-update = { workspace = true, optional = true }
 
 chrono.workspace = true
 crossterm.workspace = true
@@ -45,5 +47,6 @@ tui-logger.workspace = true
 
 [dev-dependencies]
 clap.workspace = true
+tempfile.workspace = true
 # Paused time for the event loop's redraw policy test.
 tokio = { workspace = true, features = ["test-util"] }

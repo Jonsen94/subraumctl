@@ -10,6 +10,8 @@ pub mod commands;
 mod presence_cli;
 #[cfg(feature = "strichliste")]
 mod strichliste_cli;
+#[cfg(feature = "self-update")]
+mod update_cli;
 
 pub use subraumctl_cli as cli;
 pub use subraumctl_climate as climate;
@@ -35,3 +37,5 @@ pub use subraumctl_soundboard as soundboard;
 pub use subraumctl_strichliste as strichliste;
 pub use subraumctl_theme::{color, theme_file};
 pub use subraumctl_tui as tui;
+#[cfg(feature = "self-update")]
+pub use subraumctl_update as update;

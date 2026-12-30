@@ -11,6 +11,8 @@ use super::{focused_border, list_state, panel, selection_style};
 
 pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     let network_height = if cfg!(feature = "netdetect") { 4 } else { 0 };
+    #[cfg(feature = "self-update")]
+    let area = draw_update(frame, area, app);
     let rows = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -109,4 +111,26 @@ fn draw_network(frame: &mut Frame, area: Rect, app: &App) {
             .block(panel("Network").border_style(focused_border(&app.theme, false))),
         area,
     );
+}
+
+/// Draws the version and update panel at the bottom and returns the area
+/// above it.
+#[cfg(feature = "self-update")]
+fn draw_update(frame: &mut Frame, area: Rect, app: &App) -> Rect {
+    use ratatui::widgets::Wrap;
+
+    let lines = app.update_status_lines();
+    // Reasons and errors are sentences; leave room for them to wrap.
+    let height = (lines.len() as u16 + 4).min(area.height / 2);
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(0), Constraint::Length(height)])
+        .split(area);
+    frame.render_widget(
+        Paragraph::new(lines)
+            .wrap(Wrap { trim: false })
+            .block(panel("Version").border_style(focused_border(&app.theme, false))),
+        rows[1],
+    );
+    rows[0]
 }

@@ -11,6 +11,7 @@ workspace = true
 [features]
 mcp = []
 netdetect = ["dep:subraumctl-netdetect"]
+self-update = ["dep:subraumctl-update"]
 strichliste = ["dep:subraumctl-strichliste"]
 user = ["dep:subraumctl-presence"]
 
@@ -28,3 +29,4 @@ subraumctl-smoothiesaur.workspace = true
 subraumctl-soundboard.workspace = true
 subraumctl-strichliste = { workspace = true, optional = true }
 subraumctl-theme.workspace = true
+subraumctl-update = { workspace = true, optional = true }

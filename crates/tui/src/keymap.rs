@@ -122,7 +122,12 @@ const CONTENT_OUTLETS: &[KeyBinding] = &[
 
 const CONTENT_ALERTS: &[KeyBinding] = &[key("↑ ↓", "action"), key("Enter", "send")];
 
-const CONTENT_SYSTEM: &[KeyBinding] = &[key("↑ ↓ ← →", "choose"), key("Enter", "send")];
+const CONTENT_SYSTEM: &[KeyBinding] = &[
+    key("↑ ↓ ← →", "choose"),
+    key("Enter", "send"),
+    #[cfg(feature = "self-update")]
+    long("u", "check for a newer release", "check for updates"),
+];
 
 const CONTENT_SMOOTHIE: &[KeyBinding] = &[
     key("↑ ↓", "item"),

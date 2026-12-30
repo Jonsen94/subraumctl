@@ -84,6 +84,13 @@ netdetect = [
   "subraumctl-cli/netdetect",
   "subraumctl-tui/netdetect",
 ]
+# Updates the binary from GitHub releases. Only for release archives: never
+# part of `default` and never enabled in the Nix package.
+self-update = [
+  "dep:subraumctl-update",
+  "subraumctl-cli/self-update",
+  "subraumctl-tui/self-update",
+]
 strichliste = [
   "dep:subraumctl-strichliste",
   "subraumctl-cli/strichliste",
@@ -119,6 +126,7 @@ subraumctl-soundboard.workspace = true
 subraumctl-strichliste = { workspace = true, optional = true }
 subraumctl-theme.workspace = true
 subraumctl-tui.workspace = true
+subraumctl-update = { workspace = true, optional = true }
 
 clap.workspace = true
 clap_complete.workspace = true
@@ -132,5 +140,6 @@ tokio.workspace = true
 [dev-dependencies]
 futures-lite.workspace = true
 lapin.workspace = true
+tempfile.workspace = true
 # Paused time for the event loop's redraw policy test.
 tokio = { workspace = true, features = ["test-util"] }

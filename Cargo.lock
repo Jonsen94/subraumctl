@@ -3780,6 +3780,8 @@ dependencies = [
  "subraumctl-strichliste",
  "subraumctl-theme",
  "subraumctl-tui",
+ "subraumctl-update",
+ "tempfile",
  "tokio",
 ]
 
