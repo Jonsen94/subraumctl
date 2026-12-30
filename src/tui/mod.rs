@@ -9,6 +9,8 @@ mod keymap;
 mod music;
 mod pizzamat;
 mod power;
+#[cfg(test)]
+mod render_tests;
 mod safe_mode;
 mod soundboard;
 #[cfg(feature = "strichliste")]

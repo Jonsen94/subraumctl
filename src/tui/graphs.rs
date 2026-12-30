@@ -54,6 +54,17 @@ impl State {
     }
 }
 
+#[cfg(test)]
+impl State {
+    /// Load a raw InfluxDB response as if a history read had just completed.
+    pub(in crate::tui) fn load(&mut self, response: &serde_json::Value, domain: Domain, now: u64) {
+        self.history = Some(history::decode(response, domain, self.minutes, now).unwrap());
+        self.attempted = Some(Instant::now());
+        self.updated = Some(Instant::now());
+        self.error = None;
+    }
+}
+
 pub struct Graphs {
     pub climate: State,
     pub power: State,
