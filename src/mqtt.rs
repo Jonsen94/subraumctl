@@ -337,13 +337,16 @@ pub fn spawn_supervisor(
                     match options.connect() {
                         Ok(new_client) => {
                             generation = generation.wrapping_add(1);
+                            // Consume before subscribing: paho drops messages
+                            // that arrive while no consumer is registered, and
+                            // retained messages follow the SUBACK immediately.
+                            let new_receiver = new_client.start_consuming();
                             for topic in STATUS_TOPICS {
                                 let _ = new_client.subscribe(topic, 0);
                             }
-                            // Announce the new generation before the consumer
-                            // thread can forward the first retained message.
+                            // Announce the new generation before the drain
+                            // below forwards the first retained message.
                             let _ = event_tx.send(MqttEvent::Connected { generation });
-                            let new_receiver = new_client.start_consuming();
                             client = Some(new_client);
                             receiver = Some(new_receiver);
                             connected = true;

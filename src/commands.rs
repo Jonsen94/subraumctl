@@ -525,10 +525,12 @@ where
     F: FnMut(&str, &str) -> Result<()>,
 {
     let client = mqtt::connect_once(options)?;
+    // Consume first: paho drops messages that arrive while no consumer is
+    // registered, and a broker sends retained messages right after the SUBACK.
+    let receiver = client.start_consuming();
     for topic in topics {
         mqtt::subscribe(&client, topic)?;
     }
-    let receiver = client.start_consuming();
     let mut seen = 0usize;
 
     loop {

@@ -28,3 +28,15 @@ fn publish_reaches_the_broker() {
         }]
     );
 }
+
+#[test]
+fn retained_messages_sent_with_the_suback_are_not_lost() {
+    let broker = Broker::start(Config {
+        retained: vec![("heimdallr/alert/condition".into(), "green".into())],
+        ..Config::default()
+    });
+    let output = cli(&broker, &["--wait", "2", "status"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{output:?}");
+    assert!(stdout.contains("Green"), "{stdout}");
+}
