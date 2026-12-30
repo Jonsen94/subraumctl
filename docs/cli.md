@@ -107,7 +107,8 @@ Alert names are `green`, `blue`, `contact`, `offworld`, `intruder`, `red`,
 
 Only a few options are global and may appear anywhere on the command line:
 the MQTT connection (`--broker`, `--client-id`, `--username`, `--password`,
-`--keep-alive`, `--connect-timeout`, `--no-clean-session`, `--wait`), the
+`--keep-alive`, `--connect-timeout`, `--no-clean-session`, `--wait`),
+`--user` (your name in the subraum, see [presence](presence.md)), the
 [network detection](network.md) (`--network-probe`, `--network-timeout`,
 `--network-ssid`, `--network-trust-ssid`, `--no-network-detect`) and
 `--dry-run`, `--json`, `--quiet`, `--verbose`.
@@ -130,6 +131,8 @@ subraumctl --heizung-timeout 30 heizung status   # error: not a global option
 | `--influx-url`, `--influx-timeout` | `climate`, `power`, `tui`, `mcp` |
 | `--heizung-amqp-url`, `--heizung-timeout` | `heizung`, `tui`, `mcp` |
 | `--soundboard-amqp-url`, `--soundboard-timeout` | `soundboard`, `tui`, `mcp` |
+| `--presence-amqp-url`, `--presence-timeout` | `presence`, `tui`, `mcp` |
+| `--auto-login`, `--auto-logout` | `tui`; both announce you in the room, see [presence](presence.md) |
 | `--pizzamat-amqp-url`, `--pizzamat-user`, `--pizzamat-debug`, `--pizzamat-timeout` | `pizzamat`, `tui`, `mcp` |
 | `--mpd-address`, `--mpd-password`, `--mpd-timeout` | `music`, `tui`, `mcp` |
 
@@ -149,8 +152,9 @@ Every timeout is given in seconds and range-checked: service timeouts and
 
 Every service's read command is called `status`, with `get` as an alias:
 `white-light`, `alert`, `smoothiesaur`, `heizung`, `climate`, `power`,
-`music`, `pizzamat` and `network` all accept both. `alert led` remains as an alias of
-`alert status`.
+`music`, `pizzamat` and `network` all accept both. `alert led` remains as an
+alias of `alert status`. Presence is read with `presence list` (alias `ul`,
+EDI's name for it).
 
 `white-light apply` needs an explicit target: `--all` or one or more
 `--cell <ID>`.
@@ -184,6 +188,6 @@ Volume accepts 0–100 percent, or up to 200 with `--raise-maximum`. There is
 no audio status to read: the rooms do not report their state over MQTT.
 
 The other command groups have their own pages: [Pizzamat](pizzamat.md),
-[Soundboard](soundboard.md), [heating](heizung.md), [climate](climate.md),
-[power](power.md), [music](music.md), [Strichliste](strichliste.md) and
-[network detection](network.md).
+[Soundboard](soundboard.md), [presence](presence.md), [heating](heizung.md),
+[climate](climate.md), [power](power.md), [music](music.md),
+[Strichliste](strichliste.md) and [network detection](network.md).

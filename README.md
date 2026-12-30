@@ -24,6 +24,8 @@ Rust CLI and keyboard-driven TUI for the subraum MQTT control system.
 
 [Soundboard search and playback over EDI AMQP in the CLI and TUI](docs/soundboard.md)
 
+[Presence: who is in the subraum, login, logout and ETAs in the CLI, TUI and MCP](docs/presence.md)
+
 [Strichliste 0.11.0 accounts, payments and transfers in the CLI, TUI and MCP](docs/strichliste.md)
 
 [TUI theme: presets, color flags and the saved theme file](docs/theme.md)
@@ -116,7 +118,7 @@ the commands; everything else lives under `crates/`:
 | Layer | Packages |
 |---|---|
 | Shared | `core` (output, dry runs, logging), `theme`, `netdetect` (network detection) |
-| AMQP | `edi` (client), `soundboard`, `pizzamat`, `heizung` |
+| AMQP | `edi` (client), `soundboard`, `pizzamat`, `heizung`, `presence` |
 | MQTT | `mqtt` (client, control actions, decoding), `smoothiesaur` |
 | HTTP | `http` (error reporting), `influx`, `climate`, `power`, `history`, `strichliste` |
 | MPD | `music` |
@@ -138,7 +140,8 @@ either tested with `--features mcp` or left out.
 retained status topics), MPD, Strichliste, InfluxDB and the smoothiesaur command
 endpoint, and prints the flags that point `subraumctl` at them. Use it to try
 the CLI and TUI away from the space. The AMQP services (Heizung, Pizzamat,
-Soundboard) are not covered.
+Soundboard, presence) are not covered. Do not point presence commands at the
+real service to try them: every login and logout is announced in the room.
 
 `scripts/amqp-tests.sh` runs the ignored AMQP tests against a throwaway RabbitMQ
 container. It needs Docker, or Podman with `CONTAINER_RUNTIME=podman`; extra

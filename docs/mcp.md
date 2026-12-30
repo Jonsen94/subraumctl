@@ -124,6 +124,7 @@ by default; add `"w"` for the groups an agent should control.
 | `pizzamat` | `pizzamat_list`, `pizzamat_services` | `pizzamat_start`, `pizzamat_join`, `pizzamat_add`, `pizzamat_remove`, `pizzamat_clear`, `pizzamat_commit`, `pizzamat_lock`, `pizzamat_unlock`, `pizzamat_reset`, `pizzamat_set_default`, `pizzamat_service_add`, `pizzamat_service_remove` |
 | `music` | `music_status`, `music_stations` | `music_play`, `music_pause`, `music_next`, `music_previous`, `music_station` |
 | `strichliste` (build feature) | `strichliste_balance`, `strichliste_rank` | `strichliste_pay`, `strichliste_add` (also require `--strichliste-mcp-writes`) |
+| `presence` (build feature `user`) | `presence_list` | — |
 | `status` | `status` | — |
 | `publish` | — | `publish` |
 
@@ -166,6 +167,16 @@ transfer or history tools. Both payment tools require
 `SUBRAUMCTL_STRICHLISTE_MCP_WRITES=true`). They accept only `{"amount":1.25}` in
 euros, and set the transaction comment to exactly `triggered by mcp`.
 See [Strichliste setup and API contract](strichliste.md).
+
+`presence_list` takes no arguments and returns who is logged in at the space
+(`users` with `user`, `logged_in_since` and `eta`, times as RFC 3339 in UTC)
+plus the service's own text in `message`; `users` is `null` when the service
+sent only text. Names are cut to 300 characters and the text to 4000. This
+tells the agent who is in the room: set `presence = "x"` to keep that from it.
+There are deliberately no login, logout or ETA tools, and `presence = "w"`
+adds none: a login is announced in the room and belongs to a person. The tool
+uses the startup-configured `--presence-amqp-url` and `--presence-timeout`.
+See [presence](presence.md).
 
 ### Climate and power history
 

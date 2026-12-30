@@ -11,6 +11,7 @@ music = "w" # r exposes status/stations only; x disables MPD control.
 climate = "r" # Measured room temperature/humidity; x disables climate reads.
 power = "r" # Meter power by phase and total; x disables power reads.
 strichliste = "r" # Default-enabled build feature; w AND --strichliste-mcp-writes enable pay/add.
+presence = "r" # Who is logged in and ETAs (names); read-only, x hides it.
 status = "r"
 smoothiesaur = "r" # Telemetry only; w controls relays and the laser.
 # Write-only groups: nothing is exposed unless they are set to w.
