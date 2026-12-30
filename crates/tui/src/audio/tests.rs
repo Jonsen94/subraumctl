@@ -197,10 +197,3 @@ fn tunnels_left_by_an_earlier_run_are_offered_for_removal() {
     press(&mut app, KeyCode::Char('y'));
     assert_eq!(rx.try_recv(), Ok(Request::Disconnect(None)));
 }
-
-#[test]
-fn a_termination_signal_ends_the_tui_the_normal_way() {
-    let (mut app, _rx) = app(true);
-    app.handle_audio_event(Event::Shutdown);
-    assert!(app.should_quit);
-}

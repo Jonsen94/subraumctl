@@ -164,7 +164,7 @@ The tunnel belongs to the sound server of this computer and stays loaded after
   safe mode connecting is confirmed; disconnecting is not.
 - Tunnels created from the TUI are removed when it ends: on a normal exit,
   when a panic unwinds, and on `SIGINT`, `SIGTERM` and `SIGHUP`, which end the
-  TUI the normal way in `audio-pulse` builds.
+  TUI the normal way.
 - After a hard kill (`SIGKILL`, power loss of the terminal host aside) the
   tunnels stay. The next TUI start finds them by their name and offers to
   remove them; `subraumctl audio disconnect --all` does the same. A tunnel

@@ -47,8 +47,6 @@ pub enum Event {
     Disconnected(Result<Vec<Tunnel>, String>),
     /// pactl itself cannot be run.
     Unavailable(String),
-    /// The process was asked to end by a signal.
-    Shutdown,
 }
 
 pub struct State {
@@ -89,7 +87,7 @@ impl State {
 }
 
 /// Removes the tunnels of this run when the TUI ends: on a normal exit, when
-/// a panic unwinds and after a termination signal.
+/// a panic unwinds and after a termination signal (see `spawn_signal_listener`).
 pub struct TunnelGuard {
     options: Options,
     session: SessionTunnels,
@@ -139,7 +137,6 @@ pub fn spawn_worker(
     mut rx: UnboundedReceiver<Request>,
     tx: UnboundedSender<Event>,
 ) {
-    spawn_signal_listener(tx.clone());
     tokio::spawn(async move {
         let mut watchers: Vec<JoinHandle<()>> = Vec::new();
         let mut watching = false;
@@ -248,30 +245,6 @@ async fn watch(options: Options, place: Place, subscribe: bool, tx: UnboundedSen
             return;
         }
     }
-}
-
-/// Raw mode turns Ctrl+C into a key, so these signals only come from
-/// outside. They end the TUI the normal way, which removes the tunnels.
-fn spawn_signal_listener(tx: UnboundedSender<Event>) {
-    #[cfg(unix)]
-    tokio::spawn(async move {
-        use tokio::signal::unix::{SignalKind, signal};
-        let (Ok(mut interrupt), Ok(mut terminate), Ok(mut hangup)) = (
-            signal(SignalKind::interrupt()),
-            signal(SignalKind::terminate()),
-            signal(SignalKind::hangup()),
-        ) else {
-            return;
-        };
-        tokio::select! {
-            _ = interrupt.recv() => {}
-            _ = terminate.recv() => {}
-            _ = hangup.recv() => {}
-        }
-        let _ = tx.send(Event::Shutdown);
-    });
-    #[cfg(not(unix))]
-    drop(tx);
 }
 
 /// The focus positions after the maximum-volume toggle: one tunnel toggle
@@ -449,7 +422,6 @@ impl App {
                 }
                 self.audio_pulse.unavailable = Some(error);
             }
-            Event::Shutdown => self.should_quit = true,
         }
     }
 

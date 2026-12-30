@@ -259,6 +259,8 @@ pub async fn run(options: TuiOptions) -> Result<()> {
     }
     #[cfg(not(feature = "self-update"))]
     drop(update_event_tx);
+    let (shutdown_tx, shutdown) = mpsc::unbounded_channel();
+    spawn_signal_listener(shutdown_tx);
     let (audio_event_tx, audio_events) = mpsc::unbounded_channel::<AudioEvent>();
     #[cfg(feature = "audio-pulse")]
     {
@@ -295,6 +297,7 @@ pub async fn run(options: TuiOptions) -> Result<()> {
         network: network_events,
         update: update_events,
         audio: audio_events,
+        shutdown,
     });
 
     while !app.should_quit {
@@ -326,6 +329,31 @@ pub async fn run(options: TuiOptions) -> Result<()> {
     }
 
     Ok(())
+}
+
+/// Raw mode turns Ctrl+C into a key, so these signals only come from
+/// outside. They end the TUI the normal way: the terminal is restored, an
+/// automatic logout is sent and audio tunnels are removed.
+fn spawn_signal_listener(tx: mpsc::UnboundedSender<()>) {
+    #[cfg(unix)]
+    tokio::spawn(async move {
+        use tokio::signal::unix::{SignalKind, signal};
+        let (Ok(mut interrupt), Ok(mut terminate), Ok(mut hangup)) = (
+            signal(SignalKind::interrupt()),
+            signal(SignalKind::terminate()),
+            signal(SignalKind::hangup()),
+        ) else {
+            return;
+        };
+        tokio::select! {
+            _ = interrupt.recv() => {}
+            _ = terminate.recv() => {}
+            _ = hangup.recv() => {}
+        }
+        let _ = tx.send(());
+    });
+    #[cfg(not(unix))]
+    drop(tx);
 }
 
 /// How often the app's periodic work runs and a visible spinner advances.
@@ -384,6 +412,8 @@ struct Inbox {
     network: UnboundedReceiver<network::Event>,
     update: UnboundedReceiver<UpdateEvent>,
     audio: UnboundedReceiver<AudioEvent>,
+    /// A signal asked the process to end.
+    shutdown: UnboundedReceiver<()>,
 }
 
 /// The TUI event loop, split into its two halves so the redraw policy can be
@@ -436,6 +466,7 @@ impl EventLoop {
             Some(event) = inbox.network.recv() => { app.handle_network_event(event); true }
             Some(event) = inbox.update.recv() => { handle_update_event(app, event); true }
             Some(event) = inbox.audio.recv() => { handle_audio_event(app, event); true }
+            Some(()) = inbox.shutdown.recv() => { app.should_quit = true; true }
             _ = self.ticker.tick() => {
                 app.on_tick();
                 self.ticked = true;
@@ -647,6 +678,7 @@ impl EventLoop {
             network: closed(),
             update: closed(),
             audio: closed(),
+            shutdown: closed(),
         };
         (tx, Self::new(inbox))
     }

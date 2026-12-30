@@ -83,8 +83,10 @@ Auto-logout only logs out what this run of subraumctl logged in:
 
 The logout on exit waits at most three seconds for EDI, so quitting never
 hangs. Its outcome is printed to stderr after the terminal is restored. It
-runs when the TUI is quit normally (`Q`, `q`, Ctrl+C), not when the process
-is killed.
+runs when the TUI is quit normally (`Q`, `q`, Ctrl+C) and when it is ended by
+`SIGINT`, `SIGTERM` or `SIGHUP`, for example when the terminal window is
+closed. It does not run after `SIGKILL` or when the computer suspends or
+loses power.
 
 Both options need a configured name. Without one the status line says so once
 and nothing is sent. With `--no-connect`, auto-login is skipped.
