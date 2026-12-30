@@ -507,6 +507,7 @@ pub struct App {
     pub soundboard: super::soundboard::State,
     #[cfg(feature = "strichliste")]
     pub strichliste: super::strichliste::State,
+    pub network: super::network::State,
     pub graphs: super::graphs::Graphs,
     pub should_quit: bool,
     pub section: Section,
@@ -580,6 +581,7 @@ impl App {
             soundboard: super::soundboard::State::default(),
             #[cfg(feature = "strichliste")]
             strichliste: super::strichliste::State::default(),
+            network: super::network::State::default(),
             should_quit: false,
             section,
             zone: FocusZone::Content,
@@ -652,11 +654,12 @@ impl App {
         };
 
         if connect {
-            if app.mqtt_tx.send(MqttCommand::Connect).is_err() {
-                app.set_status("MQTT supervisor is not running", StatusKind::Error);
+            // Outside the subraum the connect would only time out; the
+            // network check decides, see `handle_network_event`.
+            if app.defer_connect_for_network() {
+                app.set_status("Checking the network…", StatusKind::Info);
             } else {
-                app.connection = ConnectionState::Connecting { attempt: 0 };
-                app.set_status("Connecting…", StatusKind::Info);
+                app.connect_automatically();
             }
         } else {
             app.set_status(
@@ -674,6 +677,17 @@ impl App {
         app.maybe_refresh_climate();
         app.maybe_refresh_power();
         app
+    }
+
+    /// The connect the TUI starts by itself, as opposed to one from the
+    /// connection menu.
+    pub(super) fn connect_automatically(&mut self) {
+        if self.mqtt_tx.send(MqttCommand::Connect).is_err() {
+            self.set_status("MQTT supervisor is not running", StatusKind::Error);
+        } else {
+            self.connection = ConnectionState::Connecting { attempt: 0 };
+            self.set_status("Connecting…", StatusKind::Info);
+        }
     }
 
     /// The busy policy shared by every worker-backed tab: a user command
@@ -2368,16 +2382,24 @@ impl App {
     }
 
     fn run_connection_action(&mut self, action: ConnectionAction) {
+        self.cancel_deferred_connect();
         match action {
             ConnectionAction::Connect => self.request_connect(),
             ConnectionAction::Disconnect => self.request_disconnect(),
             ConnectionAction::Reconnect => self.request_reconnect(),
+        }
+        // The computer may have changed networks since the last check.
+        if action != ConnectionAction::Disconnect {
+            self.check_network(false);
         }
     }
 
     /// `r`: re-read whatever the current tab shows. Tabs that only mirror
     /// pushed MQTT state or hold no remote state say so instead.
     fn refresh_section(&mut self) {
+        if self.section == Section::System && self.check_network(true) {
+            return;
+        }
         match self.section {
             Section::WhiteLight => {
                 if self.options.dry_run {

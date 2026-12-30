@@ -592,3 +592,47 @@ fn benchmark_mqtt_burst() {
         );
     }
 }
+
+/// The network state sits before the broker, which is what 80 columns cut off.
+#[cfg(feature = "netdetect")]
+#[test]
+fn header_shows_the_network_state_at_80_columns() {
+    use subraumctl_netdetect::NetworkState;
+
+    use crate::network::tests::{detecting, report};
+
+    let mut app = testing::app(detecting());
+    let header =
+        |app: &mut App| -> String { testing::screen(app, 80, 24).chars().take(80).collect() };
+    assert!(header(&mut app).contains("SAFE  net: checking"));
+
+    app.handle_network_event(report(NetworkState::Outside));
+    let line = header(&mut app);
+    assert!(
+        line.contains("disconnected  alert: ● unknown  SAFE  net: outside  tcp://"),
+        "{line}"
+    );
+
+    // With less room the state is shortened, then left out, never cut.
+    app.connection = ConnectionState::Connecting { attempt: 12 };
+    app.safe_mode = false;
+    app.alert.condition = crate::decode::AlertCondition::SelfDestruct;
+    let line = header(&mut app);
+    assert!(
+        line.contains("UNSAFE  outside  ") && !line.contains("net:"),
+        "{line}"
+    );
+    app.connection = ConnectionState::Reconnecting {
+        attempt: 12,
+        retry_at: Instant::now() + Duration::from_secs(30),
+    };
+    let line = header(&mut app);
+    assert!(line.contains("UNSAFE") && !line.contains("out"), "{line}");
+
+    let screen = testing::screen(&mut app, 80, 24);
+    assert!(
+        screen.contains("outside — no target answered in 12 ms"),
+        "{screen}"
+    );
+    assert!(screen.contains("telinit 0 (destructive)"));
+}

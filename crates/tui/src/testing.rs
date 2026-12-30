@@ -18,7 +18,7 @@ use super::TuiOptions;
 use super::app::App;
 
 /// Options that never reach a real service: unroutable endpoints, no
-/// automatic connect, safe mode on and live (non-dry-run) behaviour.
+/// network check, no automatic connect, safe mode on and live (non-dry-run) behaviour.
 pub(crate) fn options(view: TuiView) -> TuiOptions {
     TuiOptions {
         mqtt: MqttOptions::new("tcp://unused:1883"),
@@ -40,6 +40,8 @@ pub(crate) fn options(view: TuiView) -> TuiOptions {
         #[cfg(feature = "strichliste")]
         strichliste: subraumctl_strichliste::Options::default(),
         influx: crate::influx::Options::default(),
+        #[cfg(feature = "netdetect")]
+        network: subraumctl_netdetect::Options::disabled(),
         graph_minutes: 60,
         graph_layout: GraphLayout::Table,
         verbose: 0,

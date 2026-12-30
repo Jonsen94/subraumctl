@@ -1328,6 +1328,8 @@ async fn run_tui(global: GlobalArgs, args: TuiArgs) -> Result<()> {
         strichliste: crate::strichliste::Options::from(&global),
         soundboard: soundboard_options(&global),
         influx: crate::influx::Options::from(&global),
+        #[cfg(feature = "netdetect")]
+        network: crate::netdetect::Options::from(&global),
         graph_minutes: args.graph_minutes,
         graph_layout: args.graph_layout,
         verbose: global.verbose,

@@ -74,6 +74,7 @@ mcp = ["dep:subraumctl-mcp", "subraumctl-cli/mcp"]
 netdetect = [
   "dep:subraumctl-netdetect",
   "subraumctl-cli/netdetect",
+  "subraumctl-tui/netdetect",
 ]
 strichliste = [
   "dep:subraumctl-strichliste",

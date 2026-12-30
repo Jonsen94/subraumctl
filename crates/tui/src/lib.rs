@@ -10,6 +10,7 @@ mod hits;
 mod keymap;
 mod logging;
 mod music;
+mod network;
 mod pizzamat;
 mod power;
 #[cfg(test)]
@@ -85,6 +86,8 @@ pub struct TuiOptions {
     #[cfg(feature = "strichliste")]
     pub strichliste: subraumctl_strichliste::Options,
     pub influx: crate::influx::Options,
+    #[cfg(feature = "netdetect")]
+    pub network: subraumctl_netdetect::Options,
     pub graph_minutes: u64,
     pub graph_layout: crate::cli::GraphLayout,
     pub verbose: u8,
@@ -185,6 +188,17 @@ pub async fn run(options: TuiOptions) -> Result<()> {
     // Without Strichliste the channel is closed and its branch stays inert.
     #[cfg(not(feature = "strichliste"))]
     drop(strichliste_event_tx);
+    let (network_event_tx, network_events) = mpsc::unbounded_channel::<network::Event>();
+    #[cfg(feature = "netdetect")]
+    {
+        let (tx, rx) = mpsc::unbounded_channel();
+        network::spawn_worker(app.options.network.clone(), rx, network_event_tx);
+        app.network.tx = Some(tx);
+        app.check_network(false);
+    }
+    // Without network detection the channel is closed and its branch inert.
+    #[cfg(not(feature = "netdetect"))]
+    drop(network_event_tx);
     app.maybe_refresh_climate();
     app.maybe_refresh_power();
     app.maybe_refresh_music();
@@ -200,6 +214,7 @@ pub async fn run(options: TuiOptions) -> Result<()> {
         power: power_event_rx,
         graphs: graph_event_rx,
         strichliste: strichliste_events,
+        network: network_events,
     });
 
     while !app.should_quit {
@@ -246,6 +261,7 @@ struct Inbox {
     power: UnboundedReceiver<power::Event>,
     graphs: UnboundedReceiver<graphs::Event>,
     strichliste: UnboundedReceiver<StrichlisteEvent>,
+    network: UnboundedReceiver<network::Event>,
 }
 
 /// The TUI event loop, split into its two halves so the redraw policy can be
@@ -294,6 +310,7 @@ impl EventLoop {
             Some(event) = inbox.power.recv() => { app.handle_power_event(event); true }
             Some(event) = inbox.graphs.recv() => { app.handle_graph_event(event); true }
             Some(event) = inbox.strichliste.recv() => { handle_strichliste_event(app, event); true }
+            Some(event) = inbox.network.recv() => { app.handle_network_event(event); true }
             _ = self.ticker.tick() => {
                 app.on_tick();
                 self.ticked = true;
@@ -331,6 +348,7 @@ impl EventLoop {
         drain!(power, |event| app.handle_power_event(event));
         drain!(graphs, |event| app.handle_graph_event(event));
         drain!(strichliste, |event| handle_strichliste_event(app, event));
+        drain!(network, |event| app.handle_network_event(event));
     }
 
     /// Draw a frame if one is due and report whether it was drawn.
@@ -467,6 +485,7 @@ impl EventLoop {
             power: closed(),
             graphs: closed(),
             strichliste: closed(),
+            network: closed(),
         };
         (tx, Self::new(inbox))
     }

@@ -138,6 +138,26 @@ fn draw_header(frame: &mut Frame, area: Rect, app: &mut App) {
                 .add_modifier(Modifier::BOLD),
         ));
     }
+    // Before the broker, which is what a narrow terminal cuts off. The state
+    // is shortened or left out rather than cut in half; the System tab always
+    // has it.
+    #[cfg(feature = "netdetect")]
+    if let Some(label) = app.network_label() {
+        let color = match app.network() {
+            super::network::NetworkState::Inside => app.theme.success,
+            super::network::NetworkState::Outside => app.theme.warning,
+            super::network::NetworkState::Unknown => app.theme.muted,
+        };
+        let used: usize = spans.iter().map(Span::width).sum();
+        let free = usize::from(chunks[1].width).saturating_sub(used);
+        let prefix = ["  net: ", "  "]
+            .into_iter()
+            .find(|prefix| prefix.len() + label.len() <= free);
+        if let Some(prefix) = prefix {
+            spans.push(Span::raw(prefix));
+            spans.push(Span::styled(label, Style::default().fg(color)));
+        }
+    }
     spans.push(Span::raw("  "));
     spans.push(Span::styled(
         app.options.mqtt.broker.as_str(),

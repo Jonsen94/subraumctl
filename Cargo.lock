@@ -3960,6 +3960,7 @@ dependencies = [
  "subraumctl-influx",
  "subraumctl-mqtt",
  "subraumctl-music",
+ "subraumctl-netdetect",
  "subraumctl-pizzamat",
  "subraumctl-power",
  "subraumctl-smoothiesaur",
