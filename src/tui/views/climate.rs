@@ -6,6 +6,7 @@ use ratatui::{
 };
 
 use super::super::app::{App, FocusZone};
+use super::super::display;
 use super::{focused_border, panel, selection_style};
 use crate::influx::{Mode, WINDOW_MS};
 
@@ -16,12 +17,9 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     }
     let state = &app.climate;
     let areas = Layout::vertical([Constraint::Length(4), Constraint::Min(3)]).split(area);
-    let age = state.updated.map_or_else(
-        || "not yet read".into(),
-        |at| format!("refreshed {}s ago", at.elapsed().as_secs()),
-    );
+    let age = display::refreshed(state.updated);
     let status = if let Some(error) = &state.error {
-        format!("STALE / refresh failed: {error}")
+        display::stale(error)
     } else if state.busy {
         super::busy_label("Reading…", state.queued)
     } else if app.options.dry_run {
@@ -45,34 +43,31 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
 
     let Some(snapshot) = &state.snapshot else {
         frame.render_widget(
-            Paragraph::new("No climate snapshot. Press r to read.").block(panel("Rooms")),
+            Paragraph::new(display::unread("climate snapshot")).block(panel("Rooms")),
             areas[1],
         );
         return;
     };
     if snapshot.rooms.is_empty() {
         frame.render_widget(
-            Paragraph::new("No climate data returned.").block(panel(snapshot.mode.label())),
+            Paragraph::new(display::empty("climate data")).block(panel(snapshot.mode.label())),
             areas[1],
         );
         return;
     }
     let now = crate::influx::now_ms().unwrap_or(snapshot.queried_at_ms);
     let sample = |value: Option<f64>, time: Option<u64>, unit: &str| {
-        value.map_or_else(
-            || "?".into(),
-            |value| {
-                let age = time.map_or(String::new(), |t| {
-                    let elapsed = now.saturating_sub(t);
-                    format!(
-                        " ({}s{})",
-                        elapsed / 1000,
-                        if elapsed > WINDOW_MS { ", old" } else { "" }
-                    )
-                });
-                format!("{value:.2} {unit}{age}")
-            },
-        )
+        display::or_unknown(value, |value| {
+            let age = time.map_or(String::new(), |t| {
+                let elapsed = now.saturating_sub(t);
+                format!(
+                    " ({}{})",
+                    display::duration(elapsed / 1000),
+                    if elapsed > WINDOW_MS { ", old" } else { "" }
+                )
+            });
+            format!("{value:.2} {unit}{age}")
+        })
     };
     let rows = snapshot.rooms.iter().map(|room| {
         Row::new(vec![

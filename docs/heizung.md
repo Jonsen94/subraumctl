@@ -10,7 +10,8 @@ subraumctl --dry-run tui --view heizung --no-connect
 
 Open **Heizung** from the sidebar or Overview, using the usual Tab, arrow and
 Enter navigation. The view lists all six rooms with their last reported target
-and remaining time. A snapshot age is shown; these are setpoints, not measured
+and remaining time, which counts down from the last reading. The age of that
+reading is shown; these are setpoints, not measured
 temperatures. Unknown readings are `?` and failures preserve the last snapshot
 with an error message.
 

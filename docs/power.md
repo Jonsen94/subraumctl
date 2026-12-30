@@ -45,7 +45,8 @@ values; Total is read from `P∑`, never calculated from the phases.
 `--graph-minutes` sets any whole-minute window from 1 to 43200 (default: 60).
 `--graph-layout` defaults to `table`; `SUBRAUMCTL_GRAPH_MINUTES` and
 `SUBRAUMCTL_GRAPH_LAYOUT` set persistent startup defaults. History is read from
-InfluxDB using roughly 600 mean buckets per series, with gaps for missing data.
+InfluxDB using roughly 600 mean buckets per series, with gaps where the meter
+was silent for more than twice its usual interval.
 The table's average/latest setting does not affect graphs. Active graphs refresh
 every 30 seconds; failures retain the previous graph with its original range and
 a **STALE** label. The x-axis shows minutes relative to the query end, with its age.

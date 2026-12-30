@@ -48,7 +48,9 @@ its own window and layout during the session.
 
 Graphs query existing InfluxDB history immediately; there is no collection/warm-up
 period. Queries use roughly 600 equal time buckets per series, plotting the mean
-in each bucket. Missing buckets remain gaps. Graphs use bucket means independently
+in each bucket. A line is broken where two samples are more than twice the
+series' usual interval apart, so a sensor that reports slowly is still drawn as a
+line and an outage shows as a gap. Graphs use bucket means independently
 of the table's average/latest mode. The x-axis is minutes relative to the displayed
 query's end, whose age is shown; y-axes auto-scale. Only the active graph view polls
 (every 30 seconds). `--no-connect` disables automatic polling; graph selection,
@@ -131,7 +133,7 @@ queries, parsing and typed snapshots. The [power integration](power.md) reuses
 the transport and sampling modes with its own query, decoder and CLI/TUI/MCP
 presentation. `src/history.rs` owns shared bucketed climate/power history queries,
 validation, exact timestamps, units and JSON output. `src/tui/graphs/history.rs`
-converts these samples to chart coordinates and preserves gaps. Power values are
+converts these samples to chart coordinates and finds the gaps. Power values are
 converted to watts in the snapshot and history decoders.
 
 ## Verification

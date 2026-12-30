@@ -19,6 +19,7 @@ use crate::{
     cli::GraphLayout,
     tui::{
         app::{App, FocusZone},
+        display,
         views::{focused_border, panel},
     },
 };
@@ -49,12 +50,9 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, domain: Domain) {
     } else {
         "separate"
     };
-    let age = state.updated.map_or_else(
-        || "not yet read".into(),
-        |at| format!("refreshed {}s ago", at.elapsed().as_secs()),
-    );
+    let age = display::refreshed(state.updated);
     let status = if let Some(error) = &state.error {
-        format!("STALE / refresh failed: {error}")
+        display::stale(error)
     } else if state.busy {
         crate::tui::views::busy_label("Reading history…", state.queued)
     } else if app.options.dry_run {
@@ -72,7 +70,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, domain: Domain) {
             .unwrap_or(history.end_ms)
             .saturating_sub(history.end_ms)
             / 1000;
-        format!(" | end: {age}s ago")
+        format!(" | newest data {}", display::ago(age))
     });
     frame.render_widget(
         Paragraph::new(format!(
@@ -85,7 +83,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App, domain: Domain) {
     );
     let Some(history) = &state.history else {
         frame.render_widget(
-            Paragraph::new("No history loaded. Press r to read.").block(panel("History")),
+            Paragraph::new(display::unread("history")).block(panel("History")),
             areas[1],
         );
         return;
@@ -142,7 +140,7 @@ fn draw_history(
         .collect();
     let title = format!("{metric} — last {}m (bucket means)", history.minutes);
     if lines.is_empty() {
-        Paragraph::new("No history returned for this metric.")
+        Paragraph::new(display::empty("history for this metric"))
             .block(panel(title))
             .render(area, buffer);
     } else if state.layout == GraphLayout::Overlay {
@@ -211,7 +209,11 @@ fn chart(
                     format!(
                         " {}{} ",
                         line.name,
-                        if line.segments.is_empty() { " (?)" } else { "" }
+                        if line.segments.is_empty() {
+                            format!(" ({})", display::UNKNOWN)
+                        } else {
+                            String::new()
+                        }
                     ),
                     Style::default().fg(color(history, &line.name)),
                 )
@@ -233,7 +235,7 @@ fn chart(
             (low.min(y), high.max(y))
         });
     if !low.is_finite() {
-        Paragraph::new("No samples in this time window.")
+        Paragraph::new(display::empty("samples in this time window"))
             .block(panel(title))
             .render(area, buffer);
         return;

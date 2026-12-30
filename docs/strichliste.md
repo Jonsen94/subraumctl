@@ -117,7 +117,7 @@ balance or any transaction amounts. JSON/MCP results retain full precision.
   actions. **p** also toggles the history list's amount precision.
   History shares the 10-second account refresh and **r** refresh, keeping the
   current page. A successful write returns history to the newest page.
-  Failed reads retain the last history labelled `(previous)`.
+  Failed reads retain the last history labelled `(STALE)`.
 - Pay/add prompt for a positive euro amount and an optional comment.
 - Send loads recipients once when opened, then filters names live as you type
   (case-insensitive). You can type while the list loads. Select a match with
@@ -132,7 +132,7 @@ balance or any transaction amounts. JSON/MCP results retain full precision.
 
 Requests run in the background; repeated activation while busy does not enqueue
 duplicate payments. Successful writes refresh balance and rank. Failed reads
-keep previous values labelled `(previous)`. Unconfirmed writes are never retried.
+keep previous values labelled `(STALE)`. Unconfirmed writes are never retried.
 Transaction HTTP errors include the status code and, for 4xx rejections, the
 server's own message; they never include the URL.
 Failed transactions open a persistent error dialog; **Enter** or **Esc** closes it.

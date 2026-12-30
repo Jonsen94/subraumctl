@@ -7,6 +7,7 @@ use ratatui::{
 };
 
 use super::super::app::{App, FocusZone};
+use super::super::display;
 use super::super::hits::{Hit, list_rows};
 use super::super::strichliste::{ACTIONS, Step};
 use super::{focused_border, list_state, panel, selection_style};
@@ -34,7 +35,6 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
     let rows = areas(area);
     let state = &mut app.strichliste;
     let focused = app.zone == FocusZone::Content;
-    let stale = |yes| if yes { " (previous)" } else { "" };
     let balance = state
         .balance
         .map(|value| {
@@ -45,16 +45,16 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
                 format!("{} EUR", if rounded == "-0.00" { "0.00" } else { &rounded })
             }
         })
-        .unwrap_or_else(|| "not read".into());
+        .unwrap_or_else(|| display::UNKNOWN.into());
     let rank = state
         .rank
         .map(|(rank, score)| format!("{rank} (weighted purchases: {score})"))
-        .unwrap_or_else(|| "not read".into());
+        .unwrap_or_else(|| display::UNKNOWN.into());
     frame.render_widget(
         Paragraph::new(format!(
             "Balance: {balance}{}\nRank: {rank}{}",
-            stale(state.balance_stale),
-            stale(state.rank_stale),
+            display::stale_suffix(state.balance_stale),
+            display::stale_suffix(state.rank_stale),
         ))
         .block(panel(if state.full_precision {
             "Strichliste · full precision (p: round)"
@@ -167,14 +167,10 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
         let total = state
             .transaction_total
             .map(|total| total.to_string())
-            .unwrap_or_else(|| "?".into());
+            .unwrap_or_else(|| display::UNKNOWN.into());
         let title = format!(
             "Recent transactions{} · {}-{}/{total}",
-            if state.transactions_stale {
-                " (previous)"
-            } else {
-                ""
-            },
+            display::stale_suffix(state.transactions_stale),
             if count == 0 {
                 0
             } else {
@@ -219,9 +215,9 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &mut App) {
             transactions => {
                 frame.render_widget(
                     Paragraph::new(if transactions.is_some() {
-                        "No recent transactions."
+                        display::empty("recent transactions")
                     } else {
-                        "Transactions not read. Press r to refresh."
+                        display::unread("transactions")
                     })
                     .wrap(Wrap { trim: false })
                     .block(panel(&title)),

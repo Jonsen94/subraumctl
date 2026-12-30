@@ -15,6 +15,7 @@ use crate::color::Theme;
 use super::app::{
     App, ConnectionAction, FocusZone, Popup, Section, StatusKind, TextInputMode, TextInputState,
 };
+use super::display;
 use super::hits::{Hit, list_rows};
 use super::keymap::{self, KeyBinding};
 use super::safe_mode::ConfirmChoice;
@@ -214,7 +215,7 @@ fn draw_traffic(frame: &mut Frame, area: Rect, app: &App) {
 
     if entries.is_empty() {
         frame.render_widget(
-            Paragraph::new("no messages for this section yet").block(block),
+            Paragraph::new(display::empty("messages for this section yet")).block(block),
             area,
         );
         return;
@@ -461,7 +462,7 @@ fn draw_popups(frame: &mut Frame, area: Rect, app: &App) {
                     transaction
                         .comment
                         .as_deref()
-                        .unwrap_or("(none)")
+                        .unwrap_or(display::NONE)
                         .escape_debug(),
                 ))
                 .wrap(Wrap { trim: false })

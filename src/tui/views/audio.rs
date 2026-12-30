@@ -5,6 +5,7 @@ use ratatui::widgets::{Block, Borders, Paragraph};
 
 use crate::action::AudioRoom;
 use crate::tui::app::App;
+use crate::tui::display;
 
 use super::{focused_border, selection_style};
 
@@ -66,14 +67,13 @@ fn draw_vertical_slider(
     }
 
     // Unknown until a volume was set in this session.
-    let label =
-        Paragraph::new(volume.map_or_else(|| "?".to_string(), |volume| format!("{volume}%")))
-            .alignment(Alignment::Center)
-            .style(
-                Style::default()
-                    .fg(theme.accent)
-                    .add_modifier(Modifier::BOLD),
-            );
+    let label = Paragraph::new(display::or_unknown(volume, |volume| format!("{volume}%")))
+        .alignment(Alignment::Center)
+        .style(
+            Style::default()
+                .fg(theme.accent)
+                .add_modifier(Modifier::BOLD),
+        );
     let label_area = Rect::new(inner.x, inner.y, inner.width, 1);
     frame.render_widget(label, label_area);
 

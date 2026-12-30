@@ -30,6 +30,7 @@ use crate::decode::{
 use crate::mqtt::{MqttCommand, MqttEvent};
 use crate::smoothiesaur::{HttpCommand, HttpEvent, SmoothieStatus};
 use crate::tui::TuiOptions;
+use crate::tui::display;
 #[cfg(feature = "tui-mouse")]
 use crate::tui::hits::Hit;
 use crate::tui::hits::HitAreas;
@@ -229,11 +230,14 @@ impl ConnectionState {
             Self::Connecting { attempt } => format!("connecting (attempt {attempt})"),
             Self::Connected { since } => {
                 let uptime = now.saturating_duration_since(since).as_secs();
-                format!("connected ({uptime}s)")
+                format!("connected ({})", display::duration(uptime))
             }
             Self::Reconnecting { attempt, retry_at } => {
                 let remaining = retry_at.saturating_duration_since(now).as_secs();
-                format!("reconnecting in {remaining}s (attempt {attempt})")
+                format!(
+                    "reconnecting in {} (attempt {attempt})",
+                    display::duration(remaining)
+                )
             }
         }
     }
@@ -2638,7 +2642,10 @@ impl App {
                     retry_at: Instant::now() + delay,
                 };
                 self.set_status(
-                    format!("Reconnecting in {}s (attempt {attempt})", delay.as_secs()),
+                    format!(
+                        "Reconnecting in {} (attempt {attempt})",
+                        display::duration(delay.as_secs())
+                    ),
                     StatusKind::Info,
                 );
             }

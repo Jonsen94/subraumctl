@@ -36,37 +36,61 @@ impl From<history::History> for History {
             series: history
                 .series
                 .into_iter()
-                .map(|series| {
-                    let mut segments = Vec::new();
-                    let mut segment = Vec::new();
-                    let mut previous = None;
-                    for sample in series.samples {
-                        if (sample.value.is_none()
-                            || previous.is_some_and(|t| sample.time_ms - t > history.bucket_ms))
-                            && !segment.is_empty()
-                        {
-                            segments.push(std::mem::take(&mut segment));
-                        }
-                        previous = Some(sample.time_ms);
-                        if let Some(value) = sample.value {
-                            segment.push((
-                                -((history.end_ms - sample.time_ms) as f64) / 60_000.0,
-                                value,
-                            ));
-                        }
-                    }
-                    if !segment.is_empty() {
-                        segments.push(segment);
-                    }
-                    Series {
-                        name: series.name,
-                        humidity: series.humidity,
-                        segments,
-                    }
+                .map(|series| Series {
+                    segments: segments(&series.samples, history.end_ms, history.bucket_ms),
+                    name: series.name,
+                    humidity: series.humidity,
                 })
                 .collect(),
         }
     }
+}
+
+/// Two consecutive samples further apart than this many times the series'
+/// typical interval are not connected: the sensor was silent in between.
+const GAP_FACTOR: u64 = 2;
+
+/// Split a series into runs of samples that are drawn as connected lines.
+///
+/// Empty buckets alone say nothing: a sensor that reports every five minutes
+/// leaves most short buckets empty without ever being offline. The gap
+/// threshold therefore follows each series' own cadence, the median interval
+/// between its samples (never less than one bucket). Slow sensors render as
+/// lines, and an outage still breaks the line of fast and slow sensors alike.
+pub(super) fn segments(
+    samples: &[history::Sample],
+    end_ms: u64,
+    bucket_ms: u64,
+) -> Vec<Vec<(f64, f64)>> {
+    let points: Vec<(u64, f64)> = samples
+        .iter()
+        .filter_map(|sample| Some((sample.time_ms, sample.value?)))
+        .collect();
+    let mut intervals: Vec<u64> = points
+        .windows(2)
+        .map(|pair| pair[1].0.saturating_sub(pair[0].0))
+        .collect();
+    intervals.sort_unstable();
+    let cadence = intervals
+        .get(intervals.len() / 2)
+        .copied()
+        .unwrap_or(bucket_ms)
+        .max(bucket_ms);
+    let limit = cadence.saturating_mul(GAP_FACTOR);
+
+    let mut segments: Vec<Vec<(f64, f64)>> = Vec::new();
+    let mut previous = None;
+    for (time_ms, value) in points {
+        let point = (-(end_ms.saturating_sub(time_ms) as f64) / 60_000.0, value);
+        match segments.last_mut() {
+            Some(segment) if previous.is_some_and(|at| time_ms.saturating_sub(at) <= limit) => {
+                segment.push(point);
+            }
+            _ => segments.push(vec![point]),
+        }
+        previous = Some(time_ms);
+    }
+    segments
 }
 
 pub async fn read(client: &Client, domain: Domain, minutes: u64) -> Result<History> {

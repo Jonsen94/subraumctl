@@ -7,6 +7,7 @@ use ratatui::widgets::{Cell, Gauge, Paragraph, Row, Table, TableState};
 use crate::action::SmoothieRelay;
 use crate::smoothiesaur::TEMP_TOPICS;
 use crate::tui::app::{App, FocusZone};
+use crate::tui::display;
 use crate::tui::hits::{Hit, table_rows};
 
 use super::{focused_border, panel, selection_style, status_style, status_text};
@@ -203,7 +204,7 @@ fn draw_flow_and_laser(frame: &mut Frame, area: Rect, app: &App) {
         )),
         Line::from(format!(
             "last HTTP: {}",
-            app.smoothie.last_http.as_deref().unwrap_or("(none)")
+            app.smoothie.last_http.as_deref().unwrap_or(display::NONE)
         )),
     ];
     frame.render_widget(
@@ -220,7 +221,11 @@ fn draw_safety(frame: &mut Frame, area: Rect, app: &App) {
     for chunk in bits.chunks(2) {
         let mut cells = Vec::new();
         for (_, label, on) in chunk {
-            let state = if known { status_text(Some(*on)) } else { "?" };
+            let state = if known {
+                status_text(Some(*on))
+            } else {
+                display::UNKNOWN
+            };
             cells.push(Cell::from(format!("{}: {state}", *label)));
         }
         while cells.len() < 2 {
@@ -239,34 +244,34 @@ fn draw_safety(frame: &mut Frame, area: Rect, app: &App) {
 fn temp_text(value: Option<f64>) -> String {
     match value {
         Some(value) => format!("{value:.2} °C"),
-        None => "?".to_string(),
+        None => display::UNKNOWN.to_string(),
     }
 }
 
 fn opt_f64(value: Option<f64>) -> String {
     match value {
         Some(value) => format!("{value:.2}"),
-        None => "?".to_string(),
+        None => display::UNKNOWN.to_string(),
     }
 }
 
 fn opt_i64(value: Option<i64>) -> String {
     match value {
         Some(value) => value.to_string(),
-        None => "?".to_string(),
+        None => display::UNKNOWN.to_string(),
     }
 }
 
 fn opt_percent(value: Option<f64>) -> String {
     match value {
         Some(value) => format!("{value:.2}%"),
-        None => "?".to_string(),
+        None => display::UNKNOWN.to_string(),
     }
 }
 
 fn opt_volts(value: Option<f64>) -> String {
     match value {
         Some(value) => format!("{value:.4} V"),
-        None => "?".to_string(),
+        None => display::UNKNOWN.to_string(),
     }
 }

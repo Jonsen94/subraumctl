@@ -6,6 +6,7 @@ use ratatui::style::{Modifier, Style};
 use ratatui::widgets::{Block, Borders, ListState};
 
 use super::app::{App, Section};
+use super::display::UNKNOWN;
 use crate::color::Theme;
 
 pub mod alerts;
@@ -73,7 +74,7 @@ pub(crate) fn status_text(state: Option<bool>) -> &'static str {
     match state {
         Some(true) => "on",
         Some(false) => "off",
-        None => "?",
+        None => UNKNOWN,
     }
 }
 

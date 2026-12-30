@@ -77,6 +77,10 @@ a tab is waiting is queued and sent when the answer arrives; only the latest
 one is kept, and the tab says that a command is queued. Automatic polls are
 skipped while a tab is busy.
 
+Every tab shows the same things the same way: `?` is an unknown value, `—` a
+value that does not exist, ages read `12s ago`, and data that survived a failed
+read is marked `STALE`.
+
 Status bar messages disappear after 12 seconds, errors after 30; errors stay
 in the application log (`Ctrl+L`). Automatic polls only report failures: a
 successful poll writes neither a status message nor a traffic entry.

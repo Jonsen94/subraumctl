@@ -6,6 +6,7 @@ use ratatui::{
 };
 
 use super::super::app::{App, FocusZone};
+use super::super::display;
 use super::super::hits::{Hit, list_rows};
 use super::{focused_border, list_state, panel, selection_style};
 
@@ -52,7 +53,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(
         Paragraph::new(format!(
             "Queried: {}",
-            state.query.as_deref().unwrap_or("—")
+            state.query.as_deref().unwrap_or(display::NONE)
         )),
         rows[1],
     );

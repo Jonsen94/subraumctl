@@ -22,15 +22,13 @@ fn fixture() -> Value {
 }
 
 #[test]
-fn history_scales_power_preserves_gaps_and_authoritative_total() {
+fn history_scales_power_skips_nulls_and_keeps_the_authoritative_total() {
     let history = history::decode(&fixture(), Domain::Power, 1, 60_000).unwrap();
     let total = history.series.iter().find(|s| s.name == "Total").unwrap();
+    // Samples 100-200 ms apart are this series' cadence, not gaps.
+    assert_eq!(total.segments.iter().map(Vec::len).collect::<Vec<_>>(), [4]);
     assert_eq!(
-        total.segments.iter().map(Vec::len).collect::<Vec<_>>(),
-        [2, 1, 1]
-    );
-    assert_eq!(
-        total.segments[0],
+        total.segments[0][..2],
         [(-1.0, 5.0), (-59_900.0 / 60_000.0, 6.0)]
     );
     assert!(
@@ -67,8 +65,32 @@ fn climate_matches_statements_and_columns_and_keeps_metrics_separate() {
     assert!(!h.series[0].humidity);
     assert_eq!(h.series[0].segments[0][0].1, 20.5);
     assert!(h.series[1].humidity);
-    assert_eq!(h.series[1].segments.len(), 2);
-    assert_eq!(h.series[1].segments[1][0].1, 42.0);
+    assert_eq!(h.series[1].segments.len(), 1);
+    assert_eq!(h.series[1].segments[0][1].1, 42.0);
+}
+
+#[test]
+fn gaps_follow_each_series_own_cadence() {
+    let lengths = |times: &[u64]| -> Vec<usize> {
+        // 100 ms buckets; buckets without a sample are null, as InfluxDB fills them.
+        let samples: Vec<_> = (0..=times.last().unwrap() / 100)
+            .map(|bucket| crate::history::Sample {
+                time_ms: bucket * 100,
+                value: times.contains(&(bucket * 100)).then_some(1.0),
+            })
+            .collect();
+        history::segments(&samples, 10_000, 100)
+            .iter()
+            .map(Vec::len)
+            .collect()
+    };
+    // A sensor reporting every third bucket is one line, not dots.
+    assert_eq!(lengths(&[0, 300, 600, 900, 1200]), [5]);
+    // One missed report is bridged, a longer silence is a gap.
+    assert_eq!(lengths(&[0, 300, 900, 1200]), [4]);
+    assert_eq!(lengths(&[0, 300, 600, 1500, 1800, 2100]), [3, 3]);
+    // The same outage in a fast series.
+    assert_eq!(lengths(&[0, 100, 200, 300, 800, 900, 1000]), [4, 3]);
 }
 
 #[test]
@@ -355,7 +377,7 @@ fn cached_plots_ignore_ticks_but_follow_view_and_snapshot_changes() {
         .iter()
         .map(|c| c.symbol())
         .collect();
-    assert!(text.contains("No history returned"));
+    assert!(text.contains("No history for this metric"));
 
     // A replacement snapshot invalidates even if its timestamp is identical.
     app.graphs.power.history = Some(history::decode(&fixture(), Domain::Power, 1, 60_000).unwrap());

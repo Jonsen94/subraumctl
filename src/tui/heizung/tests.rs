@@ -293,6 +293,16 @@ fn global_shortcuts_sidebar_and_status_rendering_remain_consistent() {
     assert!(screen(&mut app, 80, 24).contains("Refresh status"));
 }
 
+#[test]
+fn remaining_time_counts_down_from_the_last_reading() {
+    let (mut app, _, _) = app();
+    app.heizung.update_readings(&snapshot(21.5)).unwrap();
+    app.heizung.updated = Some(std::time::Instant::now() - std::time::Duration::from_secs(90));
+    let text = screen(&mut app, 80, 24);
+    assert!(text.contains("00:58:30"), "{text}");
+    assert!(text.contains("refreshed 1m 30s ago"));
+}
+
 #[tokio::test]
 async fn writes_refresh_once_and_failures_never_replay_settings() {
     let request = Request::set(vec![Room::Hack], 21.5, 120).unwrap();

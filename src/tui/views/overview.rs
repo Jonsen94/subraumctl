@@ -7,6 +7,7 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{List, ListItem, Paragraph};
 
 use super::super::app::{App, FocusZone, Section};
+use super::super::display;
 use super::super::hits::{Hit, list_rows};
 use super::{focused_border, list_state, panel, selection_style};
 
@@ -41,8 +42,8 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         Line::from(format!("client-id: {}", app.options.mqtt.client_id)),
         Line::from(format!("generation: {}", app.mqtt_generation)),
         Line::from(format!(
-            "keep-alive: {}s",
-            app.options.mqtt.keep_alive.as_secs()
+            "keep-alive: {}",
+            display::duration(app.options.mqtt.keep_alive.as_secs())
         )),
     ];
     frame.render_widget(
@@ -97,8 +98,8 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     let status = app
         .status
         .as_ref()
-        .map(|status| status.text.as_str())
-        .unwrap_or("no recent activity");
+        .map(|status| status.text.clone())
+        .unwrap_or_else(|| display::empty("recent activity"));
     let activity = vec![
         Line::from(status),
         Line::from(format!("traffic entries: {}", app.traffic.len())),

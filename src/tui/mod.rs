@@ -2,6 +2,7 @@
 
 mod app;
 mod climate;
+mod display;
 mod events;
 mod graphs;
 mod heizung;

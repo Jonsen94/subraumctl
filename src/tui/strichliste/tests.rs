@@ -64,7 +64,7 @@ fn transactions_menu_can_be_opened_offline_and_empty_history_is_distinct() {
     press(&mut app, KeyCode::End);
     press(&mut app, KeyCode::Enter);
     assert!(app.strichliste.show_transactions);
-    assert!(screen(&mut app).contains("Transactions not read"));
+    assert!(screen(&mut app).contains("No transactions yet"));
     press(&mut app, KeyCode::Enter);
     assert!(app.popup.is_none());
     press(&mut app, KeyCode::Char('r'));
@@ -149,7 +149,7 @@ async fn transaction_history_refreshes_preserves_selection_and_opens_full_detail
     });
     assert_eq!(app.strichliste.transactions.as_ref().unwrap().len(), 5);
     assert!(app.strichliste.transactions_stale);
-    assert!(screen(&mut app).contains("(previous)"));
+    assert!(screen(&mut app).contains("(STALE)"));
     app.options.connect = true;
     app.strichliste.last_refresh = Some(Instant::now() - Duration::from_secs(11));
     app.on_tick();
@@ -583,7 +583,7 @@ fn reads_respect_no_connect_refresh_after_submission_and_preserve_stale_values_o
     assert_eq!(app.strichliste.balance, Some(12.345));
     assert_eq!(app.strichliste.rank, Some((2, 10.5)));
     assert!(app.strichliste.balance_stale && app.strichliste.rank_stale);
-    assert!(screen(&mut app).contains("(previous)"));
+    assert!(screen(&mut app).contains("(STALE)"));
     app.handle_strichliste_event(Event {
         command: Command::Book {
             request: Request::Pay(0.01),
