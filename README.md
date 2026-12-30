@@ -28,6 +28,8 @@ Rust CLI and keyboard-driven TUI for the subraum MQTT control system.
 
 [TUI theme: presets, color flags and the saved theme file](docs/theme.md)
 
+[Network detection: is this computer in the subraum, for scripts and the TUI](docs/network.md)
+
 # MQTT commands
 
 Besides the feature-specific commands documented above, four commands talk to
@@ -100,6 +102,9 @@ TUI mouse interaction is optional and disabled by default. Build with
 Strichliste CLI and TUI are included by default. Build with `--features mcp`
 for its restricted MCP tools. Use `--no-default-features` to omit Strichliste.
 
+Network detection (`network status` and the TUI's check before it connects)
+is the default feature `netdetect`; `--no-default-features` omits it as well.
+
 MCP server support is optional and disabled by default. Build with
 `--features mcp`, or `--features mcp,tui-mouse` to enable both features.
 
@@ -110,7 +115,7 @@ the commands; everything else lives under `crates/`:
 
 | Layer | Packages |
 |---|---|
-| Shared | `core` (output, dry runs, logging), `theme` |
+| Shared | `core` (output, dry runs, logging), `theme`, `netdetect` (network detection) |
 | AMQP | `edi` (client), `soundboard`, `pizzamat`, `heizung` |
 | MQTT | `mqtt` (client, control actions, decoding), `smoothiesaur` |
 | HTTP | `http` (error reporting), `influx`, `climate`, `power`, `history`, `strichliste` |

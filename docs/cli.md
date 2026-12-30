@@ -34,7 +34,12 @@ are; only control characters are escaped.
 | 0 | success |
 | 1 | the command failed |
 | 2 | usage error (unknown flag, invalid value); the message is clap's |
+| 3 | `network status` only: this computer is outside the subraum network |
+| 4 | `network status` only: the network could not be told (detection off, nothing to probe) |
 | 141 | stdout was closed early, as in `subraumctl … \| head` |
+
+Statuses 3 and 4 are answers, not failures: the result is on stdout and
+nothing is printed to stderr. See [network detection](network.md).
 
 ## Dry runs
 
@@ -66,9 +71,9 @@ With `--json` each action is one object with the same fields:
 | Field | Value |
 |---|---|
 | `dry_run` | always `true` |
-| `transport` | `mqtt`, `http`, `amqp` or `mpd` |
-| `action` | `publish` or `subscribe` (MQTT), the HTTP method, `publish` (AMQP), `command` (MPD) |
-| `target` | MQTT topic, URL without credentials, AMQP `<exchange>/<routing key>`, or MPD address |
+| `transport` | `mqtt`, `http`, `amqp`, `mpd`, `tcp` or `process` |
+| `action` | `publish` or `subscribe` (MQTT), the HTTP method, `publish` (AMQP), `command` (MPD), `connect` (TCP), `run` (process) |
+| `target` | MQTT topic, URL without credentials, AMQP `<exchange>/<routing key>`, MPD address, TCP `host:port`, or program name |
 | `payload` | what would be sent: a string, an object, or `null` for reads |
 | `retain` | MQTT publishes only |
 
@@ -92,6 +97,7 @@ and numbers are not wrapped in sentences, and an unknown value is `null`.
 | `smoothiesaur status --watch` | one object per message: `{"relay":"pump-primary","on":true}`, `{"temperature":"smoothie/coolant/reservoir","celsius":20.0}`, `{"flow":{…}}`, `{"safety":{…}}` or `{"laser":{…}}` |
 | `monitor` | the objects above with an added `"kind"`: `alert`, `white-light` or `smoothiesaur` |
 | `subscribe` | `{"topic":"…","payload":"…"}` |
+| `network status` | `{"network":"inside","answered":"host:port","targets":["host:port"],"ssid":null,"ssid_matches":null,"elapsed_ms":12}`; see [network detection](network.md) |
 
 Alert names are `green`, `blue`, `contact`, `offworld`, `intruder`, `red`,
 `self-destruct`, `biohazard` and `unknown`. Relay names are the ones
@@ -101,7 +107,9 @@ Alert names are `green`, `blue`, `contact`, `offworld`, `intruder`, `red`,
 
 Only a few options are global and may appear anywhere on the command line:
 the MQTT connection (`--broker`, `--client-id`, `--username`, `--password`,
-`--keep-alive`, `--connect-timeout`, `--no-clean-session`, `--wait`) and
+`--keep-alive`, `--connect-timeout`, `--no-clean-session`, `--wait`), the
+[network detection](network.md) (`--network-probe`, `--network-timeout`,
+`--network-ssid`, `--network-trust-ssid`, `--no-network-detect`) and
 `--dry-run`, `--json`, `--quiet`, `--verbose`.
 
 Every other service's options belong to the commands that use that service
@@ -130,16 +138,18 @@ Each option can also be set through its environment variable,
 The variable only has an effect on commands that accept the option. The MQTT
 variables are `SUBRAUMCTL_BROKER`, `SUBRAUMCTL_USERNAME`,
 `SUBRAUMCTL_PASSWORD`, `SUBRAUMCTL_MQTT_KEEP_ALIVE`,
-`SUBRAUMCTL_MQTT_CONNECT_TIMEOUT` and `SUBRAUMCTL_MQTT_WAIT`.
+`SUBRAUMCTL_MQTT_CONNECT_TIMEOUT` and `SUBRAUMCTL_MQTT_WAIT`. Network detection
+reads `SUBRAUMCTL_NETWORK_PROBE`, `SUBRAUMCTL_NETWORK_SSID` and
+`SUBRAUMCTL_NETWORK_TIMEOUT`.
 
 Every timeout is given in seconds and range-checked: service timeouts and
-`--connect-timeout` accept 1–120, `--keep-alive` 1–3600 and `--wait` 1–86400.
+`--connect-timeout` and `--network-timeout` accept 1–120, `--keep-alive` 1–3600 and `--wait` 1–86400.
 
 ## Reading state
 
 Every service's read command is called `status`, with `get` as an alias:
-`white-light`, `alert`, `smoothiesaur`, `heizung`, `climate`, `power` and
-`music` and `pizzamat` all accept both. `alert led` remains as an alias of
+`white-light`, `alert`, `smoothiesaur`, `heizung`, `climate`, `power`,
+`music`, `pizzamat` and `network` all accept both. `alert led` remains as an alias of
 `alert status`.
 
 `white-light apply` needs an explicit target: `--all` or one or more
@@ -175,4 +185,5 @@ no audio status to read: the rooms do not report their state over MQTT.
 
 The other command groups have their own pages: [Pizzamat](pizzamat.md),
 [Soundboard](soundboard.md), [heating](heizung.md), [climate](climate.md),
-[power](power.md), [music](music.md) and [Strichliste](strichliste.md).
+[power](power.md), [music](music.md), [Strichliste](strichliste.md) and
+[network detection](network.md).
