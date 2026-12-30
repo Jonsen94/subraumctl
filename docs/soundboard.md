@@ -1,72 +1,71 @@
 # Soundboard
 
-Der Tab **Soundboard** sucht verfügbare Samples mit `sobfind <Suchtext>` und
-löst einen ausgewählten Treffer mit `sob <Sample>` aus. Beide Befehle gehen
-direkt an EDI über AMQP, wie die Pizzamat-Anbindung. Es werden keine lokalen
-Shell-Befehle ausgeführt. Die bisherigen vier SOB-Aktionen unter **Alerts**
-bleiben unverändert auf MQTT.
+The **Soundboard** tab searches the available samples with
+`sobfind <search text>` and triggers a selected match with `sob <sample>`. Both
+commands go directly to EDI over AMQP, like the Pizzamat integration. No local
+shell commands are executed. The existing four SOB actions under **Alerts**
+remain unchanged on MQTT.
 
-## Bedienung
+## Usage
 
 ```sh
 subraumctl tui --view soundboard
-# Offline-Vorschau ohne Netzwerkzugriffe:
+# Offline preview without network access:
 subraumctl --dry-run tui --view soundboard --no-connect
 ```
 
-- Im Suchfeld Text eingeben und **Enter** drücken. Erst Enter sendet die Suche;
-  es gibt keine automatische Suche beim Tippen und kein Polling.
-- **Esc** beendet die Texteingabe, **/** öffnet sie erneut. Im Suchfeld gelten
-  `q`, `Q`, `c`, `d`, `r` usw. als Text; **Ctrl+C** beendet weiterhin die App.
-- **↑/↓**, **PgUp/PgDn**, **Home/End** wählen einen Treffer bzw. das Suchfeld.
-- **Enter** auf einem Treffer löst genau diesen Sample-Namen aus. Leerzeichen
-  bleiben erhalten. Im standardmäßig aktiven Safe Mode erscheint vorher die
-  Bestätigung, mit **Cancel** als Vorauswahl.
-- **Ctrl+T** fokussiert außerhalb der Texteingabe das Traffic-Fenster.
+- Type text into the search field and press **Enter**. Only Enter sends the
+  search; there is no automatic search while typing and no polling.
+- **Esc** leaves text input, **/** opens it again. In the search field `q`,
+  `Q`, `c`, `d`, `r` etc. count as text; **Ctrl+C** still quits the app.
+- **↑/↓**, **PgUp/PgDn**, **Home/End** select a match or the search field.
+- **Enter** on a match triggers exactly that sample name. Spaces are
+  preserved. In safe mode, which is active by default, a confirmation appears
+  first, with **Cancel** preselected.
+- **Ctrl+T** focuses the traffic pane when text input is not active.
 
-Suchtext, Ergebnisse, leere Trefferlisten, laufende Anfragen und Fehler werden
-angezeigt. Es ist höchstens eine Anfrage gleichzeitig aktiv. Fehlgeschlagene
-Befehle werden nicht automatisch wiederholt. `--no-connect` deaktiviert den
-automatischen MQTT-Verbindungsaufbau, verhindert aber keine expliziten
-Soundboard-Anfragen. `--dry-run` verhindert auch AMQP-Zugriffe.
+The search text, results, empty result lists, running requests and errors are
+displayed. At most one request is active at a time. Failed commands are not
+retried automatically. `--no-connect` disables the automatic MQTT connection,
+but does not prevent explicit Soundboard requests. `--dry-run` also prevents
+AMQP access.
 
-## Verbindung
+## Connection
 
-| Option | Environment | Standard |
+| Option | Environment | Default |
 |---|---|---|
 | `--soundboard-amqp-url` | `SUBRAUMCTL_SOUNDBOARD_AMQP_URL` | `amqp://amqp.subraum.c3pb.de:5672/%2f` |
-| `--soundboard-timeout` | `SUBRAUMCTL_SOUNDBOARD_TIMEOUT` | 15 Sekunden (1–120) |
+| `--soundboard-timeout` | `SUBRAUMCTL_SOUNDBOARD_TIMEOUT` | 15 seconds (1–120) |
 
-Die Einstellungen sind unabhängig vom MQTT-Broker sowie den Heizungs- und
-Pizzamat-Endpunkten. Das Timeout umfasst Verbindungsaufbau, Publish und
-Suchantwort gemeinsam; das Schließen kann zusätzlich bis zu zwei Sekunden
-benötigen.
+These settings are independent of the MQTT broker and of the heating and
+Pizzamat endpoints. The timeout covers connecting, publishing and the search
+reply together; closing the connection can take up to two additional seconds.
 
-## EDI-Protokoll
+## EDI protocol
 
-Exchange `cmd`, Routing-Key `sobfind` bzw. `sob`:
+Exchange `cmd`, routing key `sobfind` or `sob`:
 
 ```json
-{"cmd":"sobfind","args":"Suchtext","user":"subraumctl","src":"subraumctl.recv.<private-queue>","dst":null}
+{"cmd":"sobfind","args":"search text","user":"subraumctl","src":"subraumctl.recv.<private-queue>","dst":null}
 ```
 
-Vor dem Publish wird eine private exklusive Auto-delete-Queue an Exchange
-`msg` gebunden. Die Antwortadresse ersetzt `recv` durch `send`. Antworten
-werden über Exchange und Routing-Key zugeordnet, nicht über das JSON-Feld
-`user`. Der String `msg` enthält die Kopfzeile `Matched <Zahl> files:` und
-anschließend einen Treffer pro Zeile (`\n`); die Kopfzeile und leere Zeilen
-werden übersprungen. Maximal 64 KiB pro Antwort und 500 Treffer werden
-akzeptiert; weitere Treffer werden sichtbar als gekürzt markiert.
+Before publishing, a private exclusive auto-delete queue is bound to exchange
+`msg`. The reply address replaces `recv` with `send`. Replies are matched by
+exchange and routing key, not by the JSON field `user`. The string `msg`
+contains the header line `Matched <number> files:` followed by one match per
+line (`\n`); the header line and empty lines are skipped. At most 64 KiB per
+reply and 500 matches are accepted; further matches are visibly marked as
+truncated.
 
-`sob` wartet nur auf Mandatory-Routing und die Publisher-Bestätigung des
-Brokers, nicht auf eine möglicherweise ausbleibende Dienstantwort. Die
-Bestätigung bedeutet **nicht**, dass ein Sample hörbar abgespielt wurde.
-Bei einem Timeout nach dem Publish kann der Befehl bereits ausgeführt worden
-sein — deshalb kein automatisches Replay.
+`sob` waits only for mandatory routing and the broker's publisher confirmation,
+not for a service reply that may never arrive. The confirmation does **not**
+mean that a sample was audibly played. After a timeout that follows the
+publish, the command may already have been executed — hence no automatic
+replay.
 
 ## Tests
 
-Tests decken Eingabevalidierung, EDI-Payloads, Antwortzuordnung und -grenzen,
-Dry-run ohne Netzwerk, Sucheingabe, Trefferwahl, Safe Mode und Darstellung ab.
-Die Protokolltests verwenden synthetische Antworten; ein Live-Test am
-Soundboard-Dienst ist nicht Bestandteil von `nix flake check`.
+Tests cover input validation, EDI payloads, reply matching and limits, dry run
+without network, search input, match selection, safe mode and rendering. The
+protocol tests use synthetic replies; a live test against the Soundboard
+service is not part of `nix flake check`.

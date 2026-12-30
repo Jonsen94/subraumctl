@@ -24,6 +24,29 @@ Rust CLI and keyboard-driven TUI for the subraum MQTT control system.
 
 [Strichliste 0.11.0 accounts, payments and transfers in the CLI, TUI and MCP](docs/strichliste.md)
 
+# MQTT commands
+
+Besides the feature-specific commands documented above, four commands talk to
+the MQTT broker directly. The broker is selected with `--broker` (or
+`SUBRAUMCTL_BROKER`); `subraumctl <command> --help` lists every option.
+
+| Command | Purpose |
+| --- | --- |
+| `status` | Connect, then print broker information and the alert condition |
+| `publish <topic> [payload]` | Publish an arbitrary message; `--payload-file <path>` reads the payload from a file, `--retain` sets the retain flag |
+| `subscribe <topic-filter>` | Print messages matching a topic filter; `--count <n>` stops after `n` messages (default 1, `0` means until the timeout) |
+| `monitor` | Stream decoded status topics; `--kind alert\|white-light\|smoothiesaur\|all` selects the group, `--duration <secs>` stops after that time |
+
+The global `--wait <secs>` option (default 3) is the timeout for `status` and
+`subscribe`.
+
+```sh
+subraumctl status
+subraumctl publish edi/cmd/dmx '{"args":"subraum.all rainbow"}'
+subraumctl subscribe 'smoothie/#' --count 0 --wait 30
+subraumctl monitor --kind smoothiesaur --duration 30
+```
+
 # Issues
 
 Issues are disabled. If you find an issue, send patches.
@@ -38,6 +61,29 @@ for its restricted MCP tools. Use `--no-default-features` to omit Strichliste.
 
 MCP server support is optional and disabled by default. Build with
 `--features mcp`, or `--features mcp,tui-mouse` to enable both features.
+
+# Local testing
+
+`cargo run --example fake_infra` starts loopback stand-ins for MQTT (with
+retained status topics), MPD, Strichliste, InfluxDB and the smoothiesaur command
+endpoint, and prints the flags that point `subraumctl` at them. Use it to try
+the CLI and TUI away from the space. The AMQP services (Heizung, Pizzamat,
+Soundboard) are not covered.
+
+`scripts/amqp-tests.sh` runs the ignored AMQP tests against a throwaway RabbitMQ
+container. It needs Docker, or Podman with `CONTAINER_RUNTIME=podman`; extra
+arguments are passed on to the test binaries.
+
+The render benchmarks are ignored tests that print frame times. Run them in
+release mode:
+
+```sh
+cargo test --release --all-features benchmark_ -- --ignored --nocapture
+```
+
+The regular test `render_stays_within_budget` fails when the median frame takes
+longer than 50 ms. Set `SUBRAUMCTL_RENDER_BUDGET_MS` to override that budget, for
+example on a slow or heavily loaded machine.
 
 # Release builds
 
