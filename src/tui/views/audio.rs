@@ -47,7 +47,7 @@ fn draw_maximum_toggle(frame: &mut Frame, area: Rect, app: &App) {
 fn draw_vertical_slider(
     frame: &mut Frame,
     area: Rect,
-    volume: u8,
+    volume: Option<u8>,
     focused: bool,
     expanded: bool,
     theme: &crate::color::Theme,
@@ -65,20 +65,23 @@ fn draw_vertical_slider(
         return;
     }
 
-    let label = Paragraph::new(format!("{volume}%"))
-        .alignment(Alignment::Center)
-        .style(
-            Style::default()
-                .fg(theme.accent)
-                .add_modifier(Modifier::BOLD),
-        );
+    // Unknown until a volume was set in this session.
+    let label =
+        Paragraph::new(volume.map_or_else(|| "?".to_string(), |volume| format!("{volume}%")))
+            .alignment(Alignment::Center)
+            .style(
+                Style::default()
+                    .fg(theme.accent)
+                    .add_modifier(Modifier::BOLD),
+            );
     let label_area = Rect::new(inner.x, inner.y, inner.width, 1);
     frame.render_widget(label, label_area);
 
     let track_y = inner.y.saturating_add(1);
     let track_height = inner.height.saturating_sub(1);
     let scale = if expanded { 200 } else { 100 };
-    let filled = (track_height as u32 * volume.min(scale) as u32 / scale as u32) as u16;
+    let filled =
+        (track_height as u32 * volume.unwrap_or(0).min(scale) as u32 / scale as u32) as u16;
     let filled_start = track_y + track_height.saturating_sub(filled);
     let track_style = Style::default().fg(theme.border);
     let fill_style = if focused {
@@ -136,14 +139,16 @@ fn draw_room(frame: &mut Frame, area: Rect, app: &App, index: usize, name: &str)
         &app.theme,
     );
 
-    let mute_label = if app.audio.muted[index] {
-        "[ MUTED ]"
-    } else {
-        "[ MUTE ]"
+    let muted = app.audio.muted[index];
+    let detached = app.audio.detached[index];
+    let mute_label = match muted {
+        Some(true) => "[ MUTED ]",
+        Some(false) => "[ MUTE ]",
+        None => "[ MUTE ? ]",
     };
     let mute_style = if focused_mute {
         selection_style(&app.theme)
-    } else if app.audio.muted[index] {
+    } else if muted == Some(true) {
         Style::default()
             .fg(app.theme.warning)
             .add_modifier(Modifier::BOLD)
@@ -159,28 +164,36 @@ fn draw_room(frame: &mut Frame, area: Rect, app: &App, index: usize, name: &str)
 
     let attach_style = if focused_attach {
         selection_style(&app.theme)
-    } else if !app.audio.detached[index] {
+    } else if detached == Some(false) {
         Style::default().fg(app.theme.success)
     } else {
         Style::default().fg(app.theme.muted)
     };
     let detach_style = if focused_detach {
         selection_style(&app.theme)
-    } else if app.audio.detached[index] {
+    } else if detached == Some(true) {
         Style::default().fg(app.theme.warning)
     } else {
         Style::default().fg(app.theme.muted)
     };
     frame.render_widget(
-        Paragraph::new("[A] Attach")
-            .alignment(Alignment::Center)
-            .style(attach_style),
+        Paragraph::new(if detached.is_none() {
+            "[a] Attach ?"
+        } else {
+            "[a] Attach"
+        })
+        .alignment(Alignment::Center)
+        .style(attach_style),
         parts[2],
     );
     frame.render_widget(
-        Paragraph::new("[D] Detach")
-            .alignment(Alignment::Center)
-            .style(detach_style),
+        Paragraph::new(if detached.is_none() {
+            "[d] Detach ?"
+        } else {
+            "[d] Detach"
+        })
+        .alignment(Alignment::Center)
+        .style(detach_style),
         parts[3],
     );
 }

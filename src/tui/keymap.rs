@@ -304,16 +304,16 @@ const CONTENT_AUDIO: &[KeyBinding] = &[
         action: "volume min/max",
     },
     KeyBinding {
-        keys: "↑ ↓ Enter",
-        action: "navigate/toggle max volume",
-    },
-    KeyBinding {
         keys: "digits",
         action: "set exact volume %",
     },
     KeyBinding {
-        keys: "A D",
+        keys: "a d",
         action: "attach/detach focused room",
+    },
+    KeyBinding {
+        keys: "A D",
+        action: "attach/detach all rooms",
     },
 ];
 

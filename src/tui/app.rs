@@ -331,12 +331,15 @@ pub struct SmoothieState {
     pub http_error: Option<String>,
 }
 
+/// There is no MQTT state topic for the audio rooms, so everything is unknown
+/// (`None`) until a command for it was published in this session.
 pub struct AudioState {
     pub focus: usize,
-    pub volumes: [u8; 4],
+    /// Slider positions; `None` until the user has chosen a volume.
+    pub volumes: [Option<u8>; 4],
     pub raise_maximum_volume: bool,
-    pub muted: [bool; 4],
-    pub detached: [bool; 4],
+    pub muted: [Option<bool>; 4],
+    pub detached: [Option<bool>; 4],
 }
 
 #[derive(Default)]
@@ -517,10 +520,10 @@ impl App {
             },
             audio: AudioState {
                 focus: 0,
-                volumes: [100; 4],
+                volumes: [None; 4],
                 raise_maximum_volume: false,
-                muted: [false; 4],
-                detached: [false; 4],
+                muted: [None; 4],
+                detached: [None; 4],
             },
             theme_view: ThemeViewState::default(),
             text_input: None,
@@ -1130,8 +1133,7 @@ impl App {
 
         if self.zone == FocusZone::Content
             && self.section == Section::Audio
-            && self.audio.focus % 4 >= 2
-            && matches!(key.code, KeyCode::Char('a' | 'd'))
+            && matches!(key.code, KeyCode::Char('a' | 'd' | 'A' | 'D'))
         {
             self.handle_audio_key(key);
             return;
@@ -1553,7 +1555,7 @@ impl App {
                             self.text_input = Some(state);
                             return;
                         }
-                        self.audio.volumes[room_index] = value;
+                        self.audio.volumes[room_index] = Some(value);
                         self.text_input = None;
                         self.request_command(ControlCommand::AudioVolume {
                             room,
@@ -2024,8 +2026,8 @@ impl App {
                 .iter_mut()
                 .enumerate()
                 .filter_map(|(index, volume)| {
-                    if *volume > 100 {
-                        *volume = 100;
+                    if volume.is_some_and(|volume| volume > 100) {
+                        *volume = Some(100);
                         Some(AudioRoom::ALL[index])
                     } else {
                         None
@@ -2038,113 +2040,95 @@ impl App {
         }
     }
 
-    fn adjust_audio_volume_up(&mut self, room: usize) {
-        self.audio.volumes[room] = self.audio.volumes[room]
-            .saturating_add(1)
-            .min(self.audio_volume_max());
+    /// Move a volume slider; an untouched slider starts at 100%.
+    fn adjust_audio_volume(&mut self, room: usize, up: bool) {
+        let current = self.audio.volumes[room].unwrap_or(100);
+        self.audio.volumes[room] = Some(if up {
+            current.saturating_add(1).min(self.audio_volume_max())
+        } else {
+            current.saturating_sub(1)
+        });
+    }
+
+    fn request_audio_detach(&mut self, rooms: &[AudioRoom], detached: bool) {
+        let commands: Vec<_> = rooms
+            .iter()
+            .map(|room| ControlCommand::AudioDetach {
+                room: *room,
+                detached,
+            })
+            .collect();
+        match commands.as_slice() {
+            [command] => self.request_command(command.clone()),
+            _ => self.request_commands(
+                format!(
+                    "audio {} all rooms",
+                    if detached { "detach" } else { "attach" }
+                ),
+                &commands,
+            ),
+        }
     }
 
     fn handle_audio_key(&mut self, key: KeyEvent) {
         let toggle_index = AudioRoom::ALL.len() * 4;
-        match key.code {
-            KeyCode::Up => {
+        // The focused room, unless the maximum-volume toggle has the focus.
+        let room_index = (self.audio.focus < toggle_index).then_some(self.audio.focus / 4);
+        let volume_room = room_index.filter(|_| self.audio.focus.is_multiple_of(4));
+        match (key.code, room_index, volume_room) {
+            (KeyCode::Up, ..) => {
                 self.audio.focus = self.audio.focus.checked_sub(1).unwrap_or(toggle_index);
             }
-            KeyCode::Down => self.audio.focus = (self.audio.focus + 1) % (toggle_index + 1),
-            KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') | KeyCode::Enter
-                if self.audio.focus == toggle_index =>
-            {
+            (KeyCode::Down, ..) => self.audio.focus = (self.audio.focus + 1) % (toggle_index + 1),
+            (KeyCode::Char('A' | 'D'), ..) => {
+                self.request_audio_detach(&AudioRoom::ALL, key.code == KeyCode::Char('D'));
+            }
+            (KeyCode::Char('a' | 'd'), Some(room), _) => {
+                self.request_audio_detach(&[AudioRoom::ALL[room]], key.code == KeyCode::Char('d'));
+            }
+            (KeyCode::Char('a' | 'd'), None, _) => {
+                self.set_status(
+                    "select a room first (A/D attach/detach all rooms)",
+                    StatusKind::Info,
+                );
+            }
+            (KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') | KeyCode::Enter, None, _) => {
                 self.toggle_audio_maximum();
             }
-            KeyCode::Left if self.audio.focus < 16 && self.audio.focus.is_multiple_of(4) => {
-                let room = self.audio.focus / 4;
-                self.audio.volumes[room] = self.audio.volumes[room].saturating_sub(1);
+            (KeyCode::Left | KeyCode::Char('-'), _, Some(room)) => {
+                self.adjust_audio_volume(room, false);
             }
-            KeyCode::Right if self.audio.focus < 16 && self.audio.focus.is_multiple_of(4) => {
-                let room = self.audio.focus / 4;
-                self.adjust_audio_volume_up(room);
+            (KeyCode::Right | KeyCode::Char('+' | '='), _, Some(room)) => {
+                self.adjust_audio_volume(room, true);
             }
-            KeyCode::Home if self.audio.focus < 16 && self.audio.focus.is_multiple_of(4) => {
-                let room = self.audio.focus / 4;
-                self.audio.volumes[room] = 0;
+            (KeyCode::Home, _, Some(room)) => self.audio.volumes[room] = Some(0),
+            (KeyCode::End, _, Some(room)) => {
+                self.audio.volumes[room] = Some(self.audio_volume_max());
             }
-            KeyCode::End if self.audio.focus < 16 && self.audio.focus.is_multiple_of(4) => {
-                let room = self.audio.focus / 4;
-                self.audio.volumes[room] = self.audio_volume_max();
-            }
-            KeyCode::Char(' ') | KeyCode::Enter
-                if self.audio.focus < 16 && self.audio.focus.is_multiple_of(4) =>
-            {
-                let room_index = self.audio.focus / 4;
-                self.request_command(ControlCommand::AudioVolume {
-                    room: AudioRoom::ALL[room_index],
-                    percent: self.audio.volumes[room_index],
-                });
-            }
-            KeyCode::Char(' ') | KeyCode::Enter if self.audio.focus < 16 => {
-                let room_index = self.audio.focus / 4;
-                let control = self.audio.focus % 4;
+            (KeyCode::Char(' ') | KeyCode::Enter, Some(room_index), _) => {
                 let room = AudioRoom::ALL[room_index];
-                match control {
-                    0 => self.request_command(ControlCommand::AudioVolume {
-                        room,
-                        percent: self.audio.volumes[room_index],
-                    }),
+                match self.audio.focus % 4 {
+                    0 => match self.audio.volumes[room_index] {
+                        Some(percent) => {
+                            self.request_command(ControlCommand::AudioVolume { room, percent });
+                        }
+                        None => self
+                            .set_status("choose a volume first (← → or digits)", StatusKind::Info),
+                    },
                     1 => {
-                        let muted = !self.audio.muted[room_index];
+                        // An unknown state is treated as unmuted, so the first
+                        // press mutes.
+                        let muted = !self.audio.muted[room_index].unwrap_or(false);
                         self.request_command(ControlCommand::AudioMute { room, muted });
                     }
-                    2 | 3 => {
-                        let detached = control == 3;
-                        if self.audio.detached[room_index] != detached {
-                            self.request_command(ControlCommand::AudioDetach { room, detached });
-                        }
-                    }
-                    _ => {}
+                    control => self.request_audio_detach(&[room], control == 3),
                 }
             }
-            KeyCode::Char('a') if self.audio.focus < 16 => {
-                let index = self.audio.focus / 4;
-                if self.audio.detached[index] {
-                    self.audio.detached[index] = false;
-                    self.request_command(ControlCommand::AudioDetach {
-                        room: AudioRoom::ALL[index],
-                        detached: false,
-                    });
-                }
-            }
-            KeyCode::Char('d') | KeyCode::Char('D') if self.audio.focus < 16 => {
-                let index = self.audio.focus / 4;
-                if !self.audio.detached[index] {
-                    self.audio.detached[index] = true;
-                    self.request_command(ControlCommand::AudioDetach {
-                        room: AudioRoom::ALL[index],
-                        detached: true,
-                    });
-                }
-            }
-            KeyCode::Char('+') | KeyCode::Char('=')
-                if self.audio.focus < 16 && self.audio.focus.is_multiple_of(4) =>
-            {
-                let index = self.audio.focus / 4;
-                self.adjust_audio_volume_up(index);
-            }
-            KeyCode::Char('-') if self.audio.focus < 16 && self.audio.focus.is_multiple_of(4) => {
-                let index = self.audio.focus / 4;
-                self.audio.volumes[index] = self.audio.volumes[index].saturating_sub(1);
-            }
-            KeyCode::Char(ch)
-                if ch.is_ascii_digit()
-                    && self.audio.focus < 16
-                    && self.audio.focus.is_multiple_of(4) =>
-            {
+            (KeyCode::Char(ch), _, Some(room)) if ch.is_ascii_digit() => {
                 let mut input = Input::default();
                 input.handle_event(&Event::Key(key));
                 self.text_input = Some(TextInputState {
-                    mode: TextInputMode::ExactAudioVolume {
-                        room: self.audio.focus / 4,
-                        input,
-                    },
+                    mode: TextInputMode::ExactAudioVolume { room, input },
                 });
             }
             _ => {}
@@ -2408,13 +2392,23 @@ impl App {
     }
 
     fn request_command(&mut self, command: ControlCommand) {
-        let actions = match command.expand(&self.options.smoothie_url) {
-            Ok(actions) => actions,
-            Err(err) => {
-                self.set_status(format!("error: {err}"), StatusKind::Error);
-                return;
+        let description = command.description();
+        self.request_commands(description, &[command]);
+    }
+
+    /// Request several commands as one batch: in safe mode they share a single
+    /// confirmation and are all sent on confirm, or none on cancel.
+    fn request_commands(&mut self, description: String, commands: &[ControlCommand]) {
+        let mut actions = Vec::new();
+        for command in commands {
+            match command.expand(&self.options.smoothie_url) {
+                Ok(expanded) => actions.extend(expanded),
+                Err(err) => {
+                    self.set_status(format!("error: {err}"), StatusKind::Error);
+                    return;
+                }
             }
-        };
+        }
 
         let has_mqtt = actions
             .iter()
@@ -2438,9 +2432,9 @@ impl App {
         if self.safe_mode {
             self.popup = Some(Popup::ConfirmCommand {
                 pending: PendingCommand::Device {
-                    description: command.description(),
+                    description,
                     actions,
-                    destructive: command.destructive(),
+                    destructive: commands.iter().any(ControlCommand::destructive),
                 },
                 selected: ConfirmChoice::Cancel,
             });
@@ -2450,12 +2444,11 @@ impl App {
         self.send_actions(actions);
     }
 
-    fn apply_audio_action_state(&mut self, action: &Action) {
-        let Action::Publish { topic, payload, .. } = action else {
-            return;
-        };
+    /// Record what an audio command set. Called once the broker accepted the
+    /// publish (or, in dry-run, when it would have been sent).
+    fn apply_audio_state(&mut self, topic: &str, payload: &str) {
         let is_audio_topic = matches!(
-            topic.as_str(),
+            topic,
             TOPIC_AUDIO_MUTE
                 | TOPIC_AUDIO_UNMUTE
                 | TOPIC_AUDIO_DETACH
@@ -2481,11 +2474,11 @@ impl App {
             return;
         };
         let index = room.index();
-        match topic.as_str() {
-            TOPIC_AUDIO_MUTE => self.audio.muted[index] = true,
-            TOPIC_AUDIO_UNMUTE => self.audio.muted[index] = false,
-            TOPIC_AUDIO_DETACH => self.audio.detached[index] = true,
-            TOPIC_AUDIO_ATTACH => self.audio.detached[index] = false,
+        match topic {
+            TOPIC_AUDIO_MUTE => self.audio.muted[index] = Some(true),
+            TOPIC_AUDIO_UNMUTE => self.audio.muted[index] = Some(false),
+            TOPIC_AUDIO_DETACH => self.audio.detached[index] = Some(true),
+            TOPIC_AUDIO_ATTACH => self.audio.detached[index] = Some(false),
             TOPIC_AUDIO_VOLUME => {
                 if let Some(percent) = args
                     .split_whitespace()
@@ -2494,11 +2487,11 @@ impl App {
                     .and_then(|value| value.parse::<u8>().ok())
                     .filter(|value| *value <= 200)
                 {
-                    self.audio.volumes[index] = if self.audio.raise_maximum_volume {
+                    self.audio.volumes[index] = Some(if self.audio.raise_maximum_volume {
                         percent
                     } else {
                         percent.min(100)
-                    };
+                    });
                 }
             }
             _ => {}
@@ -2512,7 +2505,9 @@ impl App {
         let count = actions.len();
         if self.options.dry_run {
             for action in &actions {
-                self.apply_audio_action_state(action);
+                if let Action::Publish { topic, payload, .. } = action {
+                    self.apply_audio_state(topic, payload);
+                }
                 self.traffic.push(TrafficEntry::from_action(
                     action,
                     TrafficDirection::Dry,
@@ -2524,7 +2519,6 @@ impl App {
         }
 
         for action in actions {
-            self.apply_audio_action_state(&action);
             match action {
                 Action::Publish {
                     topic,
@@ -2626,6 +2620,7 @@ impl App {
                         self.outlets.last_sent[index] = Some(on);
                     }
                 }
+                self.apply_audio_state(&topic, &payload);
                 if let Some(id) = topic.strip_prefix(TOPIC_WHITE_LIGHT_REQUEST_PREFIX) {
                     if let (Some(index), Some(levels)) = (
                         white_light::index_of(id),
@@ -2946,34 +2941,37 @@ mod tests {
     }
 
     #[test]
-    fn audio_mixer_defaults_to_full_volume_and_has_four_room_strips() {
-        let app = audio_test_app();
-        assert_eq!(app.audio.volumes, [100; 4]);
+    fn audio_state_is_unknown_until_set() {
+        let mut app = audio_test_app();
+        assert_eq!(app.audio.volumes, [None; 4]);
+        assert_eq!(app.audio.muted, [None; 4]);
+        assert_eq!(app.audio.detached, [None; 4]);
         assert!(!app.audio.raise_maximum_volume);
+        assert!(testing::screen(&mut app, 100, 30).contains('?'));
 
-        assert_eq!(app.audio.muted, [false; 4]);
-        assert_eq!(app.audio.detached, [false; 4]);
-        assert_eq!(AudioRoom::ALL.len(), 4);
+        // Sending an unset volume is refused; moving the slider starts at 100%.
+        testing::press(&mut app, KeyCode::Enter);
+        assert_eq!(app.traffic.len(), 0);
+        testing::press(&mut app, KeyCode::Left);
+        assert_eq!(app.audio.volumes[0], Some(99));
     }
 
     #[test]
-    fn audio_attach_detach_shortcuts_target_the_focused_room() {
+    fn audio_attach_detach_shortcuts_work_from_every_control_of_the_room() {
         let mut app = audio_test_app();
-        app.audio.focus = AudioRoom::Elab.index() * 4 + 2;
-
-        app.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
-        assert!(app.audio.detached[AudioRoom::Elab.index()]);
+        // Volume slider focused: `d` detaches the room instead of disconnecting.
+        app.audio.focus = AudioRoom::Elab.index() * 4;
+        testing::press(&mut app, KeyCode::Char('d'));
+        assert_eq!(app.audio.detached[AudioRoom::Elab.index()], Some(true));
         assert!(app.connection.is_connected());
         let entries = app.traffic.filtered(Section::Audio);
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].target, crate::action::TOPIC_AUDIO_DETACH);
         assert_eq!(entries[0].payload, r#"{"args":"elab","user":"subraumctl"}"#);
 
-        app.audio.focus = AudioRoom::Hack.index() * 4 + 3;
-        app.audio.detached[AudioRoom::Hack.index()] = true;
-        app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
-        assert!(!app.audio.detached[AudioRoom::Hack.index()]);
-        assert!(app.connection.is_connected());
+        app.audio.focus = AudioRoom::Hack.index() * 4 + 1;
+        testing::press(&mut app, KeyCode::Char('a'));
+        assert_eq!(app.audio.detached[AudioRoom::Hack.index()], Some(false));
         let entries = app.traffic.filtered(Section::Audio);
         assert_eq!(entries.len(), 2);
         assert_eq!(entries[1].target, crate::action::TOPIC_AUDIO_ATTACH);
@@ -2981,19 +2979,40 @@ mod tests {
     }
 
     #[test]
-    fn attach_shortcut_does_not_disconnect_when_audio_control_is_focused() {
-        let mut app = audio_test_app();
-        app.audio.focus = AudioRoom::Hack.index() * 4 + 2;
-        app.audio.detached[AudioRoom::Hack.index()] = true;
+    fn detach_all_is_one_confirmation_and_state_follows_the_publish() {
+        let testing::Harness {
+            mut app, mut mqtt, ..
+        } = testing::harness(testing::options(TuiView::Audio));
+        app.connection = ConnectionState::Connected {
+            since: Instant::now(),
+        };
 
-        app.handle_key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE));
-        assert!(app.connection.is_connected());
-        assert!(!app.audio.detached[AudioRoom::Hack.index()]);
-        assert_eq!(app.traffic.len(), 1);
-        assert_eq!(
-            app.traffic.filtered(Section::Audio)[0].target,
-            crate::action::TOPIC_AUDIO_ATTACH
-        );
+        testing::press(&mut app, KeyCode::Char('D'));
+        let Some(Popup::ConfirmCommand {
+            pending: PendingCommand::Device { actions, .. },
+            ..
+        }) = &app.popup
+        else {
+            panic!("expected one confirmation for all rooms");
+        };
+        assert_eq!(actions.len(), AudioRoom::ALL.len());
+        assert!(mqtt.try_recv().is_err());
+
+        testing::press(&mut app, KeyCode::Char('y'));
+        let mut published = Vec::new();
+        while let Ok(MqttCommand::Publish { topic, payload, .. }) = mqtt.try_recv() {
+            published.push((topic, payload));
+        }
+        assert_eq!(published.len(), AudioRoom::ALL.len());
+        // Nothing is shown as detached before the broker accepted the publish.
+        assert_eq!(app.audio.detached, [None; 4]);
+        let (topic, payload) = published.remove(0);
+        app.handle_mqtt_event(MqttEvent::Published {
+            topic,
+            payload,
+            retain: false,
+        });
+        assert_eq!(app.audio.detached, [Some(true), None, None, None]);
     }
 
     #[test]
@@ -3011,7 +3030,7 @@ mod tests {
         ));
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
 
-        assert_eq!(app.audio.volumes[AudioRoom::Cook.index()], 150);
+        assert_eq!(app.audio.volumes[AudioRoom::Cook.index()], Some(150));
         let entries = app.traffic.filtered(Section::Audio);
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].target, crate::action::TOPIC_AUDIO_VOLUME);
@@ -3025,12 +3044,12 @@ mod tests {
     fn disabling_raised_maximum_clamps_all_rooms_back_to_100() {
         let mut app = audio_test_app();
         app.audio.raise_maximum_volume = true;
-        app.audio.volumes = [150, 100, 200, 99];
+        app.audio.volumes = [Some(150), Some(100), Some(200), None];
         app.audio.focus = AudioRoom::ALL.len() * 4;
 
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
 
-        assert_eq!(app.audio.volumes, [100, 100, 100, 99]);
+        assert_eq!(app.audio.volumes, [Some(100), Some(100), Some(100), None]);
         assert!(!app.audio.raise_maximum_volume);
         let entries = app.traffic.filtered(Section::Audio);
         assert_eq!(entries.len(), 2);
@@ -3049,11 +3068,11 @@ mod tests {
         let mut app = audio_test_app();
         let room = AudioRoom::Hack.index();
         app.audio.focus = room * 4;
-        app.audio.volumes[room] = 99;
+        app.audio.volumes[room] = Some(99);
 
         app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
         app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
-        assert_eq!(app.audio.volumes[room], 100);
+        assert_eq!(app.audio.volumes[room], Some(100));
         assert!(!app.audio.raise_maximum_volume);
         assert_eq!(app.traffic.filtered(Section::Audio).len(), 0);
 
@@ -3062,16 +3081,16 @@ mod tests {
         assert!(app.audio.raise_maximum_volume);
         app.audio.focus = room * 4;
         app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
-        assert_eq!(app.audio.volumes[room], 101);
+        assert_eq!(app.audio.volumes[room], Some(101));
         app.audio.focus = AudioRoom::ALL.len() * 4;
         app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         assert!(!app.audio.raise_maximum_volume);
-        assert_eq!(app.audio.volumes[room], 100);
+        assert_eq!(app.audio.volumes[room], Some(100));
 
         app.audio.focus = room * 4;
-        app.audio.volumes[room] = 100;
+        app.audio.volumes[room] = Some(100);
         app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
-        assert_eq!(app.audio.volumes[room], 100);
+        assert_eq!(app.audio.volumes[room], Some(100));
     }
 
     #[test]

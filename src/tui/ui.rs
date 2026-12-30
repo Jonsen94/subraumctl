@@ -289,19 +289,21 @@ fn draw_status(frame: &mut Frame, area: Rect, app: &App) {
 }
 
 fn draw_footer(frame: &mut Frame, area: Rect, app: &App) {
-    let first = bindings_line(keymap::global_bindings(), &app.theme);
-    #[cfg(feature = "strichliste")]
-    let first = if app.section == Section::Strichliste && app.zone == FocusZone::Content {
-        let mut bindings = keymap::global_bindings().to_vec();
-        for binding in &mut bindings {
-            if binding.keys == "c/d/r" {
-                binding.keys = "c/d";
-            }
-        }
-        bindings_line(&bindings, &app.theme)
-    } else {
-        first
+    // Sections that reuse a connection shortcut for themselves do not
+    // advertise it as a global one.
+    let connection_keys = match (app.zone, app.section) {
+        (FocusZone::Content, Section::Audio) => "c/r",
+        #[cfg(feature = "strichliste")]
+        (FocusZone::Content, Section::Strichliste) => "c/d",
+        _ => "c/d/r",
     };
+    let mut bindings = keymap::global_bindings().to_vec();
+    for binding in &mut bindings {
+        if binding.keys == "c/d/r" {
+            binding.keys = connection_keys;
+        }
+    }
+    let first = bindings_line(&bindings, &app.theme);
     let context = if app.zone == FocusZone::Content {
         keymap::section_bindings(app.section)
     } else {
