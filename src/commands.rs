@@ -1178,12 +1178,17 @@ fn apply_theme_color(
 }
 
 fn render_man(args: ManArgs) -> Result<()> {
-    let command = Cli::command();
+    // `build` propagates the global options into every subcommand's page.
+    let mut command = Cli::command();
+    command.build();
 
     if let Some(name) = args.name {
         let subcommand = command
             .get_subcommands()
-            .find(|subcommand| subcommand.get_name() == name.as_str())
+            .find(|subcommand| {
+                subcommand.get_name() == name.as_str()
+                    || subcommand.get_all_aliases().any(|alias| alias == name)
+            })
             .ok_or_else(|| eyre!("unknown subcommand '{name}'"))?;
         let buffer = render_man_page(subcommand)?;
         if let Some(directory) = args.output_dir {
