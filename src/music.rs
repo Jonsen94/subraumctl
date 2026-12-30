@@ -24,6 +24,23 @@ const MAX_RESPONSE_LINES: usize = 4096;
 const MAX_LINE_BYTES: usize = 8192;
 const MAX_PLAYLIST_BYTES: usize = 64 * 1024;
 
+/// Failure classes that callers may need to tell apart. The messages are for
+/// the local user and may name the endpoint; MCP maps the variant to a fixed
+/// text instead of forwarding them.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("MPD connection to {address} timed out")]
+    ConnectTimeout { address: String },
+    #[error("MPD connection to {address} failed: {detail}")]
+    Connect { address: String, detail: String },
+    #[error("MPD {0} timed out")]
+    Timeout(&'static str),
+    #[error("MPD rejected the command: {0}")]
+    Rejected(String),
+    #[error("{0}")]
+    Playlist(String),
+}
+
 #[derive(Clone)]
 pub struct Options {
     pub address: String,
@@ -611,7 +628,11 @@ pub async fn execute(options: &Options, request: &Request, dry_run: bool) -> Res
     // MPD does not reliably expand remote playlist files. Resolve .pls/.m3u
     // URLs here and add the direct stream instead.
     let station_uri = match request {
-        Request::Station(id) => Some(resolve_playlist_uri(options, id.station().uri).await?),
+        Request::Station(id) => Some(
+            resolve_playlist_uri(options, id.station().uri)
+                .await
+                .map_err(|error| Error::Playlist(error.to_string()))?,
+        ),
         _ => None,
     };
     let mut connection = Connection::connect(options).await?;
@@ -806,14 +827,19 @@ impl Connection {
         let address = normalize_address(&options.address)?;
         let stream = timeout(options.timeout, TcpStream::connect(&address))
             .await
-            .map_err(|_| eyre!("MPD connection to {address} timed out"))?
+            .map_err(|_| Error::ConnectTimeout {
+                address: address.clone(),
+            })?
             .map_err(|error| {
                 let hint = if address.starts_with("0.0.0.0:") || address.starts_with("[::]:") {
                     " (0.0.0.0 is MPD's bind address, not a remote host; use its name or LAN IP)"
                 } else {
                     ""
                 };
-                eyre!("MPD connection to {address} failed: {error}{hint}")
+                Error::Connect {
+                    address: address.clone(),
+                    detail: format!("{error}{hint}"),
+                }
             })?;
         stream.set_nodelay(true)?;
         let (read, write) = stream.into_split();
@@ -855,7 +881,7 @@ impl Connection {
             self.writer.write_all(format!("{command}\n").as_bytes()),
         )
         .await
-        .map_err(|_| eyre!("MPD write timed out"))??;
+        .map_err(|_| Error::Timeout("write"))??;
         self.read_response().await
     }
 
@@ -870,7 +896,7 @@ impl Connection {
                 return Ok(lines);
             }
             if let Some(error) = line.strip_prefix("ACK ") {
-                return Err(eyre!("MPD rejected the command: {error}"));
+                return Err(Error::Rejected(error.to_string()).into());
             }
             ensure!(
                 lines.len() < MAX_RESPONSE_LINES,
@@ -884,7 +910,7 @@ impl Connection {
         let mut line = String::new();
         let read = timeout(self.timeout, self.reader.read_line(&mut line))
             .await
-            .map_err(|_| eyre!("MPD read timed out"))??;
+            .map_err(|_| Error::Timeout("read"))??;
         if read == 0 {
             return Ok(None);
         }

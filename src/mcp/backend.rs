@@ -1,4 +1,9 @@
 //! Device IO for MCP. No terminal output or backend response bodies are returned.
+//!
+//! Errors reach the model as fixed texts without endpoints, credentials or
+//! library messages. The AMQP, InfluxDB and Strichliste transports already
+//! produce such texts; everything else is mapped here and the detail goes to
+//! the local log only.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -69,6 +74,54 @@ pub(super) trait Backend: Send + Sync + 'static {
         snapshot: Snapshot,
         context: RequestContext<RoleServer>,
     ) -> impl Future<Output = Result<Value>> + Send;
+}
+
+/// Log the detailed error locally and return a fixed text for the model.
+fn redacted(error: impl std::fmt::Display, public: &'static str) -> eyre::Report {
+    tracing::warn!("MCP backend error ({public}): {error:#}");
+    eyre!(public)
+}
+
+fn music_error(error: eyre::Report) -> eyre::Report {
+    use crate::music::Error;
+    let public = match error.downcast_ref::<Error>() {
+        Some(Error::ConnectTimeout { .. }) => "MPD connection timed out",
+        Some(Error::Connect { .. }) => "MPD connection failed",
+        Some(Error::Timeout(_)) => "MPD did not answer in time; the command may have been applied",
+        Some(Error::Rejected(_)) => "MPD rejected the command",
+        Some(Error::Playlist(_)) => "station playlist could not be resolved",
+        None => "music request failed",
+    };
+    redacted(error, public)
+}
+
+const MAX_REPLY_CHARS: usize = 4000;
+const MAX_FIELD_CHARS: usize = 300;
+
+/// Text from other services is untrusted: keep line breaks, drop every other
+/// control character and cut it to `max` characters.
+fn bounded_text(text: &str, max: usize) -> String {
+    let mut clean: String = text
+        .chars()
+        .filter(|c| *c == '\n' || !c.is_control())
+        .take(max + 1)
+        .collect();
+    if clean.chars().count() > max {
+        clean.pop();
+        clean.push_str(" […truncated]");
+    }
+    clean
+}
+
+fn bound_strings(value: &mut Value, max: usize) {
+    match value {
+        Value::String(text) => *text = bounded_text(text, max),
+        Value::Array(items) => items.iter_mut().for_each(|item| bound_strings(item, max)),
+        Value::Object(fields) => fields
+            .values_mut()
+            .for_each(|item| bound_strings(item, max)),
+        _ => {}
+    }
 }
 
 pub(super) struct DeviceBackend {
@@ -242,13 +295,18 @@ impl Backend for DeviceBackend {
         ensure!(!context.ct.is_cancelled(), "request cancelled");
         // Finish the bounded exchange and remove its private reply queue even if
         // the caller cancels after submission. Never replay order mutations.
-        crate::pizzamat::transport::execute_with(
+        let mut reply = crate::pizzamat::transport::execute_with(
             &self.pizzamat_edi,
             &self.pizzamat,
             &request,
             self.dry_run,
         )
-        .await
+        .await?;
+        // The reply is free text written by Pizzamat and its users.
+        if let Some(message) = reply.get_mut("message") {
+            bound_strings(message, MAX_REPLY_CHARS);
+        }
+        Ok(reply)
     }
 
     async fn music(
@@ -263,9 +321,13 @@ impl Backend for DeviceBackend {
         ensure!(!context.ct.is_cancelled(), "request cancelled");
         // MPD operations are bounded commands; finish the exchange before the
         // caller can observe cancellation, never replay a mutation.
-        crate::music::execute(&self.music, &request, self.dry_run)
+        let mut reply = crate::music::execute(&self.music, &request, self.dry_run)
             .await
             .map(|outcome| outcome.json())
+            .map_err(music_error)?;
+        // Titles and stream names come from MPD and the played stream.
+        bound_strings(&mut reply, MAX_FIELD_CHARS);
+        Ok(reply)
     }
 
     async fn snapshot(
@@ -285,15 +347,15 @@ impl Backend for DeviceBackend {
         tokio::task::spawn_blocking(move || -> Result<Value> {
             let _guard = guard;
             ensure!(!context.ct.is_cancelled(), "request cancelled");
-            let mut client =
-                mqtt::connect_once(&options).map_err(|_| eyre!("MQTT connection failed"))?;
+            let mut client = mqtt::connect_once(&options)
+                .map_err(|error| redacted(error, "MQTT connection failed"))?;
             client.set_timeout(Duration::from_secs(5));
             let receiver = client.start_consuming();
             let topics = snapshot.topics();
             let result = (|| {
                 client
                     .subscribe_many_same_qos(&topics, 0)
-                    .map_err(|_| eyre!("MQTT subscription failed"))?;
+                    .map_err(|error| redacted(error, "MQTT subscription failed"))?;
                 let deadline = std::time::Instant::now() + wait;
                 let mut messages = std::collections::HashMap::new();
                 let mut received = 0;
@@ -351,8 +413,8 @@ impl Backend for DeviceBackend {
             tokio::task::spawn_blocking(move || -> Result<()> {
                 let _guard = guard;
                 ensure!(!context.ct.is_cancelled(), "request cancelled");
-                let mut client =
-                    mqtt::connect_once(&options).map_err(|_| eyre!("MQTT connection failed"))?;
+                let mut client = mqtt::connect_once(&options)
+                    .map_err(|error| redacted(error, "MQTT connection failed"))?;
                 client.set_timeout(Duration::from_secs(5));
                 let result = (|| {
                     for action in actions {
@@ -366,9 +428,10 @@ impl Backend for DeviceBackend {
                             retain,
                         } = action
                         {
-                            mqtt::publish(&client, &topic, &payload, retain).map_err(|_| {
-                                eyre!(
-                                    "MQTT publish failed; earlier actions may have been submitted"
+                            mqtt::publish(&client, &topic, &payload, retain).map_err(|error| {
+                                redacted(
+                                    error,
+                                    "MQTT publish failed; earlier actions may have been submitted",
                                 )
                             })?;
                         }
@@ -394,7 +457,7 @@ impl Backend for DeviceBackend {
                     .body(body)
                     .send()
                     .await
-                    .map_err(|_| eyre!("device HTTP request failed"))?;
+                    .map_err(|error| redacted(error, "device HTTP request failed"))?;
                 ensure!(
                     response.status().is_success(),
                     "device HTTP command rejected"
@@ -402,5 +465,25 @@ impl Backend for DeviceBackend {
             }
         }
         Ok(json!({"dry_run": false, "actions": count, "submitted": true}))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn foreign_text_is_bounded_and_loses_control_characters() {
+        assert_eq!(
+            bounded_text("alice: pizza\r\n\u{1b}[31mbob\u{7}: pasta\t", 100),
+            "alice: pizza\n[31mbob: pasta"
+        );
+        let long = bounded_text(&"ä".repeat(5000), MAX_REPLY_CHARS);
+        assert!(long.starts_with("ää") && long.ends_with(" […truncated]"));
+        assert_eq!(long.chars().count(), MAX_REPLY_CHARS + 13);
+        let mut status = json!({"title": "x".repeat(400), "volume": 40});
+        bound_strings(&mut status, MAX_FIELD_CHARS);
+        assert_eq!(status["title"].as_str().unwrap().len(), 300 + 15);
+        assert_eq!(status["volume"], 40);
     }
 }

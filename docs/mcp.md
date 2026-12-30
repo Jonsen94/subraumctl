@@ -16,7 +16,8 @@ Allowed status fields still describe the space; set their groups to `x` if that
 information should not be shared.
 
 Pizzamat reads return the ordering service's text replies, including participant
-names and food choices. It uses a separate AMQP endpoint and Pizzamat order identity;
+names and food choices. This free text is cut to 4000 characters and loses
+control characters other than line breaks; MPD titles are bounded the same way. It uses a separate AMQP endpoint and Pizzamat order identity;
 see [Pizzamat setup and tools](pizzamat.md). `pizzamat = "x"` disables this group.
 
 **Every group is read-only by default.** A write tool exists only when its group
@@ -173,5 +174,7 @@ values are `null`, malformed numeric/boolean readings are `null`, and unknown
 alert conditions become `unknown`. MQTT sessions are always clean; MCP rejects
 `--no-clean-session` to prevent inherited subscriptions. Device IO is serialized.
 Write success means submitted, not confirmed physical state; a failed/cancelled
-multi-cell write may have submitted earlier actions. Backend errors omit raw
-details so an MCP client cannot obtain them by provoking failures.
+multi-cell write may have submitted earlier actions. Backend errors are fixed
+texts such as `MPD connection failed`, without addresses, credentials or library
+messages, so an MCP client cannot obtain them by provoking failures. The detail
+is logged to stderr at `warn` level for the operator.
