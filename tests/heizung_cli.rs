@@ -34,9 +34,10 @@ fn dry_runs_validate_and_preview_without_connecting() {
             String::from_utf8_lossy(&output.stderr)
         );
         let value: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(value["args"], wire);
-        assert_eq!(value["submitted"], false);
         assert_eq!(value["dry_run"], true);
+        assert_eq!(value["transport"], "amqp");
+        assert_eq!(value["target"], "cmd/heizung");
+        assert_eq!(value["payload"]["args"], wire);
         assert!(!String::from_utf8_lossy(&output.stdout).contains("PRIVATE"));
     }
     for args in [

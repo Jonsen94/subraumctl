@@ -20,7 +20,7 @@ use crate::cli::{
 use crate::color::{Theme, ThemeRole, parse_color};
 use crate::decode::{parse_alert, parse_bool};
 use crate::mqtt::{self, MqttOptions};
-use crate::output;
+use crate::output::{self, DryRun};
 use crate::smoothiesaur::{
     FLOW_TOPIC, LASER_TOPIC, RELAY_TOPIC_PREFIX, SAFETY_TOPIC, SmoothieStatus, TEMP_TOPICS,
 };
@@ -123,19 +123,11 @@ async fn climate(global: &GlobalArgs, command: crate::cli::ClimateCommand) -> Re
         watch,
         interval,
     } = command;
-    if global.dry_run {
-        let preview = crate::climate::preview(mode, crate::influx::now_ms()?);
-        if global.json {
-            println!("{preview}");
-        } else if !global.quiet {
-            println!(
-                "dry-run: InfluxDB climate {}",
-                preview["query"].as_str().unwrap()
-            );
-        }
-        return Ok(());
-    }
     let options = crate::influx::Options::from_global(global);
+    if global.dry_run {
+        let query = crate::climate::query(mode, crate::influx::now_ms()?);
+        return influx_dry_run(global, &options, crate::climate::DATABASE, &query);
+    }
     let shutdown = tokio::signal::ctrl_c();
     tokio::pin!(shutdown);
     loop {
@@ -180,25 +172,31 @@ async fn climate(global: &GlobalArgs, command: crate::cli::ClimateCommand) -> Re
     }
 }
 
+fn influx_dry_run(
+    global: &GlobalArgs,
+    options: &crate::influx::Options,
+    database: &str,
+    query: &str,
+) -> Result<()> {
+    DryRun::http(
+        "GET",
+        &options.url,
+        serde_json::json!({"db": database, "q": query, "epoch": "ms"}),
+    )
+    .print(global.json, global.quiet)
+}
+
 async fn power(global: &GlobalArgs, command: crate::cli::PowerCommand) -> Result<()> {
     let crate::cli::PowerCommand::Status {
         mode,
         watch,
         interval,
     } = command;
-    if global.dry_run {
-        let preview = crate::power::preview(mode, crate::influx::now_ms()?);
-        if global.json {
-            println!("{preview}");
-        } else if !global.quiet {
-            println!(
-                "dry-run: InfluxDB power {}",
-                preview["query"].as_str().unwrap()
-            );
-        }
-        return Ok(());
-    }
     let options = crate::influx::Options::from_global(global);
+    if global.dry_run {
+        let query = crate::power::query(mode, crate::influx::now_ms()?);
+        return influx_dry_run(global, &options, crate::power::DATABASE, &query);
+    }
     let shutdown = tokio::signal::ctrl_c();
     tokio::pin!(shutdown);
     loop {
@@ -260,23 +258,18 @@ async fn music(global: &GlobalArgs, command: MusicCommand) -> Result<()> {
             let shutdown = tokio::signal::ctrl_c();
             tokio::pin!(shutdown);
             loop {
+                if global.dry_run {
+                    return DryRun::mpd(&options.address, &Request::Status.command_preview())
+                        .print(global.json, global.quiet);
+                }
                 let outcome = tokio::select! {
-                    result = music::execute(&options, &Request::Status, global.dry_run) => result?,
+                    result = music::execute(&options, &Request::Status, false) => result?,
                     result = &mut shutdown => { result?; return Ok(()); }
                 };
-                match outcome {
-                    Outcome::Status(status) => {
-                        print_music_status(&status, global.json, global.quiet)?
-                    }
-                    other => {
-                        if global.json {
-                            println!("{}", serde_json::to_string(&other.json())?);
-                        } else if !global.quiet {
-                            println!("dry-run: {}", Request::Status.command_preview());
-                        }
-                    }
+                if let Outcome::Status(status) = outcome {
+                    print_music_status(&status, global.json, global.quiet)?;
                 }
-                if !watch || global.dry_run {
+                if !watch {
                     return Ok(());
                 }
                 tokio::select! {
@@ -294,14 +287,15 @@ async fn music(global: &GlobalArgs, command: MusicCommand) -> Result<()> {
                 MusicCommand::Station { station } => Request::Station(station),
                 MusicCommand::Status { .. } | MusicCommand::Stations => unreachable!(),
             };
-            let outcome = music::execute(&options, &request, global.dry_run).await?;
+            if global.dry_run {
+                return DryRun::mpd(&options.address, &request.command_preview())
+                    .print(global.json, global.quiet);
+            }
+            let outcome = music::execute(&options, &request, false).await?;
             if global.json {
                 println!("{}", serde_json::to_string(&outcome.json())?);
             } else if !global.quiet {
-                match outcome {
-                    Outcome::DryRun { command } => println!("dry-run: {command}"),
-                    _ => println!("music: {} sent", request.command_preview()),
-                }
+                println!("music: {} sent", request.command_preview());
             }
             Ok(())
         }
@@ -367,12 +361,20 @@ async fn heizung(global: &GlobalArgs, command: crate::cli::HeizungCommand) -> Re
             0,
         ),
     };
+    if global.dry_run {
+        return DryRun::amqp(
+            "cmd",
+            "heizung",
+            serde_json::json!({"cmd": "heizung", "args": request.args(), "user": "subraumctl"}),
+        )
+        .print(global.json, global.quiet);
+    }
     // Watching reuses one connection; it is only opened by the first request.
     let client = transport::client(&Options::from_global(global));
     let shutdown = tokio::signal::ctrl_c();
     tokio::pin!(shutdown);
     loop {
-        let operation = transport::execute_with(&client, &request, global.dry_run);
+        let operation = transport::execute_with(&client, &request, false);
         tokio::pin!(operation);
         let result = if watch {
             tokio::select! {
@@ -391,9 +393,7 @@ async fn heizung(global: &GlobalArgs, command: crate::cli::HeizungCommand) -> Re
         if global.json {
             println!("{result}");
         } else if !global.quiet {
-            if global.dry_run {
-                println!("dry-run: AMQP cmd/heizung {}", request.args());
-            } else if result["acknowledged"] == true {
+            if result["acknowledged"] == true {
                 println!("heizung: acknowledged {}", request.args());
             } else if let Some(rooms) = result["rooms"].as_array() {
                 for room in rooms {
@@ -409,7 +409,7 @@ async fn heizung(global: &GlobalArgs, command: crate::cli::HeizungCommand) -> Re
                 }
             }
         }
-        if !watch || global.dry_run {
+        if !watch {
             client.close().await;
             return Ok(());
         }
@@ -448,7 +448,7 @@ async fn execute_command(global: &GlobalArgs, command: &ControlCommand) -> Resul
 
     if global.dry_run {
         for action in &actions {
-            output::print_action(action, global.json, global.quiet)?;
+            DryRun::action(action).print(global.json, global.quiet)?;
         }
         return Ok(());
     }
@@ -621,11 +621,7 @@ async fn subscribe_command(global: &GlobalArgs, args: SubscribeArgs) -> Result<(
     };
 
     if global.dry_run {
-        return output::print_info(
-            &format!("dry-run: subscribe {}", args.topic),
-            global.json,
-            global.quiet,
-        );
+        return DryRun::mqtt_subscribe(&args.topic).print(global.json, global.quiet);
     }
 
     let options = options_from_global(global);
@@ -667,11 +663,7 @@ fn print_cells(json: bool, quiet: bool) -> Result<()> {
 async fn alert_led(global: &GlobalArgs, watch: bool) -> Result<()> {
     let topic = TOPIC_ALERT_CONDITION.to_string();
     if global.dry_run {
-        return output::print_info(
-            &format!("dry-run: subscribe {topic}"),
-            global.json,
-            global.quiet,
-        );
+        return DryRun::mqtt_subscribe(&topic).print(global.json, global.quiet);
     }
     let options = options_from_global(global);
     let json = global.json;
@@ -710,11 +702,7 @@ async fn alert_led(global: &GlobalArgs, watch: bool) -> Result<()> {
 async fn white_light_status(global: &GlobalArgs, watch: bool) -> Result<()> {
     let topic = format!("{TOPIC_WHITE_LIGHT_STATUS_PREFIX}#");
     if global.dry_run {
-        return output::print_info(
-            &format!("dry-run: subscribe {topic}"),
-            global.json,
-            global.quiet,
-        );
+        return DryRun::mqtt_subscribe(&topic).print(global.json, global.quiet);
     }
     let options = options_from_global(global);
     let json = global.json;
@@ -768,11 +756,7 @@ async fn white_light_status(global: &GlobalArgs, watch: bool) -> Result<()> {
 async fn smoothie_status(global: &GlobalArgs, watch: bool) -> Result<()> {
     let topic = format!("{TOPIC_SMOOTHIE_PREFIX}#");
     if global.dry_run {
-        return output::print_info(
-            &format!("dry-run: subscribe {topic}"),
-            global.json,
-            global.quiet,
-        );
+        return DryRun::mqtt_subscribe(&topic).print(global.json, global.quiet);
     }
     let options = options_from_global(global);
     let json = global.json;
@@ -965,11 +949,10 @@ async fn monitor(global: &GlobalArgs, args: MonitorArgs) -> Result<()> {
     }
 
     if global.dry_run {
-        return output::print_info(
-            &format!("dry-run: subscribe {}", topics.join(", ")),
-            global.json,
-            global.quiet,
-        );
+        for topic in &topics {
+            DryRun::mqtt_subscribe(topic).print(global.json, global.quiet)?;
+        }
+        return Ok(());
     }
 
     let deadline = args.duration.and_then(|seconds| {
@@ -1010,15 +993,7 @@ async fn monitor(global: &GlobalArgs, args: MonitorArgs) -> Result<()> {
 
 fn status(global: &GlobalArgs) -> Result<()> {
     if global.dry_run {
-        return output::print_info(
-            &format!(
-                "dry-run: broker {} client-id {}",
-                global.broker,
-                global.client_id.as_deref().unwrap_or("<generated>")
-            ),
-            global.json,
-            global.quiet,
-        );
+        return DryRun::mqtt_subscribe(TOPIC_ALERT_CONDITION).print(global.json, global.quiet);
     }
 
     let options = options_from_global(global);

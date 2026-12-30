@@ -63,7 +63,9 @@ operation instead of producing an incomplete rank.
 
 `--json` emits a JSON result; `--quiet` suppresses human results. Interactive
 prompts go to stderr. `--dry-run` performs no HTTP requests, including no user
-lookup: it previews values/comments, with recipient selection left unresolved.
+lookup: it previews the HTTP request in the
+[common dry-run format](cli.md#dry-runs), with recipient selection left
+unresolved and an unset user id shown as `:id`.
 
 `transactions` loads **50 entries by default** from
 `/user/<id>/transaction?limit=50&offset=0`, newest transaction id first.

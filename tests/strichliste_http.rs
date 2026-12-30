@@ -182,10 +182,9 @@ fn cli_transactions_projects_history_and_supports_offline_preview() {
         .output()
         .unwrap();
     assert!(output.status.success());
-    assert_eq!(
-        serde_json::from_slice::<Value>(&output.stdout).unwrap(),
-        json!({"dry_run": true})
-    );
+    let preview = serde_json::from_slice::<Value>(&output.stdout).unwrap();
+    assert_eq!(preview["dry_run"], true);
+    assert_eq!(preview["action"], "GET");
 }
 
 #[tokio::test]
@@ -634,8 +633,10 @@ fn cli_live_balance_offline_previews_and_noninteractive_send() {
             .unwrap();
         assert!(output.status.success());
         let value: Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(value["submitted"], false);
-        assert_eq!(value["value_eur"], if verb == "add" { 0.01 } else { -0.01 });
+        assert_eq!(value["dry_run"], true);
+        assert_eq!(value["action"], "POST");
+        let expected = if verb == "add" { 0.01 } else { -0.01 };
+        assert_eq!(value["payload"]["value"], expected);
     }
     let output = Command::new(env!("CARGO_BIN_EXE_subraumctl"))
         .args(["strichliste", "send", "1"])

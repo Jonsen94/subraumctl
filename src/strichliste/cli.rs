@@ -10,7 +10,8 @@ pub async fn run(global: &GlobalArgs, command: StrichlisteCommand) -> Result<()>
     let (request, comment) = match command {
         StrichlisteCommand::Transactions { limit, offset } => {
             if global.dry_run {
-                return print(global, json!({"dry_run": true}));
+                let path = format!("transaction?limit={limit}&offset={offset}");
+                return dry_run(global, "GET", &path, Value::Null);
             }
             let page = Client::new(Options::from_global(global))?
                 .transactions(limit as usize, offset)
@@ -61,11 +62,13 @@ pub async fn run(global: &GlobalArgs, command: StrichlisteCommand) -> Result<()>
         StrichlisteCommand::Send { amount, comment } => {
             let value = -super::validate_amount(amount)?;
             if global.dry_run {
-                return print(
+                return dry_run(
                     global,
+                    "POST",
+                    "transaction",
                     json!({
-                        "dry_run": true, "submitted": false, "value_eur": value,
-                        "recipient": "interactive selection", "comment": comment,
+                        "value": value, "comment": comment,
+                        "recipient": "interactive selection",
                     }),
                 );
             }
@@ -88,18 +91,39 @@ pub async fn run(global: &GlobalArgs, command: StrichlisteCommand) -> Result<()>
             return print(global, client.transfer(recipient, amount, &comment).await?);
         }
     };
-    let result = if global.dry_run {
-        let mut preview = request.preview()?;
-        if request.value()?.is_some() {
-            preview["comment"] = json!(comment);
-        }
-        preview
-    } else {
-        Client::new(Options::from_global(global))?
-            .execute(&request, &comment)
-            .await?
-    };
+    if global.dry_run {
+        return match request.value()? {
+            Some(value) => dry_run(
+                global,
+                "POST",
+                "transaction",
+                json!({"value": value, "comment": comment}),
+            ),
+            None if matches!(request, Request::Rank) => dry_run(global, "GET", "..", Value::Null),
+            None => dry_run(global, "GET", "", Value::Null),
+        };
+    }
+    let result = Client::new(Options::from_global(global))?
+        .execute(&request, &comment)
+        .await?;
     print(global, result)
+}
+
+/// Preview a request below `user/<id>/`; `..` is the user list itself.
+/// No user lookup happens, so an unset id is shown as `:id`.
+fn dry_run(global: &GlobalArgs, method: &'static str, path: &str, payload: Value) -> Result<()> {
+    let options = Options::from_global(global);
+    let base = options.url.as_deref().unwrap_or(super::DEFAULT_URL);
+    let base = base.trim_end_matches('/');
+    let url = match (path, options.user_id) {
+        ("..", _) => format!("{base}/user"),
+        (path, id) => {
+            let id = id.map_or(":id".to_string(), |id| id.to_string());
+            format!("{base}/user/{id}/{path}")
+        }
+    };
+    crate::output::DryRun::http(method, url.trim_end_matches('/'), payload)
+        .print(global.json, global.quiet)
 }
 
 fn prompt(
@@ -177,9 +201,7 @@ fn print(global: &GlobalArgs, value: Value) -> Result<()> {
     if global.json {
         println!("{value}");
     } else if !global.quiet {
-        if value["dry_run"] == true {
-            println!("dry-run: {value}");
-        } else if let Some(balance) = value["balance_eur"].as_f64() {
+        if let Some(balance) = value["balance_eur"].as_f64() {
             println!("Balance: {balance} €");
         } else if let Some(rank) = value["rank"].as_u64() {
             println!(

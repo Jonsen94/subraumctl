@@ -110,7 +110,8 @@ end with `OK`; `ACK` errors fail the operation. Commands and arguments are
 single-line; station URIs and passwords are quoted for MPD. The password is
 never printed or included in errors.
 
-`--dry-run` validates the operation and prints the command without connecting.
+`--dry-run` validates the operation and prints the command in the
+[common dry-run format](cli.md#dry-runs) without connecting.
 It does not read status.
 
 ## MCP

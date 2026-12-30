@@ -96,8 +96,9 @@ phases each use the configured timeout, followed by at most two seconds for
 cleanup. Requests are never retried automatically: a timeout after publishing
 can mean a setting was applied. Read status before retrying.
 
-`--dry-run` validates inputs and prints the command/arguments without connecting,
-including for status/watch. `--json` emits one object per operation (one per
+`--dry-run` validates inputs and prints the AMQP publish in the
+[common dry-run format](cli.md#dry-runs) without connecting, including for
+status/watch. `--json` emits one object per operation (one per
 room for the static catalogue); `--quiet` suppresses human output.
 
 ## MCP

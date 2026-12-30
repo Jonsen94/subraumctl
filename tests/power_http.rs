@@ -207,8 +207,10 @@ fn cli_live_reads_and_offline_previews_support_modes_and_quiet() {
             .unwrap();
         assert!(result.status.success());
         let value: Value = serde_json::from_slice(&result.stdout).unwrap();
-        assert_eq!(value["mode"], mode);
-        assert_eq!(value["database"], "subraum-stromzähler");
+        let latest = value["payload"]["q"].as_str().unwrap().contains("LIMIT 1");
+        assert_eq!(latest, mode == "latest");
+        assert_eq!(value["payload"]["db"], "subraum-stromzähler");
+        assert_eq!(value["transport"], "http");
         assert_eq!(value["dry_run"], true);
     }
     let result = Command::new(env!("CARGO_BIN_EXE_subraumctl"))

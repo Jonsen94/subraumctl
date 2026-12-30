@@ -174,7 +174,8 @@ fn cli_supports_live_json_modes_and_offline_dry_runs() {
             .unwrap();
         assert!(result.status.success());
         let value: Value = serde_json::from_slice(&result.stdout).unwrap();
-        assert_eq!(value["mode"], mode);
+        let aggregate = if mode == "latest" { "last(" } else { "mean(" };
+        assert!(value["payload"]["q"].as_str().unwrap().contains(aggregate));
         assert_eq!(value["dry_run"], true);
     }
     for args in [vec!["--mode", "invalid"], vec!["--interval", "0"]] {
