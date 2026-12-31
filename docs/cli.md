@@ -100,7 +100,7 @@ and numbers are not wrapped in sentences, and an unknown value is `null`.
 | `smoothiesaur status --watch` | one object per message: `{"relay":"pump-primary","on":true}`, `{"temperature":"smoothie/coolant/reservoir","celsius":20.0}`, `{"flow":{…}}`, `{"safety":{…}}` or `{"laser":{…}}` |
 | `monitor` | the objects above with an added `"kind"`: `alert`, `white-light` or `smoothiesaur` |
 | `subscribe` | `{"topic":"…","payload":"…"}` |
-| `network status` | `{"network":"inside","answered":"host:port","targets":["host:port"],"ssid":null,"ssid_matches":null,"elapsed_ms":12}`; see [network detection](network.md) |
+| `network status` | `{"network":"inside","answered":"host:port","targets":["host:port"],"ssid":null,"ssid_matches":null,"gateway":"172.31.64.1","gateway_mac":"00:0d:b9:3c:b8:91","gateway_matches":true,"present":true,"elapsed_ms":12}`; see [network detection](network.md) |
 | `update` | one object with `current`, `latest`, `update_available`, `can_self_update`, `refusal` and `updated`; see [Self-update](update.md) |
 
 Alert names are `green`, `blue`, `contact`, `offworld`, `intruder`, `red`,

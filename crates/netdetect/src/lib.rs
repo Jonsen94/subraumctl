@@ -37,8 +37,10 @@ pub const DEFAULT_SSIDS: [&str; 2] = ["subraum", "subraum-legacy"];
 /// Where Linux lists routes (`route`) and neighbours (`arp`).
 const NET_DIR: &str = "/proc/net";
 
-const MQTT_PORT: u16 = 1883;
-const MQTT_TLS_PORT: u16 = 8883;
+/// What is probed unless the caller names targets: the subraum's InfluxDB.
+/// Its name only resolves with the subraum's own DNS and it has no public
+/// address, unlike the MQTT broker.
+pub const DEFAULT_PROBE: &str = "fritteuse.subraum.c3pb.de:8086";
 
 /// Where this computer is, as far as the detection can tell.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -75,25 +77,6 @@ impl fmt::Display for NetworkState {
 pub struct Target {
     pub host: String,
     pub port: u16,
-}
-
-impl Target {
-    /// The host and port of an MQTT broker URI such as
-    /// `tcp://mqtt.subraum.c3pb.de:1883`. Without a port the scheme decides.
-    pub fn from_broker(uri: &str) -> Option<Self> {
-        let (scheme, rest) = uri.split_once("://")?;
-        let authority = rest.split(['/', '?', '#']).next()?;
-        // MQTT credentials are separate options, but a URI may still carry them.
-        let authority = authority.rsplit('@').next()?;
-        if let Ok(target) = authority.parse() {
-            return Some(target);
-        }
-        let port = match scheme {
-            "ssl" | "tls" | "mqtts" => MQTT_TLS_PORT,
-            _ => MQTT_PORT,
-        };
-        format!("{authority}:{port}").parse().ok()
-    }
 }
 
 impl FromStr for Target {
@@ -402,13 +385,26 @@ async fn resolve(target: &Target) -> Option<Vec<SocketAddr>> {
     rx.await.ok()?.ok()
 }
 
+/// How `nmcli` is asked for the WiFi networks, the connected one marked.
+pub const NMCLI_ARGUMENTS: [&str; 8] = [
+    "-t",
+    "-f",
+    "active,ssid",
+    "dev",
+    "wifi",
+    "list",
+    "--rescan",
+    "no",
+];
+
 /// The current WiFi SSID, or `None` whenever it cannot be read.
 async fn ssid_hint(options: &Options) -> Option<SsidHint> {
     if options.ssids.is_empty() {
         return None;
     }
     let output = tokio::process::Command::new(&options.nmcli)
-        .args(["-t", "-f", "active,ssid", "dev", "wifi"])
+        // The list NetworkManager already has: a scan takes seconds.
+        .args(NMCLI_ARGUMENTS)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         // A hanging nmcli is left behind by the timeout below.
@@ -426,7 +422,7 @@ async fn ssid_hint(options: &Options) -> Option<SsidHint> {
     Some(SsidHint { ssid, matches })
 }
 
-/// The SSID of the `yes:<ssid>` line in `nmcli -t -f active,ssid dev wifi`.
+/// The SSID of the `yes:<ssid>` line in `nmcli -t -f active,ssid dev wifi list`.
 fn active_ssid(output: &str) -> Option<String> {
     let escaped = output.lines().find_map(|line| line.strip_prefix("yes:"))?;
     // Terse mode escapes `:` and `\` with a backslash.
@@ -583,19 +579,6 @@ mod tests {
         ] {
             assert!(invalid.parse::<Target>().is_err(), "{invalid}");
         }
-    }
-
-    #[test]
-    fn broker_uris_give_the_default_target() {
-        let target = |uri| Target::from_broker(uri).map(|target| target.to_string());
-        assert_eq!(
-            target("tcp://mqtt.subraum.c3pb.de:1883").as_deref(),
-            Some("mqtt.subraum.c3pb.de:1883")
-        );
-        assert_eq!(target("tcp://broker").as_deref(), Some("broker:1883"));
-        assert_eq!(target("ssl://broker").as_deref(), Some("broker:8883"));
-        assert_eq!(target("tcp://[::1]:1884").as_deref(), Some("[::1]:1884"));
-        assert_eq!(target("not a uri"), None);
     }
 
     #[tokio::test]

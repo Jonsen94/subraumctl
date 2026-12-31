@@ -37,8 +37,7 @@ fn the_exit_status_tells_inside_from_outside() {
         listener.local_addr().unwrap().to_string()
     };
 
-    // The broker is the default target.
-    let inside = network_status(&["--broker", &format!("tcp://{open}")]);
+    let inside = network_status(&["--network-probe", &open]);
     assert_eq!(inside.status.code(), Some(0), "{inside:?}");
     let value = json(&inside);
     assert_eq!(value["network"], "inside");

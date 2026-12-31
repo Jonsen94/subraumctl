@@ -165,7 +165,7 @@ pub struct GlobalArgs {
     pub user: Option<String>,
 
     /// HOST:PORT that only answers inside the subraum network; repeatable
-    /// (default: host and port of --broker)
+    /// [default: fritteuse.subraum.c3pb.de:8086]
     #[cfg_attr(
         feature = "netdetect",
         arg(
@@ -2004,16 +2004,16 @@ impl From<&GlobalArgs> for subraumctl_netdetect::Options {
                 .cloned()
                 .collect()
         };
-        // Probes given by the user replace the broker: it may be a public one.
-        let targets = if global.network_probe.is_empty() {
-            Target::from_broker(&global.broker).into_iter().collect()
-        } else {
-            global
-                .network_probe
-                .iter()
-                .filter_map(|probe| probe.parse().ok())
-                .collect()
+        // Given probes replace the default, they are not added to it.
+        let default = [subraumctl_netdetect::DEFAULT_PROBE.to_owned()];
+        let probes = match global.network_probe.as_slice() {
+            [] => &default[..],
+            given => given,
         };
+        let targets: Vec<Target> = probes
+            .iter()
+            .filter_map(|probe| probe.parse().ok())
+            .collect();
         Self {
             enabled: !global.no_network_detect,
             targets,
@@ -2325,14 +2325,15 @@ mod tests {
             targets.collect::<Vec<_>>().join(" ")
         };
 
+        // The broker may be a public one, so it is never the target.
         let default = options(&["--broker", "ssl://broker.example"]);
         assert!(default.enabled && default.nudge_gateway);
         assert_eq!(default.ssids, ["subraum", "subraum-legacy"]);
         assert_eq!(default.gateway_macs, ["00:0d:b9:3c:b8:91"]);
-        assert_eq!(targets(&default), "broker.example:8883");
+        assert_eq!(targets(&default), "fritteuse.subraum.c3pb.de:8086");
         assert_eq!(default.timeout, Duration::from_secs(1));
 
-        // Given probes replace the broker; commas separate as in the variable.
+        // Given probes replace the default; commas separate as in the variable.
         let given = options(&[
             "--network-probe",
             "a:1,b:2",

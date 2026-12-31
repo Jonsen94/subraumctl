@@ -29,8 +29,8 @@ subraumctl --dry-run network status
 ```console
 $ subraumctl network status
 network: inside
-answered: mqtt.subraum.c3pb.de:1883
-probed: mqtt.subraum.c3pb.de:1883
+answered: fritteuse.subraum.c3pb.de:8086
+probed: fritteuse.subraum.c3pb.de:8086
 router: 172.31.64.1 00:0d:b9:3c:b8:91 (the subraum's router)
 wifi: subraum (matches --network-ssid)
 present: yes
@@ -52,7 +52,7 @@ command worked, the status is its answer. `--quiet` leaves only the status.
 `--json` prints one object:
 
 ```json
-{"network":"inside","answered":"mqtt.subraum.c3pb.de:1883","targets":["mqtt.subraum.c3pb.de:1883"],"ssid":null,"ssid_matches":null,"gateway":"172.31.64.1","gateway_mac":"00:0d:b9:3c:b8:91","gateway_matches":true,"present":true,"elapsed_ms":12}
+{"network":"inside","answered":"fritteuse.subraum.c3pb.de:8086","targets":["fritteuse.subraum.c3pb.de:8086"],"ssid":null,"ssid_matches":null,"gateway":"172.31.64.1","gateway_mac":"00:0d:b9:3c:b8:91","gateway_matches":true,"present":true,"elapsed_ms":12}
 ```
 
 | Field | Value |
@@ -72,8 +72,8 @@ command worked, the status is its answer. `--quiet` leaves only the status.
 
 ```console
 $ subraumctl --dry-run network status
-dry-run: tcp connect mqtt.subraum.c3pb.de:1883
-dry-run: local exec nmcli -t -f active,ssid dev wifi
+dry-run: tcp connect fritteuse.subraum.c3pb.de:8086
+dry-run: local exec nmcli -t -f active,ssid dev wifi list --rescan no
 ```
 
 ## Options
@@ -83,15 +83,17 @@ apply to `network status` and `tui`.
 
 | Option | Environment variable | Default | Meaning |
 |---|---|---|---|
-| `--network-probe <HOST:PORT>` | `SUBRAUMCTL_NETWORK_PROBE` (comma separated) | host and port of `--broker` | target that only answers inside the subraum; repeatable |
+| `--network-probe <HOST:PORT>` | `SUBRAUMCTL_NETWORK_PROBE` (comma separated) | `fritteuse.subraum.c3pb.de:8086` | target that only answers inside the subraum; repeatable |
 | `--network-timeout <SECONDS>` | `SUBRAUMCTL_NETWORK_TIMEOUT` | 1 | time for the whole check (1–120) |
 | `--network-gateway-mac <MAC>` | `SUBRAUMCTL_NETWORK_GATEWAY_MAC` (comma separated) | `00:0d:b9:3c:b8:91` | MAC address of the subraum's router; repeatable, an empty value switches the check off |
 | `--network-ssid <NAME>` | `SUBRAUMCTL_NETWORK_SSID` (one name) | `subraum`, `subraum-legacy` | WiFi name of the subraum; repeatable, given names replace the defaults, an empty name switches the check off |
 | `--no-network-detect` | | off | check nothing; the result is `unknown` |
 
-Probes given with `--network-probe` replace the broker as target, they are
-not added to it. IPv6 addresses are written in brackets: `[fd00::1]:1883`.
-A broker URI without a port is probed on 1883, or 8883 for `ssl://`.
+The default target is the subraum's InfluxDB. Its name only resolves with
+the subraum's own DNS and it has no public address; the MQTT broker has one,
+so it is not used. Probes given with `--network-probe` replace the default,
+they are not added to it. IPv6 addresses are written in brackets:
+`[fd00::1]:1883`.
 
 ## TUI
 
@@ -131,7 +133,7 @@ out when the connection label needs the room; the System tab always has it.
    it ask. This needs no IPv6 and no privileges. A MAC address only exists
    on the local network, so a VPN into the subraum cannot make it match.
    The subraum's WiFi and LAN share the router, so one address covers both.
-4. The WiFi name: `nmcli -t -f active,ssid dev wifi` is run next to the
+4. The WiFi name: `nmcli -t -f active,ssid dev wifi list --rescan no` is run next to the
    probes and the active name is compared with `--network-ssid`. It is left
    out when `nmcli` is not installed, fails, takes longer than the timeout,
    or the computer is not on WiFi. That is never an error.
@@ -146,9 +148,6 @@ out when the connection label needs the room; the System tab always has it.
 - A network that accepts every TCP connection itself (some transparent
   proxies, captive portals and sandboxes do) makes every target look
   reachable, so the result is `inside` everywhere on it.
-- The default target is the configured MQTT broker. With a public `--broker`
-  the result is always `inside`; give a `--network-probe` or use
-  `--no-network-detect`.
 - A target that is down makes the subraum look like `outside`. Several
   targets help: one answer is enough.
 - A WiFi name proves little: anyone can name a network `subraum`, and then
