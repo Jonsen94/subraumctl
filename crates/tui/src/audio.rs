@@ -4,7 +4,6 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crossterm::event::{KeyCode, KeyEvent};
 use subraumctl_audio::{self as pulse, Connected, Options, Place, Reading, Stream, Target, Tunnel};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::task::JoinHandle;
@@ -247,10 +246,6 @@ async fn watch(options: Options, place: Place, subscribe: bool, tx: UnboundedSen
     }
 }
 
-/// The focus positions after the maximum-volume toggle: one tunnel toggle
-/// per place.
-pub const TUNNEL_TOGGLES: usize = Place::ALL.len();
-
 impl App {
     fn audio_request(&mut self, request: Request) -> bool {
         let sent = self
@@ -297,16 +292,8 @@ impl App {
         }
     }
 
-    pub(super) fn handle_audio_tunnel_key(&mut self, key: KeyEvent, toggle: usize) {
-        match key.code {
-            KeyCode::Left if toggle > 0 => self.audio.focus -= 1,
-            KeyCode::Right if toggle + 1 < TUNNEL_TOGGLES => self.audio.focus += 1,
-            KeyCode::Char(' ') | KeyCode::Enter => self.toggle_audio_tunnel(Place::ALL[toggle]),
-            _ => {}
-        }
-    }
-
-    fn toggle_audio_tunnel(&mut self, place: Place) {
+    /// `p`: start or stop playing from this computer to `place`.
+    pub(super) fn toggle_audio_tunnel(&mut self, place: Place) {
         let target = Target::music(place);
         if self.audio_pulse.connected(place) == Some(true) {
             self.send_audio_tunnel(Request::Disconnect(Some(target)), "unload-module".into());
@@ -365,7 +352,8 @@ impl App {
         match event {
             Event::Reading { place, reading } => {
                 if let (Place::Room(room), Reading::Known(state)) = (place, &reading) {
-                    // What the server says replaces what was last sent.
+                    // What the server says replaces what was last sent, but
+                    // not a volume that was chosen and is still to be sent.
                     let index = room.index();
                     if let Some(sink) = state.music.sink {
                         self.audio.volumes[index] = Some(sink.volume.min(200) as u8);
@@ -432,47 +420,36 @@ impl App {
     }
 }
 
-/// The read-only line of a room card: its soundboard sink, or why nothing is
-/// known.
-pub fn room_note(reading: Option<&Reading>) -> String {
+/// Why a place shows no values, if it does not.
+pub fn host_note(reading: Option<&Reading>) -> Option<&'static str> {
     match reading {
-        None => "not read yet".into(),
-        Some(Reading::NoHost) => "no host".into(),
-        Some(Reading::Unreachable(_)) => "host unreachable".into(),
-        Some(Reading::Known(state)) => match state.soundboard.sink {
-            Some(sink) if sink.muted => format!("sfx {}% muted", sink.volume),
-            Some(sink) => format!("sfx {}%", sink.volume),
-            None => "sfx: no sink".into(),
-        },
+        None => Some("not read yet"),
+        Some(Reading::NoHost) => Some("no host"),
+        Some(Reading::Unreachable(_)) => Some("host unreachable"),
+        Some(Reading::Known(_)) => None,
     }
 }
 
-/// The master line above the room cards.
-pub fn master_note(state: &State) -> String {
-    if state.unavailable.is_some() {
-        // The reason is in the status bar and the log; it does not fit here.
-        return "No read-back: pactl cannot be run (see --pactl)".into();
-    }
-    let sink = |stream: Stream, state: &subraumctl_audio::PlaceState| {
-        let sink = match stream {
+/// The sink of one stream of a place, where it was read and exists.
+pub fn sink(reading: Option<&Reading>, stream: Stream) -> Option<subraumctl_audio::SinkState> {
+    match reading {
+        Some(Reading::Known(state)) => match stream {
             Stream::Music => state.music.sink,
             Stream::Soundboard => state.soundboard.sink,
-        };
-        match sink {
-            Some(sink) if sink.muted => format!("{}% muted", sink.volume),
-            Some(sink) => format!("{}%", sink.volume),
-            None => "no sink".into(),
-        }
-    };
-    match &state.readings[Place::Master.index()] {
-        None => "Master: not read yet (r reads)".into(),
-        Some(Reading::NoHost) => "Master: no host".into(),
-        Some(Reading::Unreachable(_)) => "Master: host unreachable".into(),
-        Some(Reading::Known(master)) => format!(
-            "Master: music {} · soundboard (sfx) {}",
-            sink(Stream::Music, master),
-            sink(Stream::Soundboard, master)
-        ),
+        },
+        _ => None,
+    }
+}
+
+/// The line above the cards when nothing can be shown for any of them.
+pub fn read_back_note(state: &State) -> Option<&'static str> {
+    if state.unavailable.is_some() {
+        // The reason is in the status bar and the log; it does not fit here.
+        Some("No read-back: pactl cannot be run (see --pactl)")
+    } else if state.readings.iter().all(Option::is_none) {
+        Some("Nothing read from the rooms yet: r reads")
+    } else {
+        None
     }
 }
 

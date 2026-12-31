@@ -85,15 +85,45 @@ dry-run: local exec pactl -s tcp:gretel list short modules
 
 ## In the TUI
 
-With `audio-pulse` the Audio tab shows what the rooms report:
+The Audio tab has one card per room. `←` `→` select a card, every other key
+acts on the selected room:
 
-- The volume slider, mute and attach/detach show the state of `audio.<room>`
-  whenever it is known. Otherwise they fall back to the last value set in the
-  running session, or `?`.
-- Below the controls each room shows its soundboard sink read-only as
-  `sfx <percent>` (with `muted`), or `host unreachable`, `no host`, or `not
-  read yet`.
-- The line above the rooms shows the two master sinks.
+| Key | Action |
+|---|---|
+| `←` `→` | select the room |
+| `↑` `↓`, `+` `-`, `Home` `End` | choose a volume on the slider; nothing is sent |
+| digits | type an exact volume; `Enter` sends it |
+| `Enter` | send the chosen volume |
+| `Esc` | discard the chosen volume (a second `Esc` leaves the tab) |
+| `m` | mute or unmute |
+| `a` `d` | attach, detach |
+| `A` `D` | attach, detach all rooms |
+| `M` | raise the maximum volume to 200%, or lower it again |
+| `p` | play from this computer to the room, or stop (`audio-pulse` only) |
+
+A chosen volume that was not sent is shown next to the current one, as
+`65%→55%` and as a marker beside the slider. It stays until it is sent or
+discarded with `Esc`: selecting another room keeps it, and so does a new
+reading from the room. In safe mode every command is confirmed as before.
+
+Without `audio-pulse` the tab says that the build cannot read the volume, and
+the cards show what was last sent in the running session, or `?`.
+
+With `audio-pulse` the cards show what the rooms report:
+
+- The slider, `muted`/`unmuted` and `attached`/`detached` are the state of
+  `audio.<room>` whenever it is known. Otherwise they fall back to the last
+  value set in the running session, or `?`.
+- Below them each card shows the room's soundboard sink read-only
+  (`soundboard`, its volume, and `MUTED`), or `host unreachable`, `no host`,
+  or `not read yet`.
+- A fifth card, `all rooms`, shows the two master sinks. EDI has no volume or
+  mute command for all rooms at once, so there only `p`, `A` and `D` do
+  something.
+
+A terminal too narrow for the cards side by side (below 90 columns for the
+tab, about 114 for the terminal) shows the card of the selected room and one
+line per room with its music volume, mute, attach and play-to state.
 
 Nothing is polled. When the tab is opened every host is read once and one
 `pactl -s tcp:<host> subscribe` per reachable host is started; a host is read
@@ -104,8 +134,7 @@ or `r` is pressed.
 
 After a volume, mute or attach command the tab shows the value that was sent
 only until the room's sound server reports the change, which is then read
-back. A slider that was moved but not yet sent is also replaced by the next
-read.
+back. A volume that was chosen but not sent is kept.
 
 `--no-connect` keeps its meaning: nothing is read automatically, and `r` on
 the Audio tab reads once. `--dry-run` reads nothing.
@@ -159,9 +188,10 @@ The tunnel belongs to the sound server of this computer and stays loaded after
   `already connected` and not loaded again.
 - `disconnect <target>` unloads that tunnel, `disconnect --all` every tunnel,
   whichever run created it.
-- In the TUI, the first line of the Audio tab has one toggle per room and one
-  for all rooms (`Play to: [x] hack [ ] make …`, `[-]` without a host). In
-  safe mode connecting is confirmed; disconnecting is not.
+- In the TUI, `p` on a card of the Audio tab connects or disconnects that
+  room, or all rooms on the last card; the card says `play to: ON` or `off`
+  (`no host` without a host). In safe mode connecting is confirmed;
+  disconnecting is not.
 - Tunnels created from the TUI are removed when it ends: on a normal exit,
   when a panic unwinds, and on `SIGINT`, `SIGTERM` and `SIGHUP`, which end the
   TUI the normal way.

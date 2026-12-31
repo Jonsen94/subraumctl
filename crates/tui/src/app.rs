@@ -490,12 +490,31 @@ pub struct SmoothieState {
 /// There is no MQTT state topic for the audio rooms, so everything is unknown
 /// (`None`) until a command for it was published in this session.
 pub struct AudioState {
-    pub focus: usize,
-    /// Slider positions; `None` until the user has chosen a volume.
+    /// The selected card: a room or, behind the rooms, all of them.
+    pub selected: usize,
+    /// What each room plays at: read back from the room, or else the last
+    /// volume sent from here.
     pub volumes: [Option<u8>; 4],
+    /// A volume picked on the slider and not sent yet. Only sending it or
+    /// Esc removes it; what a room reports does not.
+    pub chosen: [Option<u8>; 4],
     pub raise_maximum_volume: bool,
     pub muted: [Option<bool>; 4],
     pub detached: [Option<bool>; 4],
+}
+
+impl AudioState {
+    /// The cards of the tab: the rooms, and "all rooms" where its state can
+    /// be read and played to.
+    #[cfg(feature = "audio-pulse")]
+    pub const CARDS: usize = AudioRoom::ALL.len() + 1;
+    #[cfg(not(feature = "audio-pulse"))]
+    pub const CARDS: usize = AudioRoom::ALL.len();
+
+    /// The selected room; `None` on the card for all rooms.
+    pub fn room(&self) -> Option<AudioRoom> {
+        AudioRoom::ALL.get(self.selected).copied()
+    }
 }
 
 #[derive(Default)]
@@ -705,8 +724,9 @@ impl App {
                 http_error: None,
             },
             audio: AudioState {
-                focus: 0,
+                selected: 0,
                 volumes: [None; 4],
+                chosen: [None; 4],
                 raise_maximum_volume: false,
                 muted: [None; 4],
                 detached: [None; 4],
@@ -1077,8 +1097,12 @@ impl App {
             | Section::Heizung
             | Section::Climate
             | Section::Power
-            | Section::Audio
             | Section::Music => {}
+            Section::Audio => {
+                if let Some(card) = (0..AudioState::CARDS).find(|card| at(Hit::AudioCard(*card))) {
+                    self.audio.selected = card;
+                }
+            }
             Section::Soundboard => self.handle_soundboard_click(mouse, double_click),
             #[cfg(feature = "strichliste")]
             Section::Strichliste => self.handle_strichliste_click(mouse, double_click),
@@ -1634,13 +1658,13 @@ impl App {
                         let room = AudioRoom::ALL[room_index];
                         if !self.audio.raise_maximum_volume && value > 100 {
                             self.set_status(
-                                "Enable 'raise maximum volume' to enter values above 100%",
+                                "Raise the maximum volume with M to enter values above 100%",
                                 StatusKind::Error,
                             );
                             self.text_input = Some(state);
                             return;
                         }
-                        self.audio.volumes[room_index] = Some(value);
+                        self.audio.chosen[room_index] = Some(value);
                         self.text_input = None;
                         self.request_command(ControlCommand::AudioVolume {
                             room,
@@ -2113,6 +2137,7 @@ impl App {
     fn toggle_audio_maximum(&mut self) {
         if !self.audio.raise_maximum_volume {
             self.audio.raise_maximum_volume = true;
+            self.set_status("Volumes up to 200% can be chosen", StatusKind::Info);
             return;
         }
         // Rooms above the normal limit are lowered together with the limit, as
@@ -2145,7 +2170,7 @@ impl App {
     /// Switch the raised maximum off and publish the volumes that enforce it.
     fn lower_audio_maximum(&mut self, actions: Vec<Action>) {
         self.audio.raise_maximum_volume = false;
-        for volume in &mut self.audio.volumes {
+        for volume in self.audio.volumes.iter_mut().chain(&mut self.audio.chosen) {
             *volume = volume.map(|volume| volume.min(100));
         }
         self.send_actions(actions);
@@ -2172,10 +2197,13 @@ impl App {
         }
     }
 
-    /// Move a volume slider; an untouched slider starts at 100%.
+    /// Move a volume slider. Nothing is sent: the choice starts from what the
+    /// room plays at, or from 100% while that is not known.
     fn adjust_audio_volume(&mut self, room: usize, up: bool) {
-        let current = self.audio.volumes[room].unwrap_or(100);
-        self.audio.volumes[room] = Some(if up {
+        let current = self.audio.chosen[room]
+            .or(self.audio.volumes[room])
+            .unwrap_or(100);
+        self.audio.chosen[room] = Some(if up {
             current.saturating_add(1).min(self.audio_volume_max())
         } else {
             current.saturating_sub(1)
@@ -2202,83 +2230,77 @@ impl App {
         }
     }
 
+    /// Left and Right choose a card; every other key acts on that card.
     fn handle_audio_key(&mut self, key: KeyEvent) {
-        let toggle_index = AudioRoom::ALL.len() * 4;
-        #[cfg(not(feature = "audio-pulse"))]
-        let last = toggle_index;
-        // The tunnel toggles follow the maximum-volume toggle.
-        #[cfg(feature = "audio-pulse")]
-        let last = toggle_index + super::audio::TUNNEL_TOGGLES;
-        #[cfg(feature = "audio-pulse")]
-        if self.audio.focus > toggle_index
-            && !matches!(
-                key.code,
-                KeyCode::Up | KeyCode::Down | KeyCode::Char('A' | 'D')
-            )
-        {
-            self.handle_audio_tunnel_key(key, self.audio.focus - toggle_index - 1);
-            return;
-        }
-        // The focused room, unless the maximum-volume toggle has the focus.
-        let room_index = (self.audio.focus < toggle_index).then_some(self.audio.focus / 4);
-        let volume_room = room_index.filter(|_| self.audio.focus.is_multiple_of(4));
-        match (key.code, room_index, volume_room) {
-            (KeyCode::Up, ..) => {
-                self.audio.focus = self.audio.focus.checked_sub(1).unwrap_or(last);
-            }
-            (KeyCode::Down, ..) => self.audio.focus = (self.audio.focus + 1) % (last + 1),
-            (KeyCode::Char('A' | 'D'), ..) => {
+        let cards = AudioState::CARDS;
+        match key.code {
+            KeyCode::Left => self.audio.selected = (self.audio.selected + cards - 1) % cards,
+            KeyCode::Right => self.audio.selected = (self.audio.selected + 1) % cards,
+            KeyCode::Char('A' | 'D') => {
                 self.request_audio_detach(&AudioRoom::ALL, key.code == KeyCode::Char('D'));
             }
-            (KeyCode::Char('a' | 'd'), Some(room), _) => {
-                self.request_audio_detach(&[AudioRoom::ALL[room]], key.code == KeyCode::Char('d'));
-            }
-            (KeyCode::Char('a' | 'd'), None, _) => {
-                self.set_status(
-                    "Select a room first (A/D attach/detach all rooms)",
-                    StatusKind::Info,
-                );
-            }
-            (KeyCode::Left | KeyCode::Right | KeyCode::Char(' ') | KeyCode::Enter, None, _) => {
-                self.toggle_audio_maximum();
-            }
-            (KeyCode::Left | KeyCode::Char('-'), _, Some(room)) => {
-                self.adjust_audio_volume(room, false);
-            }
-            (KeyCode::Right | KeyCode::Char('+' | '='), _, Some(room)) => {
-                self.adjust_audio_volume(room, true);
-            }
-            (KeyCode::Home, _, Some(room)) => self.audio.volumes[room] = Some(0),
-            (KeyCode::End, _, Some(room)) => {
-                self.audio.volumes[room] = Some(self.audio_volume_max());
-            }
-            (KeyCode::Char(' ') | KeyCode::Enter, Some(room_index), _) => {
-                let room = AudioRoom::ALL[room_index];
-                match self.audio.focus % 4 {
-                    0 => match self.audio.volumes[room_index] {
-                        Some(percent) => {
-                            self.request_command(ControlCommand::AudioVolume { room, percent });
-                        }
-                        None => self
-                            .set_status("Choose a volume first (← → or digits)", StatusKind::Info),
-                    },
-                    1 => {
-                        // An unknown state is treated as unmuted, so the first
-                        // press mutes.
-                        let muted = !self.audio.muted[room_index].unwrap_or(false);
-                        self.request_command(ControlCommand::AudioMute { room, muted });
-                    }
-                    control => self.request_audio_detach(&[room], control == 3),
+            KeyCode::Char('M') => self.toggle_audio_maximum(),
+            #[cfg(feature = "audio-pulse")]
+            KeyCode::Char('p') => {
+                if let Some(place) = subraumctl_audio::Place::ALL.get(self.audio.selected) {
+                    self.toggle_audio_tunnel(*place);
                 }
             }
-            (KeyCode::Char(ch), _, Some(room)) if ch.is_ascii_digit() => {
+            _ => match self.audio.room() {
+                Some(room) => self.handle_audio_room_key(key, room),
+                None => self.handle_audio_all_rooms_key(key),
+            },
+        }
+    }
+
+    fn handle_audio_room_key(&mut self, key: KeyEvent, room: AudioRoom) {
+        let index = room.index();
+        match key.code {
+            KeyCode::Up | KeyCode::Char('+' | '=') => self.adjust_audio_volume(index, true),
+            KeyCode::Down | KeyCode::Char('-') => self.adjust_audio_volume(index, false),
+            KeyCode::Home => self.audio.chosen[index] = Some(0),
+            KeyCode::End => self.audio.chosen[index] = Some(self.audio_volume_max()),
+            KeyCode::Enter | KeyCode::Char(' ') => match self.audio.chosen[index] {
+                Some(percent) => {
+                    self.request_command(ControlCommand::AudioVolume { room, percent });
+                }
+                None => self.set_status("Choose a volume first (↑ ↓ or digits)", StatusKind::Info),
+            },
+            KeyCode::Char('m') => {
+                // An unknown state is treated as unmuted, so the first press
+                // mutes.
+                let muted = !self.audio.muted[index].unwrap_or(false);
+                self.request_command(ControlCommand::AudioMute { room, muted });
+            }
+            KeyCode::Char('a' | 'd') => {
+                self.request_audio_detach(&[room], key.code == KeyCode::Char('d'));
+            }
+            KeyCode::Char(ch) if ch.is_ascii_digit() => {
                 let mut input = Input::default();
                 input.handle_event(&Event::Key(key));
                 self.text_input = Some(TextInputState {
-                    mode: TextInputMode::ExactAudioVolume { room, input },
+                    mode: TextInputMode::ExactAudioVolume { room: index, input },
                 });
             }
             _ => {}
+        }
+    }
+
+    /// The card for all rooms: EDI has no volume or mute command for them.
+    fn handle_audio_all_rooms_key(&mut self, key: KeyEvent) {
+        let room_key = match key.code {
+            KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End | KeyCode::Enter => true,
+            KeyCode::Char(ch) => {
+                matches!(ch, '+' | '=' | '-' | ' ' | 'm' | 'a' | 'd') || ch.is_ascii_digit()
+            }
+            _ => false,
+        };
+        if room_key {
+            self.set_status(
+                "No volume or mute for all rooms at once: select a room with ← → \
+                 (A/D attach/detach all rooms)",
+                StatusKind::Info,
+            );
         }
     }
 
@@ -2528,7 +2550,15 @@ impl App {
             Section::WhiteLight => !self.white_light.filter.is_empty(),
             _ => false,
         };
-        if filter_active {
+        // An unsent volume of the selected room goes first.
+        let unsent = (self.section == Section::Audio)
+            .then(|| self.audio.chosen.get_mut(self.audio.selected))
+            .flatten()
+            .filter(|chosen| chosen.is_some());
+        if let Some(chosen) = unsent {
+            *chosen = None;
+            self.set_status("Unsent volume discarded", StatusKind::Info);
+        } else if filter_active {
             self.clear_filter(self.section);
         } else if self.section != Section::Overview {
             self.change_section(Section::Overview);
@@ -2746,6 +2776,10 @@ impl App {
                     } else {
                         percent.min(100)
                     });
+                    // The choice was sent; a different one made meanwhile stays.
+                    if self.audio.chosen[index] == Some(percent) {
+                        self.audio.chosen[index] = None;
+                    }
                 }
             }
             _ => {}
@@ -3104,13 +3138,105 @@ mod tests {
         assert_eq!(app.audio.muted, [None; 4]);
         assert_eq!(app.audio.detached, [None; 4]);
         assert!(!app.audio.raise_maximum_volume);
-        assert!(testing::screen(&mut app, 100, 30).contains('?'));
+        assert!(testing::screen(&mut app, 100, 30).contains("music ?"));
 
-        // Sending an unset volume is refused; moving the slider starts at 100%.
+        // Sending an unset volume is refused; moving the slider starts at
+        // 100% and sends nothing.
         testing::press(&mut app, KeyCode::Enter);
         assert_eq!(app.traffic.len(), 0);
+        testing::press(&mut app, KeyCode::Down);
+        assert_eq!(app.audio.chosen[0], Some(99));
+        assert_eq!(app.audio.volumes[0], None);
+        assert_eq!(app.traffic.len(), 0);
+    }
+
+    #[test]
+    fn left_and_right_select_the_card_and_the_keys_act_on_it() {
+        let mut app = audio_test_app();
         testing::press(&mut app, KeyCode::Left);
-        assert_eq!(app.audio.volumes[0], Some(99));
+        assert_eq!(app.audio.selected, AudioState::CARDS - 1, "wraps around");
+        testing::press(&mut app, KeyCode::Right);
+        testing::press(&mut app, KeyCode::Right);
+        assert_eq!(app.audio.room(), Some(AudioRoom::Make));
+
+        testing::press(&mut app, KeyCode::Char('m'));
+        testing::press(&mut app, KeyCode::Up);
+        testing::press(&mut app, KeyCode::Char('-'));
+        testing::press(&mut app, KeyCode::Char('-'));
+        assert_eq!(app.audio.muted, [None, Some(true), None, None]);
+        assert_eq!(app.audio.chosen, [None, Some(98), None, None]);
+        let entries = app.traffic.filtered(Section::Audio);
+        assert_eq!(entries.len(), 1, "moving the slider sends nothing");
+        assert_eq!(entries[0].target, crate::action::TOPIC_AUDIO_MUTE);
+        assert_eq!(entries[0].payload, r#"{"args":"make","user":"subraumctl"}"#);
+        // The second press unmutes.
+        testing::press(&mut app, KeyCode::Char('m'));
+        assert_eq!(app.audio.muted[1], Some(false));
+    }
+
+    #[test]
+    fn a_chosen_volume_stays_until_it_is_sent_or_discarded() {
+        let mut app = audio_test_app();
+        app.audio.volumes[0] = Some(70);
+        testing::press(&mut app, KeyCode::Down);
+        testing::press(&mut app, KeyCode::Down);
+        assert_eq!(
+            (app.audio.volumes[0], app.audio.chosen[0]),
+            (Some(70), Some(68))
+        );
+        assert!(testing::screen(&mut app, 120, 40).contains("music 70%→68%"));
+        assert!(testing::screen(&mut app, 80, 24).contains("music 70%→68%"));
+
+        // Selecting another room keeps it; Esc discards it before it leaves
+        // the tab.
+        testing::press(&mut app, KeyCode::Right);
+        testing::press(&mut app, KeyCode::Left);
+        assert_eq!(app.audio.chosen[0], Some(68));
+        testing::press(&mut app, KeyCode::Esc);
+        assert_eq!(app.audio.chosen[0], None);
+        assert_eq!(app.section, Section::Audio);
+        assert_eq!(app.traffic.len(), 0);
+
+        // Enter sends the choice, which is then what the room plays at.
+        testing::press(&mut app, KeyCode::Home);
+        testing::press(&mut app, KeyCode::Enter);
+        assert_eq!((app.audio.volumes[0], app.audio.chosen[0]), (Some(0), None));
+        let entries = app.traffic.filtered(Section::Audio);
+        assert_eq!(
+            entries[0].payload,
+            r#"{"args":"hack 0%","user":"subraumctl"}"#
+        );
+        testing::press(&mut app, KeyCode::Esc);
+        assert_eq!(app.section, Section::Overview);
+    }
+
+    #[test]
+    fn a_cancelled_confirmation_keeps_the_chosen_volume() {
+        let mut app = audio_test_app();
+        app.safe_mode = true;
+        testing::press(&mut app, KeyCode::End);
+        testing::press(&mut app, KeyCode::Enter);
+        assert!(matches!(app.popup, Some(Popup::ConfirmCommand { .. })));
+        testing::press(&mut app, KeyCode::Char('n'));
+        assert_eq!(app.audio.chosen[0], Some(100));
+        assert_eq!(app.traffic.len(), 0);
+    }
+
+    #[cfg(feature = "tui-mouse")]
+    #[test]
+    fn a_click_selects_the_card_or_the_line_of_a_room() {
+        for (width, height) in [(120, 40), (80, 24)] {
+            let mut app = audio_test_app();
+            let (column, row) = testing::locate(&mut app, width, height, "cook");
+            app.handle_mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column,
+                row,
+                modifiers: KeyModifiers::NONE,
+            });
+            assert_eq!(app.audio.room(), Some(AudioRoom::Cook), "{width}x{height}");
+            assert_eq!(app.traffic.len(), 0);
+        }
     }
 
     #[test]
@@ -3121,17 +3247,17 @@ mod tests {
             user: "joni".into(),
             ..testing::options(TuiView::Audio)
         });
-        app.audio.focus = AudioRoom::Elab.index() * 4;
+        app.audio.selected = AudioRoom::Elab.index();
         testing::press(&mut app, KeyCode::Char('d'));
         let entries = app.traffic.filtered(Section::Audio);
         assert_eq!(entries[0].payload, r#"{"args":"elab","user":"joni"}"#);
     }
 
     #[test]
-    fn audio_attach_detach_shortcuts_work_from_every_control_of_the_room() {
+    fn audio_attach_and_detach_act_on_the_selected_room() {
         let mut app = audio_test_app();
-        // Volume slider focused: `d` detaches the room instead of disconnecting.
-        app.audio.focus = AudioRoom::Elab.index() * 4;
+        // `d` detaches the room instead of disconnecting.
+        app.audio.selected = AudioRoom::Elab.index();
         testing::press(&mut app, KeyCode::Char('d'));
         assert_eq!(app.audio.detached[AudioRoom::Elab.index()], Some(true));
         assert!(app.connection.is_connected());
@@ -3140,7 +3266,7 @@ mod tests {
         assert_eq!(entries[0].target, crate::action::TOPIC_AUDIO_DETACH);
         assert_eq!(entries[0].payload, r#"{"args":"elab","user":"subraumctl"}"#);
 
-        app.audio.focus = AudioRoom::Hack.index() * 4 + 1;
+        app.audio.selected = AudioRoom::Hack.index();
         testing::press(&mut app, KeyCode::Char('a'));
         assert_eq!(app.audio.detached[AudioRoom::Hack.index()], Some(false));
         let entries = app.traffic.filtered(Section::Audio);
@@ -3190,7 +3316,7 @@ mod tests {
     fn audio_exact_volume_applies_and_sends_to_selected_room() {
         let mut app = audio_test_app();
         app.audio.raise_maximum_volume = true;
-        app.audio.focus = AudioRoom::Cook.index() * 4;
+        app.audio.selected = AudioRoom::Cook.index();
 
         app.handle_key(KeyEvent::new(KeyCode::Char('1'), KeyModifiers::NONE));
         app.handle_key(KeyEvent::new(KeyCode::Char('5'), KeyModifiers::NONE));
@@ -3216,11 +3342,12 @@ mod tests {
         let mut app = audio_test_app();
         app.audio.raise_maximum_volume = true;
         app.audio.volumes = [Some(150), Some(100), Some(200), None];
-        app.audio.focus = AudioRoom::ALL.len() * 4;
+        app.audio.chosen[3] = Some(180);
 
-        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        testing::press(&mut app, KeyCode::Char('M'));
 
         assert_eq!(app.audio.volumes, [Some(100), Some(100), Some(100), None]);
+        assert_eq!(app.audio.chosen[3], Some(100), "an unsent choice is capped");
         assert!(!app.audio.raise_maximum_volume);
         let entries = app.traffic.filtered(Section::Audio);
         assert_eq!(entries.len(), 2);
@@ -3240,9 +3367,8 @@ mod tests {
         app.safe_mode = true;
         app.audio.raise_maximum_volume = true;
         app.audio.volumes = [Some(150), Some(100), Some(200), None];
-        app.audio.focus = AudioRoom::ALL.len() * 4;
 
-        testing::press(&mut app, KeyCode::Enter);
+        testing::press(&mut app, KeyCode::Char('M'));
         assert!(matches!(
             &app.popup,
             Some(Popup::ConfirmCommand {
@@ -3256,7 +3382,7 @@ mod tests {
         assert_eq!(app.audio.volumes[0], Some(150));
         assert_eq!(app.traffic.len(), 0);
 
-        testing::press(&mut app, KeyCode::Enter);
+        testing::press(&mut app, KeyCode::Char('M'));
         testing::press(&mut app, KeyCode::Char('y'));
         assert!(!app.audio.raise_maximum_volume);
         assert_eq!(app.audio.volumes, [Some(100), Some(100), Some(100), None]);
@@ -3267,30 +3393,48 @@ mod tests {
     fn audio_volume_stays_at_100_by_default_and_raises_globally_when_enabled() {
         let mut app = audio_test_app();
         let room = AudioRoom::Hack.index();
-        app.audio.focus = room * 4;
         app.audio.volumes[room] = Some(99);
 
-        app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
-        app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
-        assert_eq!(app.audio.volumes[room], Some(100));
+        testing::press(&mut app, KeyCode::Up);
+        testing::press(&mut app, KeyCode::Up);
+        assert_eq!(app.audio.chosen[room], Some(100));
         assert!(!app.audio.raise_maximum_volume);
         assert_eq!(app.traffic.filtered(Section::Audio).len(), 0);
 
-        app.audio.focus = AudioRoom::ALL.len() * 4;
-        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        testing::press(&mut app, KeyCode::Char('M'));
         assert!(app.audio.raise_maximum_volume);
-        app.audio.focus = room * 4;
-        app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
-        assert_eq!(app.audio.volumes[room], Some(101));
-        app.audio.focus = AudioRoom::ALL.len() * 4;
-        app.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        testing::press(&mut app, KeyCode::Up);
+        assert_eq!(app.audio.chosen[room], Some(101));
+        testing::press(&mut app, KeyCode::Char('M'));
         assert!(!app.audio.raise_maximum_volume);
-        assert_eq!(app.audio.volumes[room], Some(100));
+        assert_eq!(app.audio.chosen[room], Some(100));
 
-        app.audio.focus = room * 4;
-        app.audio.volumes[room] = Some(100);
-        app.handle_key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE));
-        assert_eq!(app.audio.volumes[room], Some(100));
+        testing::press(&mut app, KeyCode::Up);
+        assert_eq!(app.audio.chosen[room], Some(100));
+        assert_eq!(app.traffic.filtered(Section::Audio).len(), 0);
+    }
+
+    /// Builds without read-back say so instead of showing a bare `?`.
+    #[cfg(not(feature = "audio-pulse"))]
+    #[test]
+    fn the_tab_says_at_80x24_that_this_build_cannot_read_the_volume() {
+        let mut app = audio_test_app();
+        app.audio.volumes[0] = Some(65);
+        let screen = testing::screen(&mut app, 80, 24);
+        for expected in [
+            "This build cannot read the volume (--features desktop)",
+            "[M] Raise maximum volume to 200%: off",
+            "▶ hack",
+            "music 65%",
+            "[m] mute ?",
+            "[a/d] attach ?",
+            " room   music    muted attach",
+            " elab   ?        ?     ?",
+        ] {
+            assert!(screen.contains(expected), "{expected:?} is not on screen");
+        }
+        assert!(!screen.contains("[p]") && !screen.contains(" all  "));
+        assert_eq!(AudioState::CARDS, 4);
     }
 
     #[test]

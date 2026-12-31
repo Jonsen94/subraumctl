@@ -138,17 +138,22 @@ const CONTENT_SMOOTHIE: &[KeyBinding] = &[
 ];
 
 const CONTENT_AUDIO: &[KeyBinding] = &[
-    long("↑ ↓", "select room control", "control"),
-    long("← → +/-", "adjust focused volume", "volume"),
+    long("← →", "select room", "room"),
+    long("↑ ↓ +/-", "choose volume of the room", "volume"),
+    long("Enter", "send the chosen volume", "send"),
+    long("m", "mute/unmute room", "mute"),
+    long("a d", "attach/detach room", "attach/detach"),
+    #[cfg(feature = "audio-pulse")]
     long(
-        "Enter/Space",
-        "activate focused control / toggle max",
-        "send/toggle",
+        "p",
+        "play from this computer to the room (toggle)",
+        "play to",
     ),
-    long("a d", "attach/detach focused room", "attach/detach"),
     long("A D", "attach/detach all rooms", "all rooms"),
+    long("M", "raise maximum volume to 200% (toggle)", "max 200%"),
     long("digits", "set exact volume %", "exact %"),
     long("Home End", "volume min/max", "min/max"),
+    long("Esc", "discard the unsent volume", "discard"),
 ];
 
 const CONTENT_THEME: &[KeyBinding] = &[

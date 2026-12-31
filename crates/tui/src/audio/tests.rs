@@ -1,3 +1,4 @@
+use crossterm::event::KeyCode;
 use subraumctl_audio::{AudioRoom, PlaceState, SinkState, StreamState};
 
 use super::*;
@@ -6,7 +7,6 @@ use crate::cli::TuiView;
 use crate::testing::{self, press, screen};
 
 const HACK: Place = Place::Room(AudioRoom::Hack);
-const TOGGLES: usize = AudioRoom::ALL.len() * 4 + 1;
 
 fn known(volume: u16, muted: bool, attached: bool) -> Reading {
     Reading::Known(PlaceState {
@@ -81,6 +81,17 @@ fn what_the_room_reports_replaces_unknown_and_sent_values() {
     assert_eq!(app.audio.muted[0], Some(true));
     assert_eq!(app.audio.detached[0], Some(true));
 
+    // A volume chosen and not sent survives every read, also one of the
+    // same value: a room's volume dips while a soundboard sample plays.
+    app.audio.chosen[0] = Some(50);
+    read(&mut app, HACK, known(66, true, false));
+    read(&mut app, HACK, known(50, true, false));
+    assert_eq!(
+        (app.audio.volumes[0], app.audio.chosen[0]),
+        (Some(50), Some(50))
+    );
+    app.audio.chosen[0] = None;
+
     // A value assumed after sending lasts until the next read.
     app.audio.volumes[0] = Some(30);
     app.audio.muted[0] = Some(false);
@@ -95,8 +106,8 @@ fn what_the_room_reports_replaces_unknown_and_sent_values() {
     assert_eq!(app.audio.volumes[make.index()], Some(40));
 }
 
-#[test]
-fn the_tab_shows_four_rooms_and_the_read_back_at_80x24() {
+/// Rooms in every state the tab can show, and a tunnel to hack.
+fn filled() -> App {
     let (mut app, _rx) = app(true);
     read(&mut app, HACK, known(65, false, true));
     read(
@@ -114,34 +125,79 @@ fn the_tab_shows_four_rooms_and_the_read_back_at_80x24() {
     app.handle_audio_event(Event::Tunnels(vec![tunnel(Target::music(HACK))]));
     // The tunnel was not created by this run, so its removal is offered.
     assert!(app.popup.take().is_some());
+    app.audio.chosen[0] = Some(55);
+    app
+}
 
+#[test]
+fn the_selected_room_and_a_line_per_room_fit_80x24() {
+    let mut app = filled();
     let screen = screen(&mut app, 80, 24);
     for expected in [
-        "Raise maximum volume",
-        "[x] hack",
-        "[ ] make",
-        "[-] elab",
-        "[ ] all ",
-        "Master: music 100% · soundboard (sfx) 73%",
-        "65%",
-        "40%",
-        "[ MUTED ]",
-        "sfx 73%",
-        "unreachable",
-        "no host",
-        "[a] Attach",
-        "[d] Detach",
+        "[M] Raise maximum volume to 200%: off",
+        "▶ hack",
+        "music 65%→55%",
+        "◄ 55%",
+        "[m] unmuted",
+        "[a/d] attached",
+        "soundboard",
+        "73%",
+        "[p] play to: ON",
+        " room   music    muted attach play",
+        "▶hack   65→55%   no    yes    yes",
+        " make   host unreachable",
+        " cook   40%      yes   no     no",
+        " elab   no host",
+        " all    100%     no    —      no",
     ] {
         assert!(screen.contains(expected), "{expected:?} is not on screen");
     }
-    // Every card still has its slider and all three controls.
-    assert_eq!(screen.matches("Volume").count(), 4);
-    assert_eq!(screen.matches("[d] Detach").count(), 4);
-    // Unknown values stay marked as such: make and elab were never read.
-    assert_eq!(screen.matches("[ MUTE ? ]").count(), 2);
+
+    // The card follows the selection.
+    press(&mut app, KeyCode::Right);
+    press(&mut app, KeyCode::Right);
+    let screen = screen_text(&mut app);
+    for expected in [
+        "▶ cook",
+        "music 40%",
+        "[m] MUTED",
+        "[a/d] DETACHED",
+        "▶cook",
+    ] {
+        assert!(screen.contains(expected), "{expected:?} is not on screen");
+    }
 
     app.handle_audio_event(Event::Unavailable("pactl was not found".into()));
     assert!(screen_text(&mut app).contains("No read-back: pactl cannot be run"));
+}
+
+#[test]
+fn every_place_has_a_card_at_120x40() {
+    let mut app = filled();
+    let screen = screen(&mut app, 120, 40);
+    for expected in [
+        "▶ hack",
+        " make ",
+        " cook ",
+        " elab ",
+        " all rooms ",
+        "music 65%→55%",
+        "◄ 55%",
+        "music 40%",
+        "music 100%",
+        "[m] MUTED",
+        "[a/d] DETACHED",
+        "host unreachable",
+        "[p] no host",
+        "[p] play to: ON",
+        "[A/D] all rooms",
+    ] {
+        assert!(screen.contains(expected), "{expected:?} is not on screen");
+    }
+    assert_eq!(screen.matches("soundboard").count(), 5);
+    assert_eq!(screen.matches("[p]").count(), 5);
+    // make and elab were never read.
+    assert_eq!(screen.matches("[m] mute ?").count(), 2);
 }
 
 fn screen_text(app: &mut App) -> String {
@@ -149,11 +205,42 @@ fn screen_text(app: &mut App) -> String {
 }
 
 #[test]
+fn the_card_for_all_rooms_plays_to_them_and_has_no_room_commands() {
+    let (mut app, mut rx) = app(true);
+    app.safe_mode = false;
+    app.handle_audio_event(Event::Tunnels(Vec::new()));
+    press(&mut app, KeyCode::Left);
+    assert_eq!(app.audio.room(), None);
+
+    for key in [
+        KeyCode::Up,
+        KeyCode::Enter,
+        KeyCode::Char('m'),
+        KeyCode::Char('5'),
+    ] {
+        app.status = None;
+        press(&mut app, key);
+        let status = app.status.as_ref().map(|status| status.text.as_str());
+        assert!(
+            status.is_some_and(|text| text.contains("select a room")),
+            "{key:?}"
+        );
+    }
+    assert!(app.text_input.is_none() && app.traffic.len() == 0);
+    assert_eq!(app.audio.chosen, [None; 4]);
+
+    press(&mut app, KeyCode::Char('p'));
+    assert_eq!(
+        rx.try_recv(),
+        Ok(Request::Connect(Target::music(Place::Master)))
+    );
+}
+
+#[test]
 fn connecting_is_confirmed_in_safe_mode_and_disconnecting_is_not() {
     let (mut app, mut rx) = app(true);
     app.handle_audio_event(Event::Tunnels(Vec::new()));
-    app.audio.focus = TOGGLES + HACK.index();
-    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char('p'));
     let Some(Popup::ConfirmCommand { pending, .. }) = &app.popup else {
         panic!("connecting was not confirmed");
     };
@@ -169,7 +256,7 @@ fn connecting_is_confirmed_in_safe_mode_and_disconnecting_is_not() {
         app.popup.is_none(),
         "leftovers are offered once, at the start"
     );
-    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char('p'));
     assert_eq!(
         rx.try_recv(),
         Ok(Request::Disconnect(Some(Target::music(HACK))))
@@ -179,8 +266,8 @@ fn connecting_is_confirmed_in_safe_mode_and_disconnecting_is_not() {
     press(&mut app, KeyCode::Right);
     press(&mut app, KeyCode::Right);
     press(&mut app, KeyCode::Right);
-    assert_eq!(app.audio.focus, TOGGLES + 3);
-    press(&mut app, KeyCode::Enter);
+    assert_eq!(app.audio.room(), Some(AudioRoom::Elab));
+    press(&mut app, KeyCode::Char('p'));
     assert!(app.popup.is_none() && rx.try_recv().is_err());
 }
 
