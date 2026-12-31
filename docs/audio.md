@@ -209,6 +209,12 @@ volume control. PulseAudio labels it with the remote sink's own description
 followed by `on <user>@<host>` and ignores the requested description; the sink
 name is what identifies it.
 
+The module is loaded at once, but the output only exists when the sound
+server of this computer has reached the room's server. With PipeWire that took
+several seconds where it was tried. `connect` therefore waits up to 15 seconds
+for the output and prints a warning if it has not appeared (`output_ready` in
+the JSON output); the TUI says `waiting for the output` and then `Connected`.
+
 > [!WARNING]
 > Everything played to that output is audible in the room, at the room's
 > volume. `subraumctl` never changes the default output: choose the new output

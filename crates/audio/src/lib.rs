@@ -351,6 +351,42 @@ pub async fn connect(options: &Options, target: Target) -> Result<Connected, Err
     Ok(Connected::Created(tunnel))
 }
 
+/// How long the sound server of this computer may take until the output of a
+/// new tunnel exists. PipeWire creates it only once it has reached the room's
+/// server, which took several seconds where it was tried.
+pub const OUTPUT_WAIT: Duration = Duration::from_secs(15);
+const OUTPUT_POLL: Duration = Duration::from_millis(300);
+
+fn list_outputs() -> Invocation {
+    Invocation::new(None, &["list", "short", "sinks"])
+}
+
+/// Whether the sound server of this computer has an output of that name.
+/// Loading the tunnel module does not mean it has: see [`OUTPUT_WAIT`].
+pub async fn output_exists(options: &Options, sink_name: &str) -> Result<bool, Error> {
+    let printed = options.pactl().run(&list_outputs()).await?;
+    Ok(printed
+        .lines()
+        .any(|line| line.split('\t').nth(1) == Some(sink_name)))
+}
+
+/// Wait until the output of a tunnel exists, at most `wait`. `false` when it
+/// did not appear or cannot be asked for.
+pub async fn wait_for_output(options: &Options, sink_name: &str, wait: Duration) -> bool {
+    let deadline = tokio::time::Instant::now() + wait;
+    loop {
+        match output_exists(options, sink_name).await {
+            Ok(true) => return true,
+            Err(_) => return false,
+            Ok(false) => {}
+        }
+        if tokio::time::Instant::now() + OUTPUT_POLL > deadline {
+            return false;
+        }
+        tokio::time::sleep(OUTPUT_POLL).await;
+    }
+}
+
 /// Unload the tunnel for `target`, or every tunnel with `None`. Returns what
 /// was unloaded.
 pub async fn disconnect(options: &Options, target: Option<Target>) -> Result<Vec<Tunnel>, Error> {

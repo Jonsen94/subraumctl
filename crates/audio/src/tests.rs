@@ -38,6 +38,7 @@ fi
 case "$*" in
     "list sinks") emit "$dir/$server.sinks" ;;
     "list short modules") emit "$dir/$server.modules" ;;
+    "list short sinks") emit "$dir/$server.outputs" ;;
     subscribe) emit "$dir/$server.events" ;;
     load-module*)
         number=40
@@ -292,6 +293,25 @@ async fn connect_is_idempotent_and_disconnect_finds_tunnels_by_prefix() {
         connect(&options, Target::music(Place::Room(AudioRoom::Elab))).await,
         Err(Error::NoHost(Place::Room(AudioRoom::Elab)))
     );
+}
+
+#[tokio::test]
+async fn a_tunnel_output_is_there_only_once_the_server_lists_it() {
+    let fake = Fake::new();
+    let options = fake.options();
+    let name = "subraumctl.audio.hack";
+    fake.write(
+        "local.outputs",
+        "57\talsa_output.analog\tPipeWire\ts32le\tSUSPENDED\n",
+    );
+    assert!(!wait_for_output(&options, name, Duration::ZERO).await);
+    fake.write(
+        "local.outputs",
+        "57\talsa_output.analog\tPipeWire\ts32le\tSUSPENDED\n\
+         1676\tsubraumctl.audio.hack\tPipeWire\ts16le\tSUSPENDED\n",
+    );
+    assert!(wait_for_output(&options, name, Duration::ZERO).await);
+    assert!(!output_exists(&options, "subraumctl.audio").await.unwrap());
 }
 
 #[tokio::test]

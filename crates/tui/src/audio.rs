@@ -51,6 +51,11 @@ pub enum Event {
         target: Target,
         result: Result<Connected, String>,
     },
+    /// Whether the output of a tunnel appeared after it was loaded.
+    Output {
+        target: Target,
+        ready: bool,
+    },
     Disconnected(Result<Vec<Tunnel>, String>),
     SoundboardVolume {
         room: AudioRoom,
@@ -174,6 +179,20 @@ pub fn spawn_worker(
                         (&result, session.lock())
                     {
                         names.push(tunnel.sink_name.clone());
+                    }
+                    if result.is_ok() {
+                        // The output follows the module by seconds: say when
+                        // it is there without holding up other requests.
+                        let (options, tx) = (options.clone(), tx.clone());
+                        tokio::spawn(async move {
+                            let ready = pulse::wait_for_output(
+                                &options,
+                                &target.local_sink(),
+                                pulse::OUTPUT_WAIT,
+                            )
+                            .await;
+                            let _ = tx.send(Event::Output { target, ready });
+                        });
                     }
                     let result = result.map_err(|error| error.to_string());
                     let _ = tx.send(Event::Connected { target, result });
@@ -538,19 +557,39 @@ impl App {
             Event::Connected { target, result } => match result {
                 Ok(connected) => {
                     let verb = match connected {
-                        Connected::Created(_) => "Connected",
-                        Connected::Existing(_) => "Already connected",
+                        Connected::Created(_) => "Loaded",
+                        Connected::Existing(_) => "Already loaded",
                     };
                     self.set_status(
                         format!(
-                            "{verb}: choose output {} per application — audible in the room",
+                            "{verb}: waiting for the output {} to appear…",
                             target.local_sink()
                         ),
-                        StatusKind::Success,
+                        StatusKind::Info,
                     );
                 }
                 Err(error) => self.audio_tunnel_failed("connect", &error),
             },
+            Event::Output {
+                target,
+                ready: true,
+            } => self.set_status(
+                format!(
+                    "Connected: choose output {} per application — audible in the room",
+                    target.local_sink()
+                ),
+                StatusKind::Success,
+            ),
+            Event::Output {
+                target,
+                ready: false,
+            } => self.set_status(
+                format!(
+                    "The output {} has not appeared: this computer may not reach the room",
+                    target.local_sink()
+                ),
+                StatusKind::Error,
+            ),
             Event::Disconnected(Ok(removed)) => {
                 self.set_status(
                     format!("Removed {} audio tunnel(s)", removed.len()),

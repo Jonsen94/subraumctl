@@ -232,13 +232,24 @@ async fn connect(global: &GlobalArgs, options: &Options, target: Target) -> Resu
         Connected::Existing(_) => "already connected",
     };
     let tunnel = connected.tunnel();
+    // The module is loaded at once; the output follows when the sound server
+    // has reached the room.
+    let ready = audio::wait_for_output(options, &tunnel.sink_name, audio::OUTPUT_WAIT).await;
     if global.json {
         let mut value = tunnel_json(tunnel);
         value["status"] = json!(status.replace(' ', "_"));
         value["description"] = json!(target.description());
+        value["output_ready"] = json!(ready);
         println!("{}", serde_json::to_string(&value)?);
     } else if !global.quiet {
         println!("{status}: {}", tunnel_text(tunnel));
+        if !ready {
+            println!(
+                "warning: the output {} has not appeared after {} s: the sound server of this computer may not reach the room. Check `pactl list short sinks`.",
+                tunnel.sink_name,
+                audio::OUTPUT_WAIT.as_secs()
+            );
+        }
         println!(
             "The default output is unchanged: choose the output {} for each application that should play there.",
             tunnel.sink_name
