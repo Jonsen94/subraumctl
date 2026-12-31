@@ -205,9 +205,14 @@ pactl load-module module-tunnel-sink server=tcp:<host> sink=<remote sink> sink_n
 ```
 
 A new output with the sink name `subraumctl.<remote sink>` appears in the
-volume control. PulseAudio labels it with the remote sink's own description
-followed by `on <user>@<host>` and ignores the requested description; the sink
-name is what identifies it.
+volume control. PipeWire labels it `subraum-<room>`; PulseAudio labels it with
+the remote sink's own description followed by `on <user>@<host>` and ignores
+the requested description. The sink name is what identifies it.
+
+Some desktops do not list it among the outputs. The volume applet of KDE
+Plasma hides outputs that are not hardware until "Show virtual devices" is
+switched on in its menu; its Applications tab, like `pavucontrol`, offers the
+output per application either way.
 
 The module is loaded at once, but the output only exists when the sound
 server of this computer has reached the room's server. With PipeWire that took

@@ -251,8 +251,12 @@ async fn connect(global: &GlobalArgs, options: &Options, target: Target) -> Resu
             );
         }
         println!(
-            "The default output is unchanged: choose the output {} for each application that should play there.",
-            tunnel.sink_name
+            "The default output is unchanged: choose the output {} (shown as {}) for each application that should play there.",
+            tunnel.sink_name,
+            target.description()
+        );
+        println!(
+            "A volume control may hide it: in KDE Plasma switch on \"Show virtual devices\" in the applet's menu."
         );
         println!(
             "Everything played to it is audible in the room. Remove it with: subraumctl audio disconnect {target}"
