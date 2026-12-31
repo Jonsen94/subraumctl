@@ -91,6 +91,11 @@ loses power.
 Both options need a configured name. Without one the status line says so once
 and nothing is sent. With `--no-connect`, auto-login is skipped.
 
+Changing `user` on the [Settings tab](config.md#options-that-apply-at-once)
+changes the name of the running TUI, unless this run has logged you in and not
+out again: the automatic logout must go to the name that was logged in. Log
+out first, or apply the new name by a restart.
+
 With [network detection](network.md) on, auto-login waits for the first
 answer of the check and is skipped unless it says `present`: this computer
 uses the subraum's router or is on the subraum's WiFi. Reaching the services
