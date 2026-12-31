@@ -18,8 +18,10 @@ It runs the `pactl` program (PulseAudio or PipeWire, from `pulseaudio-utils` or
 below fail with one message saying so, the Audio tab says that there is no
 read-back, and everything else works as before.
 
-Commands are still sent over MQTT only. `subraumctl` never sets a volume, a
-mute or a module on a room host through `pactl`.
+Commands are still sent over MQTT, with one exception: the
+[soundboard volume](#soundboard-volume) of a room is set through `pactl` on
+the room's host, because EDI cannot do it. `subraumctl` never sets the music
+volume, a mute or a module on a room host through `pactl`.
 
 ## How the rooms are wired
 
@@ -88,6 +90,35 @@ dry-run: local exec pactl -s tcp:gretel list short modules
 > load that module. If they work differently, for example by moving or muting
 > the stream, the attached column is wrong while volume and mute stay correct.
 
+## Soundboard volume
+
+```sh
+subraumctl audio soundboard-volume hack 60
+subraumctl audio soundboard-volume hack 120 --raise-maximum
+```
+
+This sets the volume of `notify.<room>`, the sink the soundboard and the
+announcements play on.
+
+> [!IMPORTANT]
+> This command bypasses EDI. It runs
+> `pactl -s tcp:<host> set-sink-volume notify.<room> <percent>%` against the
+> room's sound server. EDI's `edi/cmd/volume` only reaches the music sink:
+> sent with `notify.hack 60%` it was accepted and changed nothing, while the
+> `pactl` call above changed the sink on `gretel`. So EDI does not know about
+> the change and nobody is named as its author.
+
+The limits are those of the music volume: 0 to 100 percent, up to 200 with
+`--raise-maximum`. `--dry-run` prints the call, `--json` prints
+`{"status":"set","room":…,"host":…,"sink":…,"volume":…}`. A room without a
+host and a host that does not answer are errors. There is no such command for
+the master.
+
+```console
+$ subraumctl --dry-run audio soundboard-volume hack 60
+dry-run: local exec pactl -s tcp:gretel set-sink-volume notify.hack 60%
+```
+
 ## In the TUI
 
 The Audio tab has one card per room. `←` `→` select a card, every other key
@@ -98,8 +129,9 @@ acts on the selected room:
 | `←` `→` | select the room |
 | `↑` `↓`, `+` `-`, `Home` `End` | choose a volume on the slider; nothing is sent |
 | digits | type an exact volume; `Enter` sends it |
-| `Enter` | send the chosen volume |
-| `Esc` | discard the chosen volume (a second `Esc` leaves the tab) |
+| `,` `.` (or `<` `>`) | choose a [soundboard volume](#soundboard-volume); nothing is sent (`audio-pulse` only) |
+| `Enter` | send the chosen volume; with a music and a soundboard volume chosen, both |
+| `Esc` | discard what was chosen (a second `Esc` leaves the tab) |
 | `m` | mute or unmute |
 | `a` `d` | attach, detach |
 | `A` `D` | attach, detach all rooms |
@@ -119,12 +151,16 @@ With `audio-pulse` the cards show what the rooms report:
 - The slider, `muted`/`unmuted` and `attached`/`detached` are the state of
   `audio.<room>` whenever it is known. Otherwise they fall back to the last
   value set in the running session, or `?`.
-- Below them each card shows the room's soundboard sink read-only
-  (`soundboard`, its volume, and `MUTED`), or `host unreachable`, `no host`,
-  or `not read yet`.
+- Below them each card shows the room's soundboard sink (`soundboard`, its
+  volume, and `MUTED`), or `host unreachable`, `no host`, or `not read yet`.
+  `,` and `.` choose a new volume for it, shown as `73%→60%` like the music
+  volume, and `Enter` sets it through `pactl`; the worker then reads the room
+  again. In safe mode this is confirmed with the `pactl` call in the preview;
+  a music volume chosen at the same time is part of the same confirmation.
+  The soundboard mute is only shown.
 - A fifth card, `all rooms`, shows the two master sinks. EDI has no volume or
-  mute command for all rooms at once, so there only `p`, `A` and `D` do
-  something.
+  mute command for all rooms at once, and the master's soundboard volume is
+  not set from here, so there only `p`, `A` and `D` do something.
 
 A terminal too narrow for the cards side by side (below 90 columns for the
 tab, about 114 for the terminal) shows the card of the selected room and one
@@ -239,6 +275,9 @@ Not verified, because the real hosts were not used for testing:
 - a tunnel from PulseAudio 17 or PipeWire into a PulseAudio 12.2 server, and
   `module-tunnel-sink` on PipeWire in general,
 - the meaning of "attached" (see above),
-- that the EDI volume and mute commands act on `audio.<room>`.
+- that the EDI volume and mute commands act on `audio.<room>`,
+- `soundboard-volume` as built here. By hand, `pactl -s tcp:gretel
+  set-sink-volume notify.hack 60%` changed the sink and the same request to
+  EDI did not.
 
 The automated tests use a shell script in place of `pactl`.

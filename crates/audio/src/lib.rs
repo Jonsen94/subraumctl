@@ -1,9 +1,10 @@
 //! What the room sound servers are doing, and tunnels from this computer to
 //! them, through the `pactl` command of PulseAudio or PipeWire.
 //!
-//! Volume, mute and attach commands are not sent from here: they stay on
-//! MQTT. This package only reads, except for the tunnel modules it loads into
-//! the sound server of this computer.
+//! The music volume, mute and attach commands are not sent from here: they
+//! stay on MQTT. This package reads, loads tunnel modules into the sound
+//! server of this computer, and makes one change on a room host: the volume
+//! of its soundboard sink, which EDI has no working command for.
 
 mod hosts;
 mod pactl;
@@ -180,6 +181,43 @@ async fn read_sinks(pactl: &Pactl, server: &str) -> Result<Vec<(String, SinkStat
         Err(error) => return Err(error),
     }
     Ok(parse::sinks_text(&pactl.run(&list).await?))
+}
+
+/// The pactl call of [`set_soundboard_volume`]. Above 100 percent is refused
+/// unless `raise_maximum` allows up to 200, like the music volume.
+pub fn soundboard_volume_invocation(
+    options: &Options,
+    room: AudioRoom,
+    percent: u8,
+    raise_maximum: bool,
+) -> Result<Invocation, Error> {
+    let maximum = if raise_maximum { 200 } else { 100 };
+    if percent > maximum {
+        return Err(Error::TooLoud { percent, maximum });
+    }
+    let place = Place::Room(room);
+    let server = options.server(place).ok_or(Error::NoHost(place))?;
+    Ok(Invocation::new(
+        Some(&server),
+        &[
+            "set-sink-volume",
+            &Stream::Soundboard.sink(place),
+            &format!("{percent}%"),
+        ],
+    ))
+}
+
+/// Set the volume of a room's soundboard sink on the room's host. This is the
+/// one change made there through pactl: EDI's volume command only reaches the
+/// music sink.
+pub async fn set_soundboard_volume(
+    options: &Options,
+    room: AudioRoom,
+    percent: u8,
+    raise_maximum: bool,
+) -> Result<(), Error> {
+    let invocation = soundboard_volume_invocation(options, room, percent, raise_maximum)?;
+    options.pactl().run(&invocation).await.map(drop)
 }
 
 /// A tunnel sink on this computer that plays into a remote sink.

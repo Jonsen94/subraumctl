@@ -322,3 +322,52 @@ async fn a_burst_of_events_is_one_change() {
     // The script has ended: the subscription is over.
     assert!(!subscription.changed(quiet).await);
 }
+
+#[tokio::test]
+async fn the_soundboard_volume_is_set_on_the_room_host_within_the_maximum() {
+    let fake = Fake::new();
+    fake.write("gretel.sinks", HACK_SINKS);
+    let options = fake.options();
+
+    set_soundboard_volume(&options, AudioRoom::Hack, 60, false)
+        .await
+        .unwrap();
+    set_soundboard_volume(&options, AudioRoom::Hack, 150, true)
+        .await
+        .unwrap();
+    assert_eq!(
+        fake.calls(),
+        [
+            "-s tcp:gretel set-sink-volume notify.hack 60%",
+            "-s tcp:gretel set-sink-volume notify.hack 150%",
+        ]
+    );
+
+    // Refused before pactl runs: too loud, or nowhere to send it.
+    assert_eq!(
+        set_soundboard_volume(&options, AudioRoom::Hack, 101, false).await,
+        Err(Error::TooLoud {
+            percent: 101,
+            maximum: 100
+        })
+    );
+    assert_eq!(
+        soundboard_volume_invocation(&options, AudioRoom::Hack, 201, true),
+        Err(Error::TooLoud {
+            percent: 201,
+            maximum: 200
+        })
+    );
+    assert_eq!(
+        set_soundboard_volume(&options, AudioRoom::Elab, 60, false).await,
+        Err(Error::NoHost(Place::Room(AudioRoom::Elab)))
+    );
+    assert_eq!(fake.calls().len(), 2);
+    // hensel does not answer.
+    assert_eq!(
+        set_soundboard_volume(&options, AudioRoom::Make, 60, false).await,
+        Err(Error::Failed {
+            message: "Connection failure: Connection refused".into()
+        })
+    );
+}

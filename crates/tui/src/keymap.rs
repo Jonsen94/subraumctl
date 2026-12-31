@@ -140,7 +140,7 @@ const CONTENT_SMOOTHIE: &[KeyBinding] = &[
 const CONTENT_AUDIO: &[KeyBinding] = &[
     long("← →", "select room", "room"),
     long("↑ ↓ +/-", "choose volume of the room", "volume"),
-    long("Enter", "send the chosen volume", "send"),
+    long("Enter", "send the chosen volumes", "send"),
     long("m", "mute/unmute room", "mute"),
     long("a d", "attach/detach room", "attach/detach"),
     #[cfg(feature = "audio-pulse")]
@@ -149,6 +149,8 @@ const CONTENT_AUDIO: &[KeyBinding] = &[
         "play from this computer to the room (toggle)",
         "play to",
     ),
+    #[cfg(feature = "audio-pulse")]
+    long(", .", "choose soundboard volume of the room", "soundboard"),
     long("A D", "attach/detach all rooms", "all rooms"),
     long("M", "raise maximum volume to 200% (toggle)", "max 200%"),
     long("digits", "set exact volume %", "exact %"),

@@ -2173,10 +2173,14 @@ impl App {
         for volume in self.audio.volumes.iter_mut().chain(&mut self.audio.chosen) {
             *volume = volume.map(|volume| volume.min(100));
         }
+        #[cfg(feature = "audio-pulse")]
+        for volume in &mut self.audio_pulse.soundboard_chosen {
+            *volume = volume.map(|volume| volume.min(100));
+        }
         self.send_actions(actions);
     }
 
-    fn confirm_pending(&mut self, pending: PendingCommand) {
+    pub(super) fn confirm_pending(&mut self, pending: PendingCommand) {
         match pending {
             PendingCommand::Device { actions, .. } => self.send_actions(actions),
             PendingCommand::AudioMaximumOff { actions } => self.lower_audio_maximum(actions),
@@ -2190,6 +2194,14 @@ impl App {
             }
             #[cfg(feature = "audio-pulse")]
             PendingCommand::AudioTunnelCleanup { .. } => self.send_audio_cleanup(),
+            #[cfg(feature = "audio-pulse")]
+            PendingCommand::AudioSoundboardVolume {
+                room,
+                percent,
+                raise_maximum,
+                command,
+                actions,
+            } => self.send_soundboard_volume(room, percent, raise_maximum, command, actions),
             #[cfg(feature = "strichliste")]
             PendingCommand::Strichliste(request) => self.send_strichliste(request),
             #[cfg(feature = "user")]
@@ -2260,12 +2272,16 @@ impl App {
             KeyCode::Down | KeyCode::Char('-') => self.adjust_audio_volume(index, false),
             KeyCode::Home => self.audio.chosen[index] = Some(0),
             KeyCode::End => self.audio.chosen[index] = Some(self.audio_volume_max()),
-            KeyCode::Enter | KeyCode::Char(' ') => match self.audio.chosen[index] {
-                Some(percent) => {
-                    self.request_command(ControlCommand::AudioVolume { room, percent });
-                }
-                None => self.set_status("Choose a volume first (↑ ↓ or digits)", StatusKind::Info),
-            },
+            KeyCode::Enter | KeyCode::Char(' ') => self.send_audio_volumes(room),
+            #[cfg(feature = "audio-pulse")]
+            KeyCode::Char(',' | '<') => self.adjust_soundboard_volume(room, false),
+            #[cfg(feature = "audio-pulse")]
+            KeyCode::Char('.' | '>') => self.adjust_soundboard_volume(room, true),
+            #[cfg(not(feature = "audio-pulse"))]
+            KeyCode::Char(',' | '<' | '.' | '>') => self.set_status(
+                "This build cannot set the soundboard volume (--features desktop)",
+                StatusKind::Info,
+            ),
             KeyCode::Char('m') => {
                 // An unknown state is treated as unmuted, so the first press
                 // mutes.
@@ -2286,13 +2302,26 @@ impl App {
         }
     }
 
+    /// Enter: send what was chosen for the room. The music volume goes over
+    /// MQTT, the soundboard volume (audio-pulse builds) through pactl.
+    fn send_audio_volumes(&mut self, room: AudioRoom) {
+        let music = self.audio.chosen[room.index()];
+        #[cfg(feature = "audio-pulse")]
+        if let Some(percent) = self.audio_pulse.soundboard_chosen[room.index()] {
+            self.request_soundboard_volume(room, music, percent);
+            return;
+        }
+        match music {
+            Some(percent) => self.request_command(ControlCommand::AudioVolume { room, percent }),
+            None => self.set_status("Choose a volume first (↑ ↓ or digits)", StatusKind::Info),
+        }
+    }
+
     /// The card for all rooms: EDI has no volume or mute command for them.
     fn handle_audio_all_rooms_key(&mut self, key: KeyEvent) {
         let room_key = match key.code {
             KeyCode::Up | KeyCode::Down | KeyCode::Home | KeyCode::End | KeyCode::Enter => true,
-            KeyCode::Char(ch) => {
-                matches!(ch, '+' | '=' | '-' | ' ' | 'm' | 'a' | 'd') || ch.is_ascii_digit()
-            }
+            KeyCode::Char(ch) => "+=- mad,.<>".contains(ch) || ch.is_ascii_digit(),
             _ => false,
         };
         if room_key {
@@ -2550,19 +2579,27 @@ impl App {
             Section::WhiteLight => !self.white_light.filter.is_empty(),
             _ => false,
         };
-        // An unsent volume of the selected room goes first.
-        let unsent = (self.section == Section::Audio)
-            .then(|| self.audio.chosen.get_mut(self.audio.selected))
-            .flatten()
-            .filter(|chosen| chosen.is_some());
-        if let Some(chosen) = unsent {
-            *chosen = None;
+        if self.section == Section::Audio && self.discard_audio_choice() {
             self.set_status("Unsent volume discarded", StatusKind::Info);
         } else if filter_active {
             self.clear_filter(self.section);
         } else if self.section != Section::Overview {
             self.change_section(Section::Overview);
         }
+    }
+
+    /// Drop what was chosen and not sent for the selected room; `false` when
+    /// there was nothing.
+    fn discard_audio_choice(&mut self) -> bool {
+        let Some(room) = self.audio.room() else {
+            return false;
+        };
+        let music = self.audio.chosen[room.index()].take();
+        #[cfg(feature = "audio-pulse")]
+        let soundboard = self.audio_pulse.soundboard_chosen[room.index()].take();
+        #[cfg(not(feature = "audio-pulse"))]
+        let soundboard: Option<u8> = None;
+        music.is_some() || soundboard.is_some()
     }
 
     fn toggle_safe_mode(&mut self) {
@@ -2673,7 +2710,7 @@ impl App {
         self.request_commands(description, &[command]);
     }
 
-    fn expand_commands(&mut self, commands: &[ControlCommand]) -> Option<Vec<Action>> {
+    pub(super) fn expand_commands(&mut self, commands: &[ControlCommand]) -> Option<Vec<Action>> {
         let mut actions = Vec::new();
         for command in commands {
             match command.expand(&self.options.smoothie_url, &self.options.user) {
@@ -2786,7 +2823,7 @@ impl App {
         }
     }
 
-    fn send_actions(&mut self, actions: Vec<Action>) {
+    pub(super) fn send_actions(&mut self, actions: Vec<Action>) {
         if actions.is_empty() {
             return;
         }
@@ -3434,6 +3471,9 @@ mod tests {
             assert!(screen.contains(expected), "{expected:?} is not on screen");
         }
         assert!(!screen.contains("[p]") && !screen.contains(" all  "));
+        testing::press(&mut app, KeyCode::Char(','));
+        let status = app.status.as_ref().map(|status| status.text.as_str());
+        assert!(status.is_some_and(|text| text.contains("cannot set the soundboard")));
         assert_eq!(AudioState::CARDS, 4);
     }
 

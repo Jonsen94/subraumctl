@@ -141,7 +141,7 @@ fn the_selected_room_and_a_line_per_room_fit_80x24() {
         "[m] unmuted",
         "[a/d] attached",
         "soundboard",
-        "73%",
+        "[,.] 73%",
         "[p] play to: ON",
         " room   music    muted attach play",
         "▶hack   65→55%   no    yes    yes",
@@ -194,7 +194,7 @@ fn every_place_has_a_card_at_120x40() {
     ] {
         assert!(screen.contains(expected), "{expected:?} is not on screen");
     }
-    assert_eq!(screen.matches("soundboard").count(), 5);
+    assert_eq!(screen.matches("│soundboard").count(), 5);
     assert_eq!(screen.matches("[p]").count(), 5);
     // make and elab were never read.
     assert_eq!(screen.matches("[m] mute ?").count(), 2);
@@ -283,4 +283,97 @@ fn tunnels_left_by_an_earlier_run_are_offered_for_removal() {
     assert!(pending.preview_lines(4)[1].contains("subraumctl.audio.subraum"));
     press(&mut app, KeyCode::Char('y'));
     assert_eq!(rx.try_recv(), Ok(Request::Disconnect(None)));
+}
+
+#[test]
+fn the_soundboard_volume_is_chosen_confirmed_and_set_through_pactl() {
+    let (mut app, mut rx) = app(true);
+    read(&mut app, HACK, known(65, false, true));
+    press(&mut app, KeyCode::Char(','));
+    press(&mut app, KeyCode::Char(','));
+    press(&mut app, KeyCode::Char('.'));
+    assert_eq!(app.audio_pulse.soundboard_chosen[0], Some(72));
+    assert_eq!(app.audio.chosen[0], None);
+    assert!(screen_text(&mut app).contains("[,.] 73%→72%"));
+    // A reading does not take the choice away.
+    read(&mut app, HACK, known(65, false, true));
+    assert_eq!(app.audio_pulse.soundboard_chosen[0], Some(72));
+
+    press(&mut app, KeyCode::Enter);
+    let Some(Popup::ConfirmCommand { pending, .. }) = &app.popup else {
+        panic!("the soundboard volume was not confirmed");
+    };
+    let preview = pending.preview_lines(4).join("\n");
+    assert!(preview.contains("pactl -s tcp:gretel set-sink-volume notify.hack 72%"));
+    assert!(preview.contains("not through EDI"));
+    assert!(rx.try_recv().is_err());
+    press(&mut app, KeyCode::Char('n'));
+    assert_eq!(app.audio_pulse.soundboard_chosen[0], Some(72));
+
+    press(&mut app, KeyCode::Enter);
+    press(&mut app, KeyCode::Char('y'));
+    let sent = Request::SoundboardVolume {
+        room: AudioRoom::Hack,
+        percent: 72,
+        raise_maximum: false,
+    };
+    assert_eq!(rx.try_recv(), Ok(sent));
+    assert_eq!(app.traffic.len(), 1);
+    app.handle_audio_event(Event::SoundboardVolume {
+        room: AudioRoom::Hack,
+        percent: 72,
+        result: Ok(()),
+    });
+    assert_eq!(app.audio_pulse.soundboard_chosen[0], None);
+
+    // Esc discards an unsent choice; a room without a host takes none.
+    press(&mut app, KeyCode::Char('>'));
+    press(&mut app, KeyCode::Esc);
+    assert_eq!(app.audio_pulse.soundboard_chosen[0], None);
+    assert_eq!(app.section, Section::Audio);
+    app.audio.selected = AudioRoom::Elab.index();
+    press(&mut app, KeyCode::Char('.'));
+    assert_eq!(app.audio_pulse.soundboard_chosen, [None; 4]);
+}
+
+#[test]
+fn enter_sends_a_chosen_music_and_soundboard_volume_together() {
+    let (mut app, _rx) = app(true);
+    app.safe_mode = false;
+    app.options.dry_run = true;
+    app.connection = crate::app::ConnectionState::Connected {
+        since: std::time::Instant::now(),
+    };
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Char(','));
+    press(&mut app, KeyCode::Enter);
+
+    let sent: Vec<_> = (app.traffic.filtered(Section::Audio).iter())
+        .map(|entry| (entry.transport, entry.target.clone(), entry.payload.clone()))
+        .collect();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0].1, crate::action::TOPIC_AUDIO_VOLUME);
+    assert!(sent[0].2.contains("hack 99%"));
+    assert_eq!(
+        sent[1],
+        (
+            "pactl",
+            "tcp:gretel".to_string(),
+            "-s tcp:gretel set-sink-volume notify.hack 99%".to_string()
+        )
+    );
+    assert_eq!(app.audio.chosen[0], None);
+    assert_eq!(app.audio_pulse.soundboard_chosen[0], None);
+
+    // In safe mode the two share one confirmation.
+    app.safe_mode = true;
+    press(&mut app, KeyCode::Down);
+    press(&mut app, KeyCode::Char(','));
+    press(&mut app, KeyCode::Enter);
+    let Some(Popup::ConfirmCommand { pending, .. }) = &app.popup else {
+        panic!("not confirmed");
+    };
+    let preview = pending.preview_lines(4).join("\n");
+    assert!(preview.contains(crate::action::TOPIC_AUDIO_VOLUME));
+    assert!(preview.contains("set-sink-volume notify.hack 99%"));
 }

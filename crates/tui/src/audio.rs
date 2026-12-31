@@ -4,7 +4,9 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use subraumctl_audio::{self as pulse, Connected, Options, Place, Reading, Stream, Target, Tunnel};
+use subraumctl_audio::{
+    self as pulse, AudioRoom, Connected, Options, Place, Reading, Stream, Target, Tunnel,
+};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 use tokio::task::JoinHandle;
 
@@ -29,6 +31,12 @@ pub enum Request {
     /// List the tunnels of this computer.
     Tunnels,
     Connect(Target),
+    /// Set the volume of a room's soundboard sink, then read the room again.
+    SoundboardVolume {
+        room: AudioRoom,
+        percent: u8,
+        raise_maximum: bool,
+    },
     /// One tunnel, or all of them with `None`.
     Disconnect(Option<Target>),
 }
@@ -44,6 +52,11 @@ pub enum Event {
         result: Result<Connected, String>,
     },
     Disconnected(Result<Vec<Tunnel>, String>),
+    SoundboardVolume {
+        room: AudioRoom,
+        percent: u8,
+        result: Result<(), String>,
+    },
     /// pactl itself cannot be run.
     Unavailable(String),
 }
@@ -56,6 +69,9 @@ pub struct State {
     pub tunnels: Option<Vec<Tunnel>>,
     /// Why nothing can be read.
     pub unavailable: Option<String>,
+    /// A soundboard volume picked for a room and not sent yet. Like the
+    /// music volume, only sending it or Esc removes it.
+    pub soundboard_chosen: [Option<u8>; 4],
     watching: bool,
     /// Tunnels found before this run created any were offered for removal.
     leftovers_offered: bool,
@@ -68,6 +84,7 @@ impl Default for State {
             readings: [const { None }; 5],
             tunnels: None,
             unavailable: None,
+            soundboard_chosen: [None; 4],
             watching: false,
             leftovers_offered: false,
         }
@@ -161,6 +178,28 @@ pub fn spawn_worker(
                     let result = result.map_err(|error| error.to_string());
                     let _ = tx.send(Event::Connected { target, result });
                     true
+                }
+                Request::SoundboardVolume {
+                    room,
+                    percent,
+                    raise_maximum,
+                } => {
+                    let result =
+                        pulse::set_soundboard_volume(&options, room, percent, raise_maximum)
+                            .await
+                            .map_err(|error| error.to_string());
+                    let _ = tx.send(Event::SoundboardVolume {
+                        room,
+                        percent,
+                        result,
+                    });
+                    // The watcher reads it too while the tab is followed;
+                    // this also covers --no-connect.
+                    let place = Place::Room(room);
+                    if let Ok(reading) = pulse::read(&options, place).await {
+                        let _ = tx.send(Event::Reading { place, reading });
+                    }
+                    false
                 }
                 Request::Disconnect(target) => {
                     let result = pulse::disconnect(&options, target).await;
@@ -326,22 +365,138 @@ impl App {
     }
 
     fn send_audio_tunnel(&mut self, request: Request, command: String) {
+        self.send_pactl(request, "this computer", command);
+    }
+
+    /// Hand a pactl call to the worker; `true` unless nothing was sent. A
+    /// dry run only logs it.
+    fn send_pactl(&mut self, request: Request, target: &str, command: String) -> bool {
         if self.options.dry_run {
             self.traffic
-                .push(self.audio_traffic(TrafficDirection::Dry, command.clone()));
+                .push(self.audio_traffic(TrafficDirection::Dry, target, command.clone()));
             self.set_status(format!("Dry-run: pactl {command}"), StatusKind::Info);
+            true
         } else if self.audio_request(request) {
             self.traffic
-                .push(self.audio_traffic(TrafficDirection::Tx, command));
+                .push(self.audio_traffic(TrafficDirection::Tx, target, command));
+            true
+        } else {
+            false
         }
     }
 
-    fn audio_traffic(&self, direction: TrafficDirection, payload: String) -> TrafficEntry {
+    /// `,` and `.`: move the soundboard volume of a room. Nothing is sent.
+    pub(super) fn adjust_soundboard_volume(&mut self, room: AudioRoom, up: bool) {
+        let place = Place::Room(room);
+        if self.options.audio.hosts.get(place).is_none() {
+            self.set_status(pulse::Error::NoHost(place).to_string(), StatusKind::Error);
+            return;
+        }
+        let index = room.index();
+        let maximum = if self.audio.raise_maximum_volume {
+            200
+        } else {
+            100
+        };
+        let reported = sink(
+            self.audio_pulse.readings[index].as_ref(),
+            Stream::Soundboard,
+        )
+        .map(|sink| sink.volume.min(200) as u8);
+        let current = self.audio_pulse.soundboard_chosen[index]
+            .or(reported)
+            .unwrap_or(100);
+        self.audio_pulse.soundboard_chosen[index] = Some(if up {
+            current.saturating_add(1).min(maximum)
+        } else {
+            current.saturating_sub(1).min(maximum)
+        });
+    }
+
+    /// Enter with a chosen soundboard volume: it goes to the room's sound
+    /// server through pactl, together with a chosen music volume (MQTT). In
+    /// safe mode both share one confirmation.
+    pub(super) fn request_soundboard_volume(
+        &mut self,
+        room: AudioRoom,
+        music: Option<u8>,
+        percent: u8,
+    ) {
+        let raise_maximum = self.audio.raise_maximum_volume;
+        let invocation =
+            pulse::soundboard_volume_invocation(&self.options.audio, room, percent, raise_maximum);
+        let command = match invocation {
+            Ok(invocation) => invocation.arguments(),
+            Err(error) => {
+                self.set_status(error.to_string(), StatusKind::Error);
+                return;
+            }
+        };
+        let actions = match music {
+            Some(_) if !self.connection.is_connected() => {
+                self.set_status("Not connected — nothing sent", StatusKind::Error);
+                return;
+            }
+            Some(percent) => {
+                let command = crate::action::ControlCommand::AudioVolume { room, percent };
+                match self.expand_commands(&[command]) {
+                    Some(actions) => actions,
+                    None => return,
+                }
+            }
+            None => Vec::new(),
+        };
+        let pending = PendingCommand::AudioSoundboardVolume {
+            room,
+            percent,
+            raise_maximum,
+            command,
+            actions,
+        };
+        if self.safe_mode {
+            self.popup = Some(Popup::ConfirmCommand {
+                pending,
+                selected: ConfirmChoice::Cancel,
+            });
+        } else {
+            self.confirm_pending(pending);
+        }
+    }
+
+    pub(super) fn send_soundboard_volume(
+        &mut self,
+        room: AudioRoom,
+        percent: u8,
+        raise_maximum: bool,
+        command: String,
+        actions: Vec<crate::action::Action>,
+    ) {
+        self.send_actions(actions);
+        let request = Request::SoundboardVolume {
+            room,
+            percent,
+            raise_maximum,
+        };
+        let host = self.options.audio.server(Place::Room(room));
+        let sent = self.send_pactl(request, host.as_deref().unwrap_or("?"), command);
+        // A dry run has no answer that would take the choice away.
+        let chosen = &mut self.audio_pulse.soundboard_chosen[room.index()];
+        if sent && self.options.dry_run && *chosen == Some(percent) {
+            *chosen = None;
+        }
+    }
+
+    fn audio_traffic(
+        &self,
+        direction: TrafficDirection,
+        target: &str,
+        payload: String,
+    ) -> TrafficEntry {
         TrafficEntry {
             at: now_hms(),
             direction,
             transport: "pactl",
-            target: "this computer".into(),
+            target: target.into(),
             payload,
             note: None,
             sections: Section::Overview.bit() | Section::Audio.bit(),
@@ -403,6 +558,24 @@ impl App {
                 );
             }
             Event::Disconnected(Err(error)) => self.audio_tunnel_failed("disconnect", &error),
+            Event::SoundboardVolume {
+                room,
+                percent,
+                result,
+            } => match result {
+                Ok(()) => {
+                    // The choice was sent; a different one made meanwhile stays.
+                    let chosen = &mut self.audio_pulse.soundboard_chosen[room.index()];
+                    if *chosen == Some(percent) {
+                        *chosen = None;
+                    }
+                    self.set_status(
+                        format!("Soundboard volume of {} set to {percent}%", room.as_str()),
+                        StatusKind::Success,
+                    );
+                }
+                Err(error) => self.audio_tunnel_failed("soundboard volume", &error),
+            },
             Event::Unavailable(error) => {
                 // One message, however many hosts were being read.
                 if self.audio_pulse.unavailable.is_none() {
@@ -415,7 +588,7 @@ impl App {
 
     fn audio_tunnel_failed(&mut self, action: &str, error: &str) {
         self.traffic
-            .push(self.audio_traffic(TrafficDirection::Error, error.to_string()));
+            .push(self.audio_traffic(TrafficDirection::Error, "pactl", error.to_string()));
         self.set_status(format!("Audio {action} failed: {error}"), StatusKind::Error);
     }
 }

@@ -1,5 +1,6 @@
-//! The pactl side of `subraumctl audio`: reading the room sound servers and
-//! tunnels from this computer. Mute, attach and volume go over MQTT instead.
+//! The pactl side of `subraumctl audio`: reading the room sound servers,
+//! tunnels from this computer and the soundboard volume. Mute, attach and the
+//! music volume go over MQTT instead.
 
 use eyre::{Result, WrapErr};
 use serde_json::{Value, json};
@@ -24,6 +25,11 @@ pub async fn run(global: &GlobalArgs, command: AudioCommand) -> Result<()> {
         AudioCommand::Connect { target } => connect(global, &options, target).await,
         AudioCommand::Disconnect { target, .. } => disconnect(global, &options, target).await,
         AudioCommand::Connections => connections(global, &options).await,
+        AudioCommand::SoundboardVolume {
+            room,
+            percent,
+            raise_maximum,
+        } => soundboard_volume(global, &options, room, percent, raise_maximum).await,
         _ => unreachable!("the other audio commands are MQTT publishes"),
     }
 }
@@ -105,6 +111,41 @@ async fn status(global: &GlobalArgs, options: &Options, places: &[Place]) -> Res
                 ),
             }
         }
+    }
+    Ok(())
+}
+
+async fn soundboard_volume(
+    global: &GlobalArgs,
+    options: &Options,
+    room: audio::AudioRoom,
+    percent: u8,
+    raise_maximum: bool,
+) -> Result<()> {
+    eyre::ensure!(
+        percent <= 100 || raise_maximum,
+        "volume above 100 percent needs --raise-maximum"
+    );
+    let invocation = audio::soundboard_volume_invocation(options, room, percent, raise_maximum)?;
+    if global.dry_run {
+        return dry_run(global, options, &[invocation]);
+    }
+    audio::set_soundboard_volume(options, room, percent, raise_maximum).await?;
+    let place = Place::Room(room);
+    let sink = Stream::Soundboard.sink(place);
+    if global.json {
+        println!(
+            "{}",
+            serde_json::to_string(&json!({
+                "status": "set",
+                "room": room.as_str(),
+                "host": options.hosts.get(place),
+                "sink": sink,
+                "volume": percent,
+            }))?
+        );
+    } else if !global.quiet {
+        println!("set {sink} to {percent}%");
     }
     Ok(())
 }

@@ -41,6 +41,8 @@ struct Card {
 #[cfg(feature = "audio-pulse")]
 struct PulseCard {
     soundboard: Option<subraumctl_audio::SinkState>,
+    /// A soundboard volume that was chosen and not sent.
+    soundboard_chosen: Option<u8>,
     /// Why nothing is known about the place.
     note: Option<&'static str>,
     /// This computer plays to the place; `None` while not known.
@@ -59,6 +61,8 @@ fn card(app: &App, index: usize) -> Card {
         (
             PulseCard {
                 soundboard: crate::audio::sink(reading, Stream::Soundboard),
+                soundboard_chosen: room
+                    .and_then(|room| app.audio_pulse.soundboard_chosen[room.index()]),
                 note: crate::audio::host_note(reading),
                 play: app.audio_pulse.connected(place),
                 has_host: app.options.audio.hosts.get(place).is_some(),
@@ -276,10 +280,24 @@ fn draw_card(frame: &mut Frame, area: Rect, app: &App, card: &Card) {
 #[cfg(feature = "audio-pulse")]
 fn pulse_lines(card: &Card, theme: &Theme) -> Vec<Line<'static>> {
     let muted = Style::default().fg(theme.muted);
-    let soundboard = match (card.pulse.note, card.pulse.soundboard) {
-        (Some(note), _) => Span::styled(note, muted),
-        (None, None) => Span::styled("no sink", muted),
-        (None, Some(sink)) => Span::raw(format!("{}%", sink.volume)),
+    let chosen = card.pulse.soundboard_chosen;
+    let volume = card.pulse.soundboard.map(|sink| sink.volume.min(200) as u8);
+    let soundboard = match (card.pulse.note, volume) {
+        (Some(note), _) if chosen.is_none() => vec![Span::styled(note, muted)],
+        (None, None) if chosen.is_none() => vec![Span::styled("no sink", muted)],
+        _ => {
+            let volume = Span::styled(
+                volume_text(volume, chosen),
+                Style::default()
+                    .fg(theme.accent)
+                    .add_modifier(Modifier::BOLD),
+            );
+            if card.is_room {
+                vec![key_span("[,.]", theme), Span::raw(" "), volume]
+            } else {
+                vec![volume]
+            }
+        }
     };
     let mut label = vec![Span::raw("soundboard")];
     if card.pulse.soundboard.is_some_and(|sink| sink.muted) {
