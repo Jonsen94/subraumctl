@@ -17,8 +17,32 @@ pub struct State {
 }
 
 impl State {
-    pub fn new(rows: Vec<Setting>) -> Self {
+    /// Options of one group follow each other; the groups keep the order in
+    /// which the command line defines them.
+    pub fn new(mut rows: Vec<Setting>) -> Self {
+        let mut groups: Vec<String> = Vec::new();
+        for row in &rows {
+            if !groups.contains(&row.option.group) {
+                groups.push(row.option.group.clone());
+            }
+        }
+        rows.sort_by_key(|row| groups.iter().position(|group| *group == row.option.group));
         Self { focus: 0, rows }
+    }
+
+    /// The lines of the table: `None` is the heading of the group that the
+    /// following options belong to, `Some` an index into [`Self::rows`].
+    pub fn lines(&self) -> Vec<Option<usize>> {
+        let mut lines = Vec::with_capacity(self.rows.len() + 16);
+        let mut group = None;
+        for (index, row) in self.rows.iter().enumerate() {
+            if group != Some(&row.option.group) {
+                group = Some(&row.option.group);
+                lines.push(None);
+            }
+            lines.push(Some(index));
+        }
+        lines
     }
 }
 
@@ -46,7 +70,9 @@ impl App {
         let row = self
             .hits
             .row(super::hits::Hit::SettingsRows, mouse.column, mouse.row);
-        if let Some(index) = row.filter(|index| *index < self.settings.rows.len()) {
+        // A click on a group heading selects nothing.
+        let lines = self.settings.lines();
+        if let Some(index) = row.and_then(|line| lines.get(line).copied().flatten()) {
             self.settings.focus = index;
             if double_click {
                 self.edit_setting();
@@ -241,7 +267,7 @@ mod tests {
         // The words of the table row that starts with `name`.
         let row = |name: &str| {
             let start = screen
-                .find(&format!("│{name} "))
+                .find(&format!("│ {name} "))
                 .unwrap_or_else(|| panic!("{name} is not listed:\n{screen}"));
             let cells = screen[start..].trim_start_matches('│');
             let cells = cells.split('│').next().unwrap();
@@ -254,6 +280,24 @@ mod tests {
             "broker tcp://********@flag:1 flag tcp://file:1"
         );
         assert_eq!(row("password"), "password ******** file ********");
+        // Options stand under the heading they have in --help, and one
+        // without a value shows what the program then uses.
+        assert!(screen.contains("│MQTT "), "{screen}");
+        assert_eq!(row("username"), "username - default -");
+        let lines = app.settings.lines();
+        assert_eq!(lines[0], None);
+        assert_eq!(lines[1], Some(0));
+        assert_eq!(app.settings.rows[0].option.group, "MQTT");
+    }
+
+    #[test]
+    fn an_unset_option_shows_the_default_its_help_states() {
+        let (mut app, _path) = app("fallback", "", &[]);
+        let screen = testing::screen(&mut app, 120, 40);
+        assert!(
+            screen.contains(" client-id               subraumctl-<8 hex>"),
+            "{screen}"
+        );
     }
 
     #[test]

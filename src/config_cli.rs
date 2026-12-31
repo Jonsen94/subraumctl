@@ -47,7 +47,13 @@ pub fn run(global: &GlobalArgs, command: ConfigCommand) -> Result<()> {
                     println!(
                         "{name:<24} {:<8} {}",
                         setting.source.as_str(),
-                        setting.shown().unwrap_or_else(|| "-".into())
+                        // Without a value the program decides; say how, if known.
+                        setting
+                            .shown()
+                            .unwrap_or_else(|| match &setting.option.fallback {
+                                Some(fallback) => format!("({fallback})"),
+                                None => "-".into(),
+                            })
                     );
                 }
             }

@@ -151,6 +151,11 @@ dry-run: file write /home/joni/.config/subraumctl/config.toml user = "joni"
 options as `config show` in four columns: the option, the value in effect, its
 source, and what the file says.
 
+The options stand under the headings they have in `--help` (MQTT, Global,
+Network detection, …). An option without a value shows what the program uses
+then, dimmed, where its help text says so: `client-id` shows
+`subraumctl-<8 hex>`. `config show` prints the same in parentheses.
+
 | Key | Action |
 |---|---|
 | `↑` `↓` `PgUp` `PgDn` | select an option |

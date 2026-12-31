@@ -41,6 +41,11 @@ pub struct OptionSpec {
     pub secret: bool,
     pub env: Option<OsString>,
     pub default: Option<String>,
+    /// What the program uses when the option has no value and no fixed
+    /// default, as the help text words it: "(default: subraumctl-<8 hex>)".
+    pub fallback: Option<String>,
+    /// The heading the option stands under in `--help`, without "options".
+    pub group: String,
     pub help: String,
     /// The accepted values, for options that have a fixed set.
     pub possible: Vec<String>,
@@ -413,6 +418,19 @@ impl Schema {
     }
 }
 
+/// The text after "default:" inside brackets in a help line, such as
+/// `--user` in "Pizzamat order identity [default: --user]; …".
+fn stated_default(help: &str) -> Option<String> {
+    let (before, after) = help.split_once("default: ")?;
+    let close = match before.chars().last()? {
+        '(' => ')',
+        '[' => ']',
+        _ => return None,
+    };
+    let text = after.split(close).next()?.trim();
+    (!text.is_empty()).then(|| text.to_owned())
+}
+
 fn spec(arg: &clap::Arg, key: String, table: Option<&str>, home: Option<&str>) -> OptionSpec {
     let kind = match arg.get_action() {
         ArgAction::SetTrue | ArgAction::SetFalse => Kind::Flag,
@@ -440,18 +458,27 @@ fn spec(arg: &clap::Arg, key: String, table: Option<&str>, home: Option<&str>) -
         .iter()
         .map(|value| value.to_string_lossy().into_owned())
         .collect();
+    let help = arg
+        .get_help()
+        .map(|help| help.to_string())
+        .unwrap_or_default();
+    let default = (!defaults.is_empty() && kind != Kind::Flag).then(|| defaults.join(", "));
+    let group = match (arg.get_help_heading(), table) {
+        (Some(heading), _) => heading.trim_end_matches(" options").to_owned(),
+        (None, Some(table)) => table.to_uppercase(),
+        (None, None) => "General".to_owned(),
+    };
     OptionSpec {
+        fallback: default.is_none().then(|| stated_default(&help)).flatten(),
+        group,
         key,
         table: table.map(str::to_owned),
         kind,
         // clap's marker for "do not print this option's environment value".
         secret: arg.is_hide_env_values_set(),
         env: arg.get_env().map(OsStr::to_owned),
-        default: (!defaults.is_empty() && kind != Kind::Flag).then(|| defaults.join(", ")),
-        help: arg
-            .get_help()
-            .map(|help| help.to_string())
-            .unwrap_or_default(),
+        default,
+        help,
         possible: arg
             .get_possible_values()
             .iter()
@@ -848,6 +875,20 @@ mod tests {
             .find(|s| s.option.key == "password")
             .unwrap();
         assert_eq!(password.file_shown(), Some(MASK.into()));
+    }
+
+    #[test]
+    fn a_default_the_help_text_states_is_the_fallback() {
+        assert_eq!(
+            stated_default("MQTT client id (default: subraumctl-<8 hex>)").as_deref(),
+            Some("subraumctl-<8 hex>")
+        );
+        assert_eq!(
+            stated_default("Order identity [default: --user]; use the same").as_deref(),
+            Some("--user")
+        );
+        assert_eq!(stated_default("MPD address; port defaults to 6600"), None);
+        assert_eq!(stated_default("the default: none"), None);
     }
 
     #[test]

@@ -104,11 +104,13 @@ pub struct GlobalArgs {
     #[arg(long, global = true, help_heading = MQTT)]
     pub client_id: Option<String>,
 
-    /// MQTT username
+    /// Account for logging in to the MQTT broker, if it asks for one; not
+    /// your name in the subraum, which is --user
     #[arg(long, global = true, env = "SUBRAUMCTL_USERNAME", help_heading = MQTT)]
     pub username: Option<String>,
 
-    /// MQTT password (prefer the environment variable)
+    /// Password of the --username account on the MQTT broker (prefer the
+    /// environment variable)
     #[arg(
         long,
         global = true,
@@ -155,8 +157,9 @@ pub struct GlobalArgs {
     )]
     pub wait: u64,
 
-    /// Your name in the subraum, sent as the user of every command
-    /// (default: subraumctl); login, logout and ETAs require it
+    /// Your name in the subraum: who a command comes from, and who logs in,
+    /// logs out and announces an ETA (default: subraumctl, which cannot log
+    /// in); not the MQTT broker account, which is --username
     #[cfg_attr(
         feature = "user",
         arg(long, global = true, env = "SUBRAUMCTL_USER", value_parser = parse_user, help_heading = GLOBAL)

@@ -19,10 +19,23 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
     let state = &app.settings;
     let muted = Style::default().fg(app.theme.muted);
 
-    let items: Vec<Row> = state
-        .rows
+    let lines = state.lines();
+    let heading = Style::default()
+        .fg(app.theme.accent)
+        .add_modifier(Modifier::BOLD);
+    let items: Vec<Row> = lines
         .iter()
-        .map(|setting| {
+        .map(|line| {
+            let Some(index) = *line else {
+                // The heading of the options that follow.
+                let next = lines.iter().skip_while(|other| *other != line).nth(1);
+                let group = next
+                    .and_then(|next| *next)
+                    .map(|index| state.rows[index].option.group.as_str())
+                    .unwrap_or_default();
+                return Row::new(vec![Cell::from(Span::styled(group.to_owned(), heading))]);
+            };
+            let setting = &state.rows[index];
             let source_style = match setting.source {
                 Source::Flag | Source::Env => Style::default().fg(app.theme.warning),
                 Source::File => Style::default().fg(app.theme.accent),
@@ -37,8 +50,13 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
                 Source::Default => file.is_some(),
             };
             Row::new(vec![
-                Cell::from(setting.option.name()),
-                Cell::from(setting.shown().unwrap_or_else(|| UNSET.into())),
+                Cell::from(format!(" {}", setting.option.name())),
+                // Without a value the program decides; say how, if known.
+                match (setting.shown(), &setting.option.fallback) {
+                    (Some(value), _) => Cell::from(value),
+                    (None, Some(fallback)) => Cell::from(Span::styled(fallback.clone(), muted)),
+                    (None, None) => Cell::from(UNSET),
+                },
                 Cell::from(Span::styled(setting.source.as_str(), source_style)),
                 Cell::from(Span::styled(
                     format!(
@@ -71,7 +89,7 @@ pub fn draw(frame: &mut Frame, area: Rect, app: &App) {
         )
         .row_highlight_style(selection_style(&app.theme));
     let mut table_state = TableState::default();
-    table_state.select((!state.rows.is_empty()).then_some(state.focus));
+    table_state.select(lines.iter().position(|line| *line == Some(state.focus)));
     frame.render_stateful_widget(table, rows[0], &mut table_state);
     app.hits
         .set_rows(Hit::SettingsRows, table_rows(rows[0]), table_state.offset());
