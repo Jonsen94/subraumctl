@@ -7,9 +7,12 @@ on:
 permissions:
   contents: read
 
-# Serialize retries for a commit without cancelling releases for other commits.
+# One release at a time, in push order. `subraumctl update` takes the release
+# published last as the newest, so a build of an older commit must never
+# finish after a newer one. A run that waits is replaced by a newer waiting
+# run; the running one is never cancelled.
 concurrency:
-  group: release-${{ github.sha }}
+  group: release
   cancel-in-progress: false
 
 defaults:
@@ -29,23 +32,34 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # One archive per bundle of the root Cargo.toml and one without any
+        # feature. The variant name is compiled in: self-update downloads the
+        # archive of the same variant.
         include:
           - runner: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
-            variant: mcp
-            features: mcp
+            variant: none
           - runner: ubuntu-24.04
             target: x86_64-unknown-linux-gnu
-            variant: mcp-mouse
-            features: mcp,tui-mouse
+            variant: default
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            variant: desktop
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            variant: full
           - runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
-            variant: mcp
-            features: mcp
+            variant: none
           - runner: ubuntu-24.04-arm
             target: aarch64-unknown-linux-gnu
-            variant: mcp-mouse
-            features: mcp,tui-mouse
+            variant: default
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            variant: desktop
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            variant: full
     outputs:
       # All matrix jobs calculate the same version from the same commit.
       version: ${{ steps.version.outputs.version }}
@@ -76,10 +90,21 @@ jobs:
       - name: Build and test release
         env:
           TARGET: ${{ matrix.target }}
-          FEATURES: ${{ matrix.features }}
+          SUBRAUMCTL_VARIANT: ${{ matrix.variant }}
         run: |
-          cargo build --locked --release --target "$TARGET" --features "$FEATURES"
-          cargo test --locked --release --target "$TARGET" --features "$FEATURES"
+          # self-update is in no bundle; only these archives can use it.
+          features=self-update
+          packages=(--workspace)
+          case "$SUBRAUMCTL_VARIANT" in
+            none) ;;
+            *) features="$SUBRAUMCTL_VARIANT,$features" ;;
+          esac
+          # The MCP package turns the mcp subcommand on for the whole build.
+          if [ "$SUBRAUMCTL_VARIANT" != full ]; then
+            packages+=(--exclude subraumctl-mcp)
+          fi
+          cargo build --locked --release --target "$TARGET" --no-default-features --features "$features"
+          cargo test --locked --release "${packages[@]}" --target "$TARGET" --no-default-features --features "$features"
           test "$(target/"$TARGET"/release/subraumctl --version)" = "subraumctl $RELEASE_VERSION"
 
       - name: Package release
@@ -129,7 +154,7 @@ jobs:
             gh release create "$tag" \
               --target "$GITHUB_SHA" \
               --title "subraumctl $RELEASE_VERSION" \
-              --notes "Automatic build from commit $GITHUB_SHA. Linux x86_64 and aarch64 binaries, built on Ubuntu 24.04. All binaries include MCP and Strichliste support: choose the mcp archive without mouse support or mcp-mouse with TUI mouse support. Requires glibc 2.39 or newer and OpenSSL 3." \
+              --notes "Automatic build from commit $GITHUB_SHA. Linux x86_64 and aarch64 binaries, built on Ubuntu 24.04. Four variants per architecture: none (MQTT, EDI and HTTP commands and the TUI only), default (adds Strichliste, the configuration file, presence and network detection), desktop (adds TUI mouse support and audio through pactl) and full (adds the MCP server). Every variant can update itself with 'subraumctl update'. Requires glibc 2.39 or newer and OpenSSL 3." \
               --prerelease --draft --latest=false
           fi
           gh release upload "$tag" ./*.tar.gz SHA256SUMS --clobber

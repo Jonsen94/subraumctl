@@ -1,17 +1,41 @@
-[package]
-name = "subraumctl"
+[workspace]
+members = ["crates/*"]
+resolver = "2"
+
+[workspace.package]
 version = "0.1.0"
 edition = "2021"
-description = "MQTT CLI and TUI for the subraum"
 license = "WTFPL"
 
-[features]
-default = ["strichliste"]
-mcp = ["dep:rmcp"]
-strichliste = []
-tui-mouse = []
+[workspace.lints.clippy]
+uninlined_format_args = "allow"
+large_enum_variant = "allow"
 
-[dependencies]
+[workspace.dependencies]
+subraumctl-audio = { path = "crates/audio" }
+subraumctl-cli = { path = "crates/cli" }
+subraumctl-climate = { path = "crates/climate" }
+subraumctl-config = { path = "crates/config" }
+subraumctl-core = { path = "crates/core" }
+subraumctl-edi = { path = "crates/edi" }
+subraumctl-heizung = { path = "crates/heizung" }
+subraumctl-history = { path = "crates/history" }
+subraumctl-http = { path = "crates/http" }
+subraumctl-influx = { path = "crates/influx" }
+subraumctl-mcp = { path = "crates/mcp" }
+subraumctl-mqtt = { path = "crates/mqtt" }
+subraumctl-music = { path = "crates/music" }
+subraumctl-netdetect = { path = "crates/netdetect" }
+subraumctl-pizzamat = { path = "crates/pizzamat" }
+subraumctl-power = { path = "crates/power" }
+subraumctl-presence = { path = "crates/presence" }
+subraumctl-smoothiesaur = { path = "crates/smoothiesaur" }
+subraumctl-soundboard = { path = "crates/soundboard" }
+subraumctl-strichliste = { path = "crates/strichliste" }
+subraumctl-theme = { path = "crates/theme" }
+subraumctl-tui = { path = "crates/tui" }
+subraumctl-update = { path = "crates/update" }
+
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 clap = { version = "4", features = ["derive", "env"] }
 clap_complete = "4"
@@ -20,14 +44,20 @@ color-eyre = "0.6"
 crossterm = "0.29"
 csscolorparser = "0.9"
 eyre = "0.6"
+flate2 = "1"
 futures-lite = "2"
 lapin = "3"
 paho-mqtt = { version = "0.14", features = ["bundled", "ssl"] }
 ratatui = { version = "0.30", features = ["unstable-rendered-line-info"] }
 reqwest = "0.13"
-rmcp = { version = "3.9", optional = true, default-features = false, features = ["server", "transport-io"] }
+rmcp = { version = "3.9", default-features = false, features = ["server", "transport-io"] }
+rustix = { version = "1", features = ["fs"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.11"
+# Archives are only read; extended attributes are never restored.
+tar = { version = "0.4", default-features = false }
+tempfile = "3"
 thiserror = "2"
 throbber-widgets-tui = "0.11"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal", "net", "io-util"] }
@@ -35,8 +65,101 @@ toml = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "tracing-log"] }
 tui-input = "0.15"
+url = "2"
 tui-logger = { version = "0.18", features = ["tracing-support"] }
 
+[package]
+name = "subraumctl"
+description = "MQTT CLI and TUI for the subraum"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# Bundles. Releases publish one archive for each of them and one without any
+# feature; the flake checks exactly these sets, see AGENTS.md.
+default = ["config", "netdetect", "strichliste", "user"]
+desktop = ["default", "audio-pulse", "tui-mouse"]
+full = ["desktop", "mcp"]
+
+# Single features.
+audio-pulse = [
+  "dep:subraumctl-audio",
+  "subraumctl-cli/audio-pulse",
+  "subraumctl-tui/audio-pulse",
+]
+config = [
+  "dep:subraumctl-config",
+  "subraumctl-cli/config",
+  "subraumctl-tui/config",
+]
+mcp = ["dep:subraumctl-mcp", "subraumctl-cli/mcp"]
+netdetect = [
+  "dep:subraumctl-netdetect",
+  "subraumctl-cli/netdetect",
+  "subraumctl-tui/netdetect",
+]
+# Updates the binary from GitHub releases. Only for release archives: never
+# part of `default` and never enabled in the Nix package.
+self-update = [
+  "dep:subraumctl-update",
+  "subraumctl-cli/self-update",
+  "subraumctl-tui/self-update",
+]
+strichliste = [
+  "dep:subraumctl-strichliste",
+  "subraumctl-cli/strichliste",
+  "subraumctl-mcp?/strichliste",
+  "subraumctl-tui/strichliste",
+]
+tui-mouse = ["subraumctl-tui/tui-mouse"]
+user = [
+  "dep:subraumctl-presence",
+  "subraumctl-cli/user",
+  "subraumctl-mcp?/user",
+  "subraumctl-tui/user",
+]
+
+[dependencies]
+subraumctl-audio = { workspace = true, optional = true }
+subraumctl-cli.workspace = true
+subraumctl-climate.workspace = true
+subraumctl-config = { workspace = true, optional = true }
+subraumctl-core.workspace = true
+subraumctl-edi.workspace = true
+subraumctl-heizung.workspace = true
+subraumctl-history.workspace = true
+subraumctl-http.workspace = true
+subraumctl-influx.workspace = true
+subraumctl-mcp = { workspace = true, optional = true }
+subraumctl-mqtt.workspace = true
+subraumctl-music.workspace = true
+subraumctl-netdetect = { workspace = true, optional = true }
+subraumctl-pizzamat.workspace = true
+subraumctl-power.workspace = true
+subraumctl-presence = { workspace = true, optional = true }
+subraumctl-smoothiesaur.workspace = true
+subraumctl-soundboard.workspace = true
+subraumctl-strichliste = { workspace = true, optional = true }
+subraumctl-theme.workspace = true
+subraumctl-tui.workspace = true
+subraumctl-update = { workspace = true, optional = true }
+
+clap.workspace = true
+clap_complete.workspace = true
+clap_mangen.workspace = true
+color-eyre.workspace = true
+eyre.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
 [dev-dependencies]
+futures-lite.workspace = true
+lapin.workspace = true
+tempfile.workspace = true
 # Paused time for the event loop's redraw policy test.
-tokio = { version = "1", features = ["test-util"] }
+tokio = { workspace = true, features = ["test-util"] }

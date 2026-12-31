@@ -1,0 +1,37 @@
+[package]
+name = "subraumctl-cli"
+description = "Command line definition for subraumctl"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+audio-pulse = ["dep:subraumctl-audio"]
+config = ["dep:subraumctl-config"]
+mcp = []
+netdetect = ["dep:subraumctl-netdetect"]
+self-update = ["dep:subraumctl-update"]
+strichliste = ["dep:subraumctl-strichliste"]
+user = ["dep:subraumctl-presence"]
+
+[dependencies]
+clap.workspace = true
+clap_complete.workspace = true
+subraumctl-audio = { workspace = true, optional = true }
+subraumctl-config = { workspace = true, optional = true }
+subraumctl-core.workspace = true
+subraumctl-heizung.workspace = true
+subraumctl-influx.workspace = true
+subraumctl-mqtt.workspace = true
+subraumctl-music.workspace = true
+subraumctl-netdetect = { workspace = true, optional = true }
+subraumctl-pizzamat.workspace = true
+subraumctl-presence = { workspace = true, optional = true }
+subraumctl-smoothiesaur.workspace = true
+subraumctl-soundboard.workspace = true
+subraumctl-strichliste = { workspace = true, optional = true }
+subraumctl-theme.workspace = true
+subraumctl-update = { workspace = true, optional = true }

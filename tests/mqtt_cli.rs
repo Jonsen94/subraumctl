@@ -1,12 +1,15 @@
 //! Run the real CLI against the in-process MQTT broker fixture.
-use std::process::{Command, Output};
+#[path = "common/binary.rs"]
+mod binary;
+
+use std::process::Output;
 
 #[path = "common/mqtt.rs"]
 mod mqtt;
 use mqtt::{Broker, Config, Published};
 
 fn cli(broker: &Broker, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_subraumctl"))
+    binary::subraumctl()
         .args(["--broker", &broker.url, "--connect-timeout", "3"])
         .args(args)
         .env_remove("SUBRAUMCTL_BROKER")
@@ -87,7 +90,7 @@ fn refused_subscriptions_and_websocket_brokers_fail_clearly() {
     assert!(!output.status.success(), "{output:?}");
     assert!(String::from_utf8_lossy(&output.stderr).contains("failed to subscribe"));
 
-    let output = Command::new(env!("CARGO_BIN_EXE_subraumctl"))
+    let output = binary::subraumctl()
         .args(["--broker", "ws://127.0.0.1:1", "status"])
         .output()
         .unwrap();

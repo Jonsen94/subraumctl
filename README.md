@@ -22,11 +22,21 @@ Rust CLI and keyboard-driven TUI for the subraum MQTT control system.
 
 [MPD music playback and radio stations in the TUI, CLI and MCP](docs/music.md)
 
+[Audio read-back from the room sound servers and playing from this computer (`audio-pulse` feature)](docs/audio.md)
+
 [Soundboard search and playback over EDI AMQP in the CLI and TUI](docs/soundboard.md)
+
+[Presence: who is in the subraum, login, logout and ETAs in the CLI, TUI and MCP](docs/presence.md)
 
 [Strichliste 0.11.0 accounts, payments and transfers in the CLI, TUI and MCP](docs/strichliste.md)
 
 [TUI theme: presets, color flags and the saved theme file](docs/theme.md)
+
+[Configuration file, the `config` command and the Settings tab](docs/config.md)
+
+[Network detection: is this computer in the subraum, for scripts and the TUI](docs/network.md)
+
+[Self-update from GitHub releases: commands, when checks happen and when it is refused](docs/update.md)
 
 # MQTT commands
 
@@ -94,14 +104,61 @@ Issues are disabled. If you find an issue, send patches.
 
 # Build features
 
-TUI mouse interaction is optional and disabled by default. Build with
-`--features tui-mouse` to include it.
+Every optional part is a Cargo feature of the root package. Three bundles
+group them:
 
-Strichliste CLI and TUI are included by default. Build with `--features mcp`
-for its restricted MCP tools. Use `--no-default-features` to omit Strichliste.
+| Bundle | Features |
+| --- | --- |
+| `default` | `strichliste`, `config`, `user`, `netdetect` |
+| `desktop` | `default`, `tui-mouse`, `audio-pulse` |
+| `full` | `desktop`, `mcp` |
 
-MCP server support is optional and disabled by default. Build with
-`--features mcp`, or `--features mcp,tui-mouse` to enable both features.
+```sh
+cargo build --release                         # default
+cargo build --release --features desktop
+cargo build --release --features full
+cargo build --release --no-default-features   # none of the features below
+```
+
+| Feature | Adds |
+| --- | --- |
+| `strichliste` | Strichliste commands and TUI tab; with `mcp` also its restricted MCP tools |
+| `config` | the [configuration file](docs/config.md), `config` command and Settings tab |
+| `user` | `--user` and [presence](docs/presence.md): login, logout, ETAs |
+| `netdetect` | [network detection](docs/network.md): `network status` and the TUI's check before it connects |
+| `tui-mouse` | mouse interaction in the TUI |
+| `audio-pulse` | [audio read-back](docs/audio.md) and playing from this computer into a room; needs `pactl` at run time |
+| `mcp` | the [MCP server](docs/mcp.md) |
+| `self-update` | [`subraumctl update`](docs/update.md); in no bundle, switched on only for release archives |
+
+Without the `config` feature every option is still a flag with an environment
+variable and a built-in default.
+
+# Source layout
+
+The repository is a Cargo workspace. The `subraumctl` package at the root runs
+the commands; everything else lives under `crates/`:
+
+| Layer | Packages |
+|---|---|
+| Shared | `core` (output, dry runs, logging), `theme`, `config` (configuration file), `netdetect` (network detection) |
+| AMQP | `edi` (client), `soundboard`, `pizzamat`, `heizung`, `presence` |
+| MQTT | `mqtt` (client, control actions, decoding), `smoothiesaur` |
+| HTTP | `http` (error reporting), `influx`, `climate`, `power`, `history`, `strichliste` |
+| MPD | `music` |
+| pactl | `audio` (room sound server state, tunnels; `audio-pulse` feature) |
+| Front ends | `cli` (command line definition), `tui`, `mcp` |
+| Optional | `update` (self-update from GitHub releases, feature `self-update`) |
+
+A new part goes into a package of its own on top of the client it uses.
+
+```sh
+cargo test --workspace --features mcp           # everything
+cargo test --workspace --exclude subraumctl-mcp # without the MCP server
+```
+
+The MCP package switches on the `mcp` subcommand for the whole build, so it is
+either tested with `--features mcp` or left out.
 
 # Local testing
 
@@ -109,7 +166,8 @@ MCP server support is optional and disabled by default. Build with
 retained status topics), MPD, Strichliste, InfluxDB and the smoothiesaur command
 endpoint, and prints the flags that point `subraumctl` at them. Use it to try
 the CLI and TUI away from the space. The AMQP services (Heizung, Pizzamat,
-Soundboard) are not covered.
+Soundboard, presence) are not covered. Do not point presence commands at the
+real service to try them: every login and logout is announced in the room.
 
 `scripts/amqp-tests.sh` runs the ignored AMQP tests against a throwaway RabbitMQ
 container. It needs Docker, or Podman with `CONTAINER_RUNTIME=podman`; extra
@@ -119,7 +177,7 @@ The render benchmarks are ignored tests that print frame times. Run them in
 release mode:
 
 ```sh
-cargo test --release --all-features benchmark_ -- --ignored --nocapture
+cargo test --release -p subraumctl-tui --all-features benchmark_ -- --ignored --nocapture
 ```
 
 The regular test `render_stays_within_budget` fails when the median frame takes
@@ -130,16 +188,27 @@ example on a slow or heavily loaded machine.
 
 Every push to `master` (including merged pull requests) first runs
 `nix flake check`. Only when that passes, it builds and tests native
-Linux binaries for x86_64 and aarch64, then publishes four `.tar.gz` archives and a
+Linux binaries for x86_64 and aarch64, then publishes eight `.tar.gz` archives and a
 `SHA256SUMS` file as a GitHub prerelease in this repository's **Releases** page.
-Each architecture has two variants, both with MCP and Strichliste support:
+Each architecture has four variants, one per feature bundle of the root
+`Cargo.toml` and one without any feature:
 
-| Archive suffix | Enabled features |
+| Archive suffix | Contains |
 | --- | --- |
-| `-mcp.tar.gz` | `strichliste,mcp` (no TUI mouse support) |
-| `-mcp-mouse.tar.gz` | `strichliste,mcp,tui-mouse` |
+| `-none.tar.gz` | the MQTT, EDI and HTTP commands and the TUI |
+| `-default.tar.gz` | adds `strichliste`, `config`, `user` (presence) and `netdetect` |
+| `-desktop.tar.gz` | adds `tui-mouse` and `audio-pulse` (needs `pactl` at run time) |
+| `-full.tar.gz` | adds `mcp` |
 
-The flake check and all four builds must pass before publishing.
+Every archive is also built with `self-update`, so `subraumctl update` replaces
+the binary with the newest release of the same variant; see
+[Self-update](docs/update.md). A build from source or from Nix has no
+`self-update` unless it is asked for, and refuses to update itself.
+
+The flake check and all eight builds must pass before publishing. Releases
+are built one at a time in push order, because `subraumctl update` takes the
+release published last as the newest. When several pushes wait, only the
+newest of them is built.
 
 Versions use the Cargo package version followed by `-g` and the first 12
 characters of the commit hash, for example `0.1.0-g7291030abcde`, with a
@@ -152,7 +221,7 @@ remains the base version.
 Archives contain `subraumctl` and this README, preserving the binary's executable
 permissions. The binaries require Linux with glibc 2.39 or newer and OpenSSL 3,
 such as Ubuntu 24.04. Download the archive for your architecture and preferred
-mouse variant, along with `SHA256SUMS`, verify it with
+variant, along with `SHA256SUMS`, verify it with
 `sha256sum --check --ignore-missing SHA256SUMS`, and extract it with `tar -xzf`.
 Enter the extracted directory and run `./subraumctl --help`.
 

@@ -87,6 +87,7 @@ Each operation publishes JSON to exchange `cmd`, routing key `heizung`:
 {"cmd":"heizung","args":"set hack make 21.5 -d 120","user":"subraumctl","src":"subraumctl.recv.<unique-queue>","dst":null}
 ```
 
+`user` is `subraumctl` unless `--user` or `SUBRAUMCTL_USER` names the sender.
 Reads send `get <rooms...>`. A private exclusive queue is bound to exchange
 `msg` with the source's `recv` replaced by `send`, before publishing. Replies
 are matched by their AMQP exchange and routing key, not the JSON `user` field
@@ -120,7 +121,7 @@ are rejected. The same validation and wire protocol are used by TUI, CLI and MCP
 
 ## Verification
 
-`cargo test` and `cargo test --features mcp` cover validation, reply decoding,
+`cargo test --workspace --features mcp` covers validation, reply decoding,
 offline CLI behavior, TUI editing/selection/confirmation and rendering, MCP
 permissions, dry runs, readback failures and credential redaction. The combined
 branch also runs Pizzamat's TUI and MCP regression tests.

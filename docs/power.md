@@ -119,11 +119,11 @@ required.
   older meter records remain visible with their age.
 
 Queries alias fields to stable column names and use `epoch=ms`. Unicode
-database names, tags and fields are URL-encoded by `src/influx.rs`. HTTP errors,
+database names, tags and fields are URL-encoded by `crates/influx`. HTTP errors,
 invalid JSON, query errors, malformed rows and partial results fail the read.
 
 ## Verification
 
-`cargo test` and `cargo test --features mcp` cover local HTTP fixtures, Unicode
+`cargo test --workspace --features mcp` covers local HTTP fixtures, Unicode
 query encoding, scaling, missing values, timestamps, CLI output, TUI polling and
 mode changes, and MCP permissions/validation. Live meter access is not needed.

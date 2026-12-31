@@ -1,13 +1,17 @@
 //! Dry runs of the audio, pizzamat and soundboard commands. Nothing connects.
-use std::process::{Command, Output};
+#[path = "common/binary.rs"]
+mod binary;
+
+use std::process::Output;
 
 use serde_json::{Value, json};
 
 fn dry_run(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_subraumctl"))
+    binary::subraumctl()
         .args(["--dry-run", "--json"])
         .args(args)
         .env_remove("SUBRAUMCTL_PIZZAMAT_USER")
+        .env_remove("SUBRAUMCTL_USER")
         .env_remove("SUBRAUMCTL_PIZZAMAT_DEBUG")
         .output()
         .unwrap()
@@ -110,4 +114,28 @@ fn soundboard_commands_preview_literal_arguments() {
         assert!(!value.to_string().contains("PRIVATE"));
     }
     assert_eq!(dry_run(&["soundboard", "play", " "]).status.code(), Some(1));
+}
+
+#[cfg(feature = "user")]
+#[test]
+fn a_configured_user_is_sent_with_every_command() {
+    let audio = preview(&["--user", "joni", "audio", "mute", "hack"]);
+    assert_eq!(audio["payload"], r#"{"args":"hack","user":"joni"}"#);
+    let heizung = preview(&["--user", "joni", "heizung", "status", "hack"]);
+    assert_eq!(heizung["payload"]["user"], "joni");
+    let soundboard = preview(&["--user", "joni", "soundboard", "play", "noot"]);
+    assert_eq!(soundboard["payload"]["user"], "joni");
+
+    // Orders are placed under the personal name unless --pizzamat-user is given.
+    let order = preview(&["--user", "joni", "pizzamat", "reset"]);
+    assert_eq!(order["payload"]["user"], "joni");
+    let other = preview(&[
+        "--user",
+        "joni",
+        "pizzamat",
+        "--pizzamat-user",
+        "alice",
+        "reset",
+    ]);
+    assert_eq!(other["payload"]["user"], "alice");
 }

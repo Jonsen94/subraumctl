@@ -29,6 +29,25 @@ use crate::smoothiesaur::{
 use crate::tui::{self, TuiOptions};
 use crate::white_light;
 
+/// Ends the process with this status and without an error line: the command
+/// worked and the status is its answer, as with `network status` outside the
+/// subraum.
+#[derive(Debug)]
+pub struct ExitStatus(pub u8);
+
+impl std::fmt::Display for ExitStatus {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "exit status {}", self.0)
+    }
+}
+
+impl std::error::Error for ExitStatus {}
+
+/// `network status` when no probe target answered.
+pub const EXIT_NETWORK_OUTSIDE: u8 = 3;
+/// `network status` when detection is off or has nothing to probe.
+pub const EXIT_NETWORK_UNKNOWN: u8 = 4;
+
 pub async fn run(cli: Cli) -> Result<()> {
     let is_tui = matches!(&cli.command, &CliCommand::Tui(_));
     if !is_tui {
@@ -38,9 +57,11 @@ pub async fn run(cli: Cli) -> Result<()> {
     let global = cli.resolved_global();
     match cli.command {
         #[cfg(feature = "strichliste")]
-        CliCommand::Strichliste(args) => crate::strichliste::cli::run(&global, args.command).await,
+        CliCommand::Strichliste(args) => crate::strichliste_cli::run(&global, args.command).await,
         #[cfg(feature = "mcp")]
         CliCommand::Mcp(args) => crate::mcp::run(args, &global).await,
+        #[cfg(feature = "self-update")]
+        CliCommand::Update(args) => crate::update_cli::run(&global, args).await,
         CliCommand::Dmx(args) => {
             let command = ControlCommand::Dmx {
                 group: args.group,
@@ -74,6 +95,13 @@ pub async fn run(cli: Cli) -> Result<()> {
         }
         CliCommand::Audio(args) => {
             let command = match args.command {
+                #[cfg(feature = "audio-pulse")]
+                command @ (AudioCommand::Status { .. }
+                | AudioCommand::Connect { .. }
+                | AudioCommand::Disconnect { .. }
+                | AudioCommand::Connections) => {
+                    return crate::audio_cli::run(&global, command).await;
+                }
                 AudioCommand::Mute { room } => ControlCommand::AudioMute { room, muted: true },
                 AudioCommand::Unmute { room } => ControlCommand::AudioMute { room, muted: false },
                 AudioCommand::Attach { room } => ControlCommand::AudioDetach {
@@ -132,9 +160,15 @@ pub async fn run(cli: Cli) -> Result<()> {
             SmoothieCommand::Status { watch } => smoothie_status(&global, watch).await,
         },
         CliCommand::Status => status(&global).await,
+        #[cfg(feature = "netdetect")]
+        CliCommand::Network(args) => match args.command {
+            crate::cli::NetworkCommand::Status => network_status(&global).await,
+        },
         CliCommand::Heizung(args) => heizung(&global, args.command).await,
         CliCommand::Pizzamat(args) => pizzamat(&global, args.command).await,
         CliCommand::Soundboard(args) => soundboard(&global, args.command).await,
+        #[cfg(feature = "user")]
+        CliCommand::Presence(args) => crate::presence_cli::run(&global, args.command).await,
         CliCommand::Climate(args) => climate(&global, args.command).await,
         CliCommand::Power(args) => power(&global, args.command).await,
         CliCommand::Music(args) => music(&global, args.command).await,
@@ -142,6 +176,8 @@ pub async fn run(cli: Cli) -> Result<()> {
         CliCommand::Subscribe(args) => subscribe_command(&global, args).await,
         CliCommand::Monitor(args) => monitor(&global, args).await,
         CliCommand::Tui(args) => run_tui(global.clone(), args).await,
+        #[cfg(feature = "config")]
+        CliCommand::Config(args) => crate::config_cli::run(&global, args.command),
         CliCommand::Man(args) => render_man(args),
         CliCommand::Completions(args) => render_completions(args),
     }
@@ -153,7 +189,7 @@ async fn climate(global: &GlobalArgs, command: crate::cli::ClimateCommand) -> Re
         watch,
         interval,
     } = command;
-    let options = crate::influx::Options::from_global(global);
+    let options = crate::influx::Options::from(global);
     if global.dry_run {
         let query = crate::climate::query(mode, crate::influx::now_ms()?);
         return influx_dry_run(global, &options, crate::climate::DATABASE, &query);
@@ -224,7 +260,7 @@ async fn power(global: &GlobalArgs, command: crate::cli::PowerCommand) -> Result
         watch,
         interval,
     } = command;
-    let options = crate::influx::Options::from_global(global);
+    let options = crate::influx::Options::from(global);
     if global.dry_run {
         let query = crate::power::query(mode, crate::influx::now_ms()?);
         return influx_dry_run(global, &options, crate::power::DATABASE, &query);
@@ -270,7 +306,7 @@ async fn power(global: &GlobalArgs, command: crate::cli::PowerCommand) -> Result
 async fn music(global: &GlobalArgs, command: MusicCommand) -> Result<()> {
     use crate::music::{self, Outcome, Request};
 
-    let options = music::Options::from_global(global);
+    let options = music::Options::from(global);
     match command {
         MusicCommand::Stations => {
             for station in music::STATIONS {
@@ -401,16 +437,17 @@ async fn heizung(global: &GlobalArgs, command: crate::cli::HeizungCommand) -> Re
         return DryRun::amqp(
             "cmd",
             "heizung",
-            serde_json::json!({"cmd": "heizung", "args": request.args(), "user": "subraumctl"}),
+            serde_json::json!({"cmd": "heizung", "args": request.args(), "user": global.user_name()}),
         )
         .print(global.json, global.quiet);
     }
     // Watching reuses one connection; it is only opened by the first request.
-    let client = transport::client(&Options::from_global(global));
+    let options = Options::from(global);
+    let client = transport::client(&options);
     let shutdown = tokio::signal::ctrl_c();
     tokio::pin!(shutdown);
     loop {
-        let operation = transport::execute_with(&client, &request, false);
+        let operation = transport::execute_with(&client, &options, &request, false);
         tokio::pin!(operation);
         let result = if watch {
             tokio::select! {
@@ -491,14 +528,14 @@ async fn pizzamat(global: &GlobalArgs, command: crate::cli::PizzamatCommand) -> 
         ),
         Command::ServiceRemove { service } => (Operation::ServiceRemove, vec![service]),
     };
-    let mut options = Options::from_global(global);
+    let mut options = Options::from(global);
     if options.user.trim().is_empty() {
         // Reads are not tied to a person; orders are.
         ensure!(
             operation.read_only(),
             "set your Pizzamat identity with --pizzamat-user or SUBRAUMCTL_PIZZAMAT_USER"
         );
-        options.user = crate::APP_NAME.into();
+        options.user = global.user_name().into();
     }
     let request = Request::new(operation, &options.user, &fields)?;
     if global.dry_run {
@@ -528,6 +565,7 @@ async fn pizzamat(global: &GlobalArgs, command: crate::cli::PizzamatCommand) -> 
 fn soundboard_options(global: &GlobalArgs) -> crate::soundboard::Options {
     crate::soundboard::Options {
         amqp_url: global.services.soundboard.soundboard_amqp_url.clone(),
+        user: global.user_name().to_owned(),
         timeout: Duration::from_secs(global.services.soundboard.soundboard_timeout),
     }
 }
@@ -544,7 +582,7 @@ async fn soundboard(global: &GlobalArgs, command: crate::cli::SoundboardCommand)
         return DryRun::amqp(
             "cmd",
             request.command(),
-            json!({"cmd": request.command(), "args": request.args(), "user": "subraumctl"}),
+            json!({"cmd": request.command(), "args": request.args(), "user": global.user_name()}),
         )
         .print(global.json, global.quiet);
     }
@@ -600,11 +638,14 @@ fn wait_deadline(seconds: u64) -> Deadline {
 }
 
 async fn execute_command(global: &GlobalArgs, command: &ControlCommand) -> Result<()> {
-    let actions = command.expand(&global.services.smoothiesaur.smoothiesaur_url)?;
+    let actions = command.expand(
+        &global.services.smoothiesaur.smoothiesaur_url,
+        global.user_name(),
+    )?;
 
     if global.dry_run {
         for action in &actions {
-            DryRun::action(action).print(global.json, global.quiet)?;
+            DryRun::from(action).print(global.json, global.quiet)?;
         }
         return Ok(());
     }
@@ -652,10 +693,10 @@ async fn execute_command(global: &GlobalArgs, command: &ControlCommand) -> Resul
                 .body(body.clone())
                 .send()
                 .await
-                .map_err(|error| output::http_failure("smoothiesaur", &url, &error))?;
+                .map_err(|error| crate::http::http_failure("smoothiesaur", &url, &error))?;
             if !response.status().is_success() {
                 let reason = format!("HTTP {}", response.status().as_u16());
-                output::log_failed_url("smoothiesaur", &url, &reason);
+                crate::http::log_failed_url("smoothiesaur", &url, &reason);
                 return Err(eyre!("smoothiesaur returned {reason}"));
             }
             output::print_http_sent(&url, &body, global.json, global.quiet)?;
@@ -1141,6 +1182,83 @@ async fn status(global: &GlobalArgs) -> Result<()> {
     .print(None, global.json, global.quiet)
 }
 
+#[cfg(feature = "netdetect")]
+async fn network_status(global: &GlobalArgs) -> Result<()> {
+    use crate::netdetect::{self, NetworkState};
+
+    let options = netdetect::Options::from(global);
+    if global.dry_run {
+        if !options.enabled {
+            return Ok(());
+        }
+        for target in &options.targets {
+            DryRun::tcp_connect(&target.to_string()).print(global.json, global.quiet)?;
+        }
+        if !options.ssids.is_empty() {
+            DryRun::local("nmcli", &netdetect::NMCLI_ARGUMENTS.join(" "))
+                .print(global.json, global.quiet)?;
+        }
+        return Ok(());
+    }
+
+    let report = netdetect::detect(&options).await;
+    let targets: Vec<String> = report.targets.iter().map(ToString::to_string).collect();
+    let mut text = format!("network: {}", report.state);
+    if !options.enabled {
+        text.push_str("\ndetection: off (--no-network-detect)");
+    } else {
+        let answered = report.answered.as_ref().map(ToString::to_string);
+        text.push_str(&format!(
+            "\nanswered: {}\nprobed: {}",
+            answered.as_deref().unwrap_or("(none)"),
+            if targets.is_empty() {
+                "(nothing)".to_owned()
+            } else {
+                targets.join(", ")
+            }
+        ));
+        if let Some(hint) = &report.gateway {
+            let verdict = match (&hint.mac, hint.matches) {
+                (_, true) => "the subraum's router",
+                (Some(_), false) => "not a --network-gateway-mac",
+                (None, false) => "MAC address not known yet",
+            };
+            text.push_str(&format!(
+                "\nrouter: {} {} ({verdict})",
+                hint.address,
+                hint.mac.as_deref().unwrap_or("-")
+            ));
+        }
+        if let Some(hint) = &report.ssid {
+            let verdict = if hint.matches {
+                "matches --network-ssid"
+            } else {
+                "not a --network-ssid"
+            };
+            text.push_str(&format!(
+                "\nwifi: {} ({verdict})",
+                output::escape_control(&hint.ssid)
+            ));
+        }
+        text.push_str(if report.present {
+            "\npresent: yes"
+        } else {
+            "\npresent: no (neither the subraum's router nor its WiFi)"
+        });
+        text.push_str(&format!("\nelapsed: {} ms", report.elapsed.as_millis()));
+    }
+    Event {
+        json: report.json(),
+        text,
+    }
+    .print(None, global.json, global.quiet)?;
+    match report.state {
+        NetworkState::Inside => Ok(()),
+        NetworkState::Outside => Err(ExitStatus(EXIT_NETWORK_OUTSIDE).into()),
+        NetworkState::Unknown => Err(ExitStatus(EXIT_NETWORK_UNKNOWN).into()),
+    }
+}
+
 async fn publish(global: &GlobalArgs, args: PublishArgs) -> Result<()> {
     let payload = match (args.payload, args.payload_file) {
         (Some(payload), None) => payload,
@@ -1238,17 +1356,33 @@ async fn run_tui(global: GlobalArgs, args: TuiArgs) -> Result<()> {
         theme_file,
         theme_notice: resolved.notice,
         smoothie_url: global.services.smoothiesaur.smoothiesaur_url.clone(),
-        pizzamat: crate::pizzamat::Options::from_global(&global),
-        heizung: crate::heizung::Options::from_global(&global),
-        music: crate::music::Options::from_global(&global),
+        user: global.user_name().to_owned(),
+        pizzamat: crate::pizzamat::Options::from(&global),
+        heizung: crate::heizung::Options::from(&global),
+        music: crate::music::Options::from(&global),
+        #[cfg(feature = "audio-pulse")]
+        audio: crate::audio::Options::from(&global),
         #[cfg(feature = "strichliste")]
-        strichliste: crate::strichliste::Options::from_global(&global),
+        strichliste: crate::strichliste::Options::from(&global),
         soundboard: soundboard_options(&global),
-        influx: crate::influx::Options::from_global(&global),
+        #[cfg(feature = "user")]
+        presence: tui::PresenceOptions {
+            connection: crate::presence::Options::from(&global),
+            user: global.personal_user().map(str::to_owned),
+            auto_login: args.auto_login,
+            auto_logout: args.auto_logout,
+        },
+        influx: crate::influx::Options::from(&global),
+        #[cfg(feature = "netdetect")]
+        network: crate::netdetect::Options::from(&global),
+        #[cfg(feature = "self-update")]
+        update: crate::update_cli::tui_options(&args)?,
         graph_minutes: args.graph_minutes,
         graph_layout: args.graph_layout,
         verbose: global.verbose,
         dry_run: global.dry_run,
+        #[cfg(feature = "config")]
+        config: global.config.clone(),
     };
     tui::run(options).await
 }

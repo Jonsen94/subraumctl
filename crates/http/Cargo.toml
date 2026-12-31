@@ -1,0 +1,15 @@
+[package]
+name = "subraumctl-http"
+description = "Shared HTTP error and logging helpers for subraumctl"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+eyre.workspace = true
+reqwest.workspace = true
+subraumctl-core.workspace = true
+tracing.workspace = true

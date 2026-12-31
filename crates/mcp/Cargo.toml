@@ -1,0 +1,42 @@
+[package]
+name = "subraumctl-mcp"
+description = "MCP server for subraumctl"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+strichliste = ["dep:subraumctl-strichliste", "subraumctl-cli/strichliste"]
+user = ["dep:subraumctl-presence", "subraumctl-cli/user"]
+
+[dependencies]
+subraumctl-cli = { workspace = true, features = ["mcp"] }
+subraumctl-climate.workspace = true
+subraumctl-core.workspace = true
+subraumctl-edi.workspace = true
+subraumctl-heizung.workspace = true
+subraumctl-history.workspace = true
+subraumctl-influx.workspace = true
+subraumctl-mqtt.workspace = true
+subraumctl-music.workspace = true
+subraumctl-pizzamat.workspace = true
+subraumctl-power.workspace = true
+subraumctl-presence = { workspace = true, optional = true }
+subraumctl-smoothiesaur.workspace = true
+subraumctl-strichliste = { workspace = true, optional = true }
+
+clap.workspace = true
+eyre.workspace = true
+reqwest.workspace = true
+rmcp.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+toml.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+clap.workspace = true

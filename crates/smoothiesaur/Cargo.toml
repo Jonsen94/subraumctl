@@ -1,0 +1,14 @@
+[package]
+name = "subraumctl-smoothiesaur"
+description = "Smoothiesaur laser cutter status and control for subraumctl"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+reqwest.workspace = true
+subraumctl-mqtt.workspace = true
+tokio.workspace = true

@@ -1,0 +1,17 @@
+[package]
+name = "subraumctl-strichliste"
+description = "Strichliste client for subraumctl"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+eyre.workspace = true
+reqwest.workspace = true
+serde_json.workspace = true
+subraumctl-core.workspace = true
+subraumctl-http.workspace = true
+tokio.workspace = true

@@ -135,7 +135,7 @@ results mean the command was accepted by MPD, not that audio is audible.
 
 ## Verification
 
-`cargo test` and `cargo test --features mcp` cover station-id validation,
+`cargo test --workspace --features mcp` covers station-id validation,
 status parsing, MPD command quoting, a fake MPD TCP server, dry runs, TUI
 controls/rendering and MCP permissions. A live `audiomaster` connection is not
 needed.
