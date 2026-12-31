@@ -207,6 +207,12 @@ const CONTENT_SETTINGS: &[KeyBinding] = &[
         "edit",
     ),
     long("x", "remove from the config file", "unset"),
+    #[cfg(unix)]
+    long(
+        "a",
+        "apply the edits: restart with the same arguments (asks first)",
+        "apply",
+    ),
     long("Esc", "leave the text field", "cancel"),
     help_only("r", "read the config file again"),
 ];
@@ -394,9 +400,12 @@ pub fn help_text() -> String {
     #[cfg(feature = "config")]
     {
         text.push_str("\nSettings\n");
-        text.push_str("  Edits on the Settings tab are written to the config file and apply\n");
-        text.push_str("  at the next start; nothing is sent, so safe mode does not ask.\n");
-        text.push_str("  A flag or environment variable still wins over the file.\n");
+        text.push_str("  Edits on the Settings tab are written to the config file; nothing\n");
+        text.push_str("  is sent, so safe mode does not ask. An option marked • changes in\n");
+        text.push_str("  the running session at once. The others apply at the next start:\n");
+        text.push_str("  a restarts with the same arguments, after a confirmation that says\n");
+        text.push_str("  what the restart interrupts. A flag or environment variable still\n");
+        text.push_str("  wins over the file.\n");
     }
     text
 }

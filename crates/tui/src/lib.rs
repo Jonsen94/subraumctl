@@ -19,6 +19,7 @@ mod power;
 mod presence;
 #[cfg(test)]
 mod render_tests;
+mod restart;
 mod safe_mode;
 #[cfg(feature = "config")]
 mod settings;
@@ -328,8 +329,7 @@ pub async fn run(options: TuiOptions) -> Result<()> {
     )
     .await;
 
-    #[cfg(feature = "self-update")]
-    if app.update.restart {
+    if let Some(restart) = app.restart {
         // The `pactl subscribe` children would outlive the replaced process
         // image; stop them and give the worker a moment to do it.
         #[cfg(feature = "audio-pulse")]
@@ -338,7 +338,14 @@ pub async fn run(options: TuiOptions) -> Result<()> {
         {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        return Err(update::restart(&app.options.update));
+        let executable = match restart {
+            restart::Restart::Same => std::env::current_exe().map_err(|error| error.to_string()),
+            #[cfg(feature = "self-update")]
+            restart::Restart::Updated => {
+                (app.options.update.executable.clone()).map_err(|refusal| refusal.to_string())
+            }
+        };
+        return Err(restart::exec(executable));
     }
 
     Ok(())

@@ -307,6 +307,12 @@ pub enum Popup {
     Connection {
         selected: usize,
     },
+    /// Restart to apply the edited settings? `lines` is the question.
+    #[cfg(feature = "config")]
+    Restart {
+        lines: Vec<String>,
+        selected: ConfirmChoice,
+    },
     /// A release to update to; `selected` indexes the offered choices.
     #[cfg(feature = "self-update")]
     UpdateOffer {
@@ -332,6 +338,8 @@ impl Popup {
             | Self::ThemeReset { selected } => Some(*selected),
             #[cfg(feature = "self-update")]
             Self::UpdateRestart { selected, .. } => Some(*selected),
+            #[cfg(feature = "config")]
+            Self::Restart { selected, .. } => Some(*selected),
             _ => None,
         }
     }
@@ -346,6 +354,10 @@ impl Popup {
         }
         #[cfg(feature = "self-update")]
         if let Self::UpdateRestart { selected, .. } = &mut self {
+            *selected = choice;
+        }
+        #[cfg(feature = "config")]
+        if let Self::Restart { selected, .. } = &mut self {
             *selected = choice;
         }
         self
@@ -588,6 +600,9 @@ pub struct App {
     pub settings: super::settings::State,
     pub graphs: super::graphs::Graphs,
     pub should_quit: bool,
+    /// Set together with `should_quit`: start the program again on the way
+    /// out instead of ending.
+    pub restart: Option<super::restart::Restart>,
     pub section: Section,
     pub zone: FocusZone,
     pub popup: Option<Popup>,
@@ -673,6 +688,7 @@ impl App {
             strichliste: super::strichliste::State::default(),
             network: super::network::State::default(),
             should_quit: false,
+            restart: None,
             section,
             zone: FocusZone::Content,
             popup: None,
@@ -1369,6 +1385,8 @@ impl App {
             | Popup::ThemeReset { .. }) => next = Some(confirmation),
             #[cfg(feature = "self-update")]
             confirmation @ Popup::UpdateRestart { .. } => next = Some(confirmation),
+            #[cfg(feature = "config")]
+            confirmation @ Popup::Restart { .. } => next = Some(confirmation),
             #[cfg(feature = "self-update")]
             Popup::UpdateOffer {
                 release,
@@ -1506,6 +1524,8 @@ impl App {
             Popup::UpdateRestart { version, .. } => {
                 self.resolve_update_restart(&version, confirmed);
             }
+            #[cfg(feature = "config")]
+            Popup::Restart { .. } => self.resolve_restart(confirmed),
             // Not a confirmation: leave it open.
             other => self.popup = Some(other),
         }
