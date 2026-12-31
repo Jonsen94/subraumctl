@@ -1217,6 +1217,18 @@ async fn network_status(global: &GlobalArgs) -> Result<()> {
                 targets.join(", ")
             }
         ));
+        if let Some(hint) = &report.gateway {
+            let verdict = match (&hint.mac, hint.matches) {
+                (_, true) => "the subraum's router",
+                (Some(_), false) => "not a --network-gateway-mac",
+                (None, false) => "MAC address not known yet",
+            };
+            text.push_str(&format!(
+                "\nrouter: {} {} ({verdict})",
+                hint.address,
+                hint.mac.as_deref().unwrap_or("-")
+            ));
+        }
         if let Some(hint) = &report.ssid {
             let verdict = if hint.matches {
                 "matches --network-ssid"
@@ -1228,6 +1240,11 @@ async fn network_status(global: &GlobalArgs) -> Result<()> {
                 output::escape_control(&hint.ssid)
             ));
         }
+        text.push_str(if report.present {
+            "\npresent: yes"
+        } else {
+            "\npresent: no (neither the subraum's router nor its WiFi)"
+        });
         text.push_str(&format!("\nelapsed: {} ms", report.elapsed.as_millis()));
     }
     Event {

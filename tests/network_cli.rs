@@ -11,10 +11,14 @@ use serde_json::Value;
 
 fn network_status(args: &[&str]) -> Output {
     binary::subraumctl()
+        // Where the tests run must not decide them: the checks of this
+        // computer's own router and WiFi are off unless a test asks.
+        .args(["--network-ssid", "", "--network-gateway-mac", ""])
         .args(["--json", "network", "status"])
         .args(args)
         .env_remove("SUBRAUMCTL_NETWORK_PROBE")
         .env_remove("SUBRAUMCTL_NETWORK_SSID")
+        .env_remove("SUBRAUMCTL_NETWORK_GATEWAY_MAC")
         .env_remove("SUBRAUMCTL_NETWORK_TIMEOUT")
         .output()
         .unwrap()
@@ -40,6 +44,9 @@ fn the_exit_status_tells_inside_from_outside() {
     assert_eq!(value["network"], "inside");
     assert_eq!(value["answered"], open.as_str());
     assert!(value["ssid"].is_null() && value["elapsed_ms"].is_u64());
+    // Reached, but neither the router nor the WiFi was looked at.
+    assert!(value["gateway"].is_null());
+    assert_eq!(value["present"], false);
 
     let outside = network_status(&["--network-probe", &closed]);
     assert_eq!(outside.status.code(), Some(3), "{outside:?}");

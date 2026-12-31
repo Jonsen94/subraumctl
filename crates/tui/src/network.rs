@@ -130,11 +130,13 @@ mod enabled {
             self.options.network.is_active() && self.network.report.is_none()
         }
 
-        /// A check is on and did not find the subraum network. With detection
-        /// off nothing is known, and nothing is denied.
+        /// A check is on and did not find this computer attached to the
+        /// subraum network: reaching it, as through a VPN, is not being
+        /// there. With detection off nothing is known, and nothing is denied.
         #[cfg(feature = "user")]
         pub(crate) fn network_check_denies_inside(&self) -> bool {
-            self.options.network.is_active() && self.network.state != NetworkState::Inside
+            self.options.network.is_active()
+                && !(self.network.report.as_ref()).is_some_and(|report| report.present)
         }
 
         /// Start a check unless one is running. `false` when detection is off.
@@ -237,6 +239,13 @@ pub(crate) mod tests {
             state,
             answered: (state == NetworkState::Inside).then(target),
             ssid: None,
+            // Inside means attached here: the subraum's router is in use.
+            gateway: (state == NetworkState::Inside).then(|| subraumctl_netdetect::GatewayHint {
+                address: std::net::Ipv4Addr::new(172, 31, 64, 1),
+                mac: Some(subraumctl_netdetect::DEFAULT_GATEWAY_MAC.into()),
+                matches: true,
+            }),
+            present: state == NetworkState::Inside,
             elapsed: Duration::from_millis(12),
             targets: vec![target()],
         }
@@ -310,7 +319,10 @@ pub(crate) mod tests {
         assert!(checks.try_recv().is_ok() && checks.try_recv().is_err());
         app.handle_network_event(report(NetworkState::Inside));
         let status = &app.status.as_ref().unwrap().text;
-        assert_eq!(status, "Network: inside — unused:1883 answered in 12 ms");
+        assert_eq!(
+            status,
+            "Network: inside — subraum router, unused:1883 answered in 12 ms"
+        );
 
         press(&mut app, KeyCode::Char('C'));
         press(&mut app, KeyCode::Enter);

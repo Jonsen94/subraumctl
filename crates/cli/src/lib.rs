@@ -181,7 +181,8 @@ pub struct GlobalArgs {
     #[cfg_attr(not(feature = "netdetect"), arg(skip))]
     pub network_probe: Vec<String>,
 
-    /// WiFi name of the subraum, reported as a hint (needs nmcli); repeatable
+    /// WiFi name of the subraum: connected to it means being there (needs
+    /// nmcli); repeatable, an empty name switches the check off
     #[cfg_attr(
         feature = "netdetect",
         arg(
@@ -189,19 +190,30 @@ pub struct GlobalArgs {
             global = true,
             env = "SUBRAUMCTL_NETWORK_SSID",
             value_name = "NAME",
+            default_values = subraumctl_netdetect::DEFAULT_SSIDS,
             help_heading = NETWORK
         )
     )]
     #[cfg_attr(not(feature = "netdetect"), arg(skip))]
     pub network_ssid: Vec<String>,
 
-    /// Count a matching --network-ssid as inside even when no probe answers
+    /// MAC address of the subraum's router: using it means being there;
+    /// repeatable, an empty value switches the check off
     #[cfg_attr(
         feature = "netdetect",
-        arg(long, global = true, help_heading = NETWORK)
+        arg(
+            long,
+            global = true,
+            env = "SUBRAUMCTL_NETWORK_GATEWAY_MAC",
+            value_name = "MAC",
+            value_delimiter = ',',
+            default_value = subraumctl_netdetect::DEFAULT_GATEWAY_MAC,
+            value_parser = parse_gateway_mac,
+            help_heading = NETWORK
+        )
     )]
     #[cfg_attr(not(feature = "netdetect"), arg(skip))]
-    pub network_trust_ssid: bool,
+    pub network_gateway_mac: Vec<String>,
 
     /// Time for the network check in seconds (1..=120)
     #[cfg_attr(
@@ -287,6 +299,15 @@ fn parse_user(value: &str) -> Result<String, String> {
         return Err("the user name must not contain control characters".into());
     }
     Ok(value.to_owned())
+}
+
+/// Empty stays empty: that is how the check is switched off.
+#[cfg(feature = "netdetect")]
+fn parse_gateway_mac(value: &str) -> Result<String, String> {
+    if value.is_empty() {
+        return Ok(String::new());
+    }
+    subraumctl_netdetect::normalize_mac(value)
 }
 
 /// Checked here so a typo is a usage error; kept as text because the option
@@ -886,7 +907,7 @@ pub enum CliCommand {
     /// exits with 0 inside, 3 outside and 4 when that cannot be told.
     #[cfg(feature = "netdetect")]
     #[command(
-        after_help = "Examples:\n  subraumctl network status\n  subraumctl --json network status\n  subraumctl network status --network-probe heizung.subraum.c3pb.de:5672\n  subraumctl network status --network-ssid subraum --network-trust-ssid\n  subraumctl network status -q && subraumctl tui"
+        after_help = "Examples:\n  subraumctl network status\n  subraumctl --json network status\n  subraumctl network status --network-probe heizung.subraum.c3pb.de:5672\n  subraumctl network status --network-gateway-mac 00:0d:b9:3c:b8:91\n  subraumctl network status -q && subraumctl tui"
     )]
     Network(NetworkArgs),
 
@@ -1976,6 +1997,13 @@ impl From<&GlobalArgs> for subraumctl_netdetect::Options {
     fn from(global: &GlobalArgs) -> Self {
         use subraumctl_netdetect::Target;
 
+        let given = |values: &[String]| -> Vec<String> {
+            values
+                .iter()
+                .filter(|value| !value.is_empty())
+                .cloned()
+                .collect()
+        };
         // Probes given by the user replace the broker: it may be a public one.
         let targets = if global.network_probe.is_empty() {
             Target::from_broker(&global.broker).into_iter().collect()
@@ -1990,8 +2018,9 @@ impl From<&GlobalArgs> for subraumctl_netdetect::Options {
             enabled: !global.no_network_detect,
             targets,
             timeout: Duration::from_secs(global.network_timeout),
-            ssids: global.network_ssid.clone(),
-            trust_ssid: global.network_trust_ssid,
+            ssids: given(&global.network_ssid),
+            gateway_macs: given(&global.network_gateway_mac),
+            nudge_gateway: true,
             ..Self::disabled()
         }
     }
@@ -2297,7 +2326,9 @@ mod tests {
         };
 
         let default = options(&["--broker", "ssl://broker.example"]);
-        assert!(default.enabled && !default.trust_ssid && default.ssids.is_empty());
+        assert!(default.enabled && default.nudge_gateway);
+        assert_eq!(default.ssids, ["subraum", "subraum-legacy"]);
+        assert_eq!(default.gateway_macs, ["00:0d:b9:3c:b8:91"]);
         assert_eq!(targets(&default), "broker.example:8883");
         assert_eq!(default.timeout, Duration::from_secs(1));
 
@@ -2311,13 +2342,22 @@ mod tests {
             "subraum",
             "--network-ssid",
             "sub, raum",
-            "--network-trust-ssid",
+            "--network-gateway-mac",
+            "AA-BB-CC-00-11-22,02:00:00:00:00:01",
             "--network-timeout",
             "2",
         ]);
         assert_eq!(targets(&given), "a:1 b:2 [::1]:3");
         assert_eq!(given.ssids, ["subraum", "sub, raum"]);
-        assert!(given.trust_ssid);
+        assert_eq!(
+            given.gateway_macs,
+            ["aa:bb:cc:00:11:22", "02:00:00:00:00:01"]
+        );
+        // An empty value switches a check off.
+        let off = options(&["--network-ssid", "", "--network-gateway-mac", ""]);
+        assert!(off.ssids.is_empty() && off.gateway_macs.is_empty());
+        let arguments = ["subraumctl", "--network-gateway-mac", "nope", "status"];
+        assert!(Cli::try_parse_from(arguments).is_err());
         assert_eq!(given.timeout, Duration::from_secs(2));
 
         assert!(!options(&["--no-network-detect"]).enabled);

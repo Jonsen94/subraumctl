@@ -1,15 +1,21 @@
 //! Detects whether this computer is in the subraum network.
 //!
-//! The signal is a reachability probe: resolve and TCP-connect to internal
-//! `host:port` targets within a short budget. It needs no privileges and
-//! works the same on WiFi and LAN, but it cannot tell the subraum from a VPN
-//! into it, or from a target that also answers on the internet.
+//! Two questions are answered separately:
 //!
-//! The current WiFi SSID, read through `nmcli`, is an optional hint next to
-//! the probe. It only decides the result when the caller trusts it.
+//! - *Reachable*: a probe resolves and TCP-connects to internal `host:port`
+//!   targets within a short budget. It cannot tell the subraum from a VPN
+//!   into it, or from a target that also answers on the internet.
+//! - *Present*: this computer is attached to the subraum's own network. The
+//!   router it uses has the subraum router's MAC address (read from the
+//!   kernel's tables, which works without IPv6 and cannot be true through a
+//!   VPN), or the WiFi it is connected to has one of the subraum's names
+//!   (read through `nmcli`).
+//!
+//! Either makes the state [`NetworkState::Inside`]; [`Report::present`] says
+//! whether the second one held. Nothing here needs privileges.
 
 use std::fmt;
-use std::net::{SocketAddr, ToSocketAddrs};
+use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs};
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::str::FromStr;
@@ -22,17 +28,27 @@ use tokio::task::JoinSet;
 /// Budget for one detection: all probes and the SSID lookup together.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// The subraum router's MAC address on the LAN.
+pub const DEFAULT_GATEWAY_MAC: &str = "00:0d:b9:3c:b8:91";
+
+/// The WiFi names of the subraum.
+pub const DEFAULT_SSIDS: [&str; 2] = ["subraum", "subraum-legacy"];
+
+/// Where Linux lists routes (`route`) and neighbours (`arp`).
+const NET_DIR: &str = "/proc/net";
+
 const MQTT_PORT: u16 = 1883;
 const MQTT_TLS_PORT: u16 = 8883;
 
 /// Where this computer is, as far as the detection can tell.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum NetworkState {
-    /// A probe target answered (or a trusted SSID matched).
+    /// A probe target answered, or this computer is attached to the
+    /// subraum's network (see [`Report::present`]).
     Inside,
-    /// Targets were probed and none answered in time.
+    /// Every check ran and none found the subraum.
     Outside,
-    /// Detection is off or had nothing to probe.
+    /// Detection is off or had nothing to check.
     #[default]
     Unknown,
 }
@@ -125,10 +141,16 @@ pub struct Options {
     pub timeout: Duration,
     /// WiFi names of the subraum. Empty: `nmcli` is never run.
     pub ssids: Vec<String>,
-    /// A matching SSID counts as inside even when no target answered.
-    pub trust_ssid: bool,
+    /// MAC addresses of the subraum's router, as [`normalize_mac`] writes
+    /// them. Empty: the router is not looked at.
+    pub gateway_macs: Vec<String>,
+    /// Send one empty UDP datagram to the router when the kernel has not
+    /// learnt its MAC address yet, which makes it ask for it.
+    pub nudge_gateway: bool,
     /// The `nmcli` binary; a bare name is looked up on `PATH`.
     pub nmcli: PathBuf,
+    /// Directory of the kernel's `route` and `arp` tables.
+    pub net_dir: PathBuf,
 }
 
 impl Options {
@@ -139,12 +161,14 @@ impl Options {
             targets: Vec::new(),
             timeout: DEFAULT_TIMEOUT,
             ssids: Vec::new(),
-            trust_ssid: false,
+            gateway_macs: Vec::new(),
+            nudge_gateway: false,
             nmcli: PathBuf::from("nmcli"),
+            net_dir: PathBuf::from(NET_DIR),
         }
     }
 
-    /// Probe `targets` with the default budget and no SSID hint.
+    /// Probe `targets` with the default budget; no WiFi or router check.
     pub fn probing(targets: Vec<Target>) -> Self {
         Self {
             enabled: true,
@@ -155,8 +179,36 @@ impl Options {
 
     /// Whether [`detect`] would do anything.
     pub fn is_active(&self) -> bool {
-        self.enabled && (!self.targets.is_empty() || !self.ssids.is_empty())
+        self.enabled
+            && !(self.targets.is_empty() && self.ssids.is_empty() && self.gateway_macs.is_empty())
     }
+}
+
+/// A MAC address in the one spelling the kernel uses: six lower-case hex
+/// pairs separated by colons. `-` is accepted as a separator.
+pub fn normalize_mac(value: &str) -> Result<String, String> {
+    let pairs: Vec<&str> = value.trim().split([':', '-']).collect();
+    let valid = pairs.len() == 6
+        && pairs
+            .iter()
+            .all(|pair| pair.len() == 2 && pair.chars().all(|c| c.is_ascii_hexdigit()));
+    if valid {
+        Ok(pairs.join(":").to_ascii_lowercase())
+    } else {
+        Err(format!(
+            "expected a MAC address like {DEFAULT_GATEWAY_MAC}, got {value:?}"
+        ))
+    }
+}
+
+/// The router this computer sends its IPv4 traffic to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GatewayHint {
+    pub address: Ipv4Addr,
+    /// `None` while the kernel has not learnt it.
+    pub mac: Option<String>,
+    /// The MAC address is one of [`Options::gateway_macs`].
+    pub matches: bool,
 }
 
 /// The WiFi network this computer is connected to.
@@ -175,6 +227,13 @@ pub struct Report {
     /// `None` when no SSID was asked for, `nmcli` is missing or failed, or
     /// this computer is not on WiFi.
     pub ssid: Option<SsidHint>,
+    /// `None` when no router was asked for, there is no IPv4 default route,
+    /// or the kernel's tables cannot be read (not Linux).
+    pub gateway: Option<GatewayHint>,
+    /// This computer is attached to the subraum's own network: the router
+    /// or the WiFi name matched. A VPN into the subraum does not make this
+    /// true, so it is what "being there" should depend on.
+    pub present: bool,
     pub elapsed: Duration,
     /// What was probed.
     pub targets: Vec<Target>,
@@ -186,6 +245,8 @@ impl Report {
             state: NetworkState::Unknown,
             answered: None,
             ssid: None,
+            gateway: None,
+            present: false,
             elapsed: Duration::ZERO,
             targets,
         }
@@ -198,18 +259,55 @@ impl Report {
             "targets": self.targets.iter().map(Target::to_string).collect::<Vec<_>>(),
             "ssid": self.ssid.as_ref().map(|hint| hint.ssid.as_str()),
             "ssid_matches": self.ssid.as_ref().map(|hint| hint.matches),
+            "gateway": self.gateway.as_ref().map(|hint| hint.address.to_string()),
+            "gateway_mac": self.gateway.as_ref().and_then(|hint| hint.mac.as_deref()),
+            "gateway_matches": self.gateway.as_ref().map(|hint| hint.matches),
+            "present": self.present,
             "elapsed_ms": self.elapsed.as_millis() as u64,
         })
+    }
+
+    /// What attaches this computer to the subraum's network, if anything.
+    pub fn attachment(&self) -> Option<&'static str> {
+        if self.gateway.as_ref().is_some_and(|hint| hint.matches) {
+            Some("subraum router")
+        } else if self.ssid.as_ref().is_some_and(|hint| hint.matches) {
+            Some("subraum WiFi")
+        } else {
+            None
+        }
+    }
+
+    /// The outcome of the probe alone, for where [`Self::attachment`] is
+    /// shown next to it.
+    pub fn probe_summary(&self) -> String {
+        let elapsed = format!("{} ms", self.elapsed.as_millis());
+        match (self.state, &self.answered) {
+            (NetworkState::Unknown, _) => "not checked".into(),
+            (_, Some(target)) => format!("{target} answered in {elapsed}"),
+            (_, None) if self.targets.is_empty() => "nothing probed".into(),
+            (_, None) => format!("no target answered in {elapsed}"),
+        }
     }
 
     /// One line saying why the state is what it is.
     pub fn summary(&self) -> String {
         let elapsed = format!("{} ms", self.elapsed.as_millis());
-        match (self.state, &self.answered) {
-            (NetworkState::Inside, Some(target)) => format!("{target} answered in {elapsed}"),
-            (NetworkState::Inside, None) => "trusted WiFi name, no target answered".into(),
-            (NetworkState::Outside, _) => format!("no target answered in {elapsed}"),
-            (NetworkState::Unknown, _) => "not checked".into(),
+        let attached = self.attachment();
+        match (self.state, attached, &self.answered) {
+            (NetworkState::Inside, Some(attached), Some(target)) => {
+                format!("{attached}, {target} answered in {elapsed}")
+            }
+            (NetworkState::Inside, Some(attached), None) => {
+                format!("{attached}, no target answered")
+            }
+            (NetworkState::Inside, None, Some(target)) => {
+                format!("{target} answered in {elapsed}, but not attached to the subraum network")
+            }
+            (NetworkState::Inside, None, None) | (NetworkState::Outside, ..) => {
+                format!("no subraum router or WiFi, no target answered in {elapsed}")
+            }
+            (NetworkState::Unknown, ..) => "not checked".into(),
         }
     }
 }
@@ -223,11 +321,13 @@ pub async fn detect(options: &Options) -> Report {
     let started = Instant::now();
     let (answered, ssid) =
         tokio::join!(probe(&options.targets, options.timeout), ssid_hint(options));
-    let trusted = options.trust_ssid && ssid.as_ref().is_some_and(|hint| hint.matches);
-    let state = if answered.is_some() || trusted {
+    // After the probe: its traffic is what usually makes the kernel learn
+    // the router's MAC address.
+    let gateway = gateway_hint(options).await;
+    let present = gateway.as_ref().is_some_and(|hint| hint.matches)
+        || ssid.as_ref().is_some_and(|hint| hint.matches);
+    let state = if answered.is_some() || present {
         NetworkState::Inside
-    } else if options.targets.is_empty() {
-        NetworkState::Unknown
     } else {
         NetworkState::Outside
     };
@@ -235,6 +335,8 @@ pub async fn detect(options: &Options) -> Report {
         state,
         answered,
         ssid,
+        gateway,
+        present,
         elapsed: started.elapsed(),
         targets: options.targets.clone(),
     }
@@ -337,6 +439,105 @@ fn active_ssid(output: &str) -> Option<String> {
         }
     }
     (!ssid.is_empty()).then_some(ssid)
+}
+
+/// The IPv4 default router and what the kernel knows about it. With several
+/// default routes the one that matches wins, else the preferred one.
+async fn gateway_hint(options: &Options) -> Option<GatewayHint> {
+    if options.gateway_macs.is_empty() {
+        return None;
+    }
+    let routes = std::fs::read_to_string(options.net_dir.join("route")).ok()?;
+    let gateways = default_gateways(&routes);
+    let mut hints = read_gateways(options, &gateways);
+    if options.nudge_gateway && hints.iter().any(|hint| hint.mac.is_none()) {
+        for hint in hints.iter().filter(|hint| hint.mac.is_none()) {
+            // Port 9 is discard. Nothing has to answer: sending is what
+            // makes the kernel resolve the address.
+            if let Ok(socket) = tokio::net::UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await {
+                let _ = socket.send_to(&[], (hint.address, 9)).await;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        hints = read_gateways(options, &gateways);
+    }
+    let matching = hints.iter().position(|hint| hint.matches).unwrap_or(0);
+    (!hints.is_empty()).then(|| hints.swap_remove(matching))
+}
+
+fn read_gateways(options: &Options, gateways: &[(Ipv4Addr, String)]) -> Vec<GatewayHint> {
+    let neighbours = std::fs::read_to_string(options.net_dir.join("arp")).unwrap_or_default();
+    gateways
+        .iter()
+        .map(|(address, interface)| {
+            let mac = neighbour_mac(&neighbours, *address, interface);
+            let matches = mac
+                .as_ref()
+                .is_some_and(|mac| options.gateway_macs.contains(mac));
+            GatewayHint {
+                address: *address,
+                mac,
+                matches,
+            }
+        })
+        .collect()
+}
+
+/// The routers of the default routes in `/proc/net/route`, preferred first,
+/// each with its interface.
+fn default_gateways(routes: &str) -> Vec<(Ipv4Addr, String)> {
+    const RTF_GATEWAY: u32 = 0x2;
+    let hex = |field: &str| u32::from_str_radix(field, 16).ok();
+    let mut gateways: Vec<(u32, Ipv4Addr, String)> = routes
+        .lines()
+        .skip(1)
+        .filter_map(|line| {
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            let [
+                interface,
+                destination,
+                gateway,
+                flags,
+                _,
+                _,
+                metric,
+                mask,
+                ..,
+            ] = fields[..]
+            else {
+                return None;
+            };
+            let default = hex(destination)? == 0 && hex(mask)? == 0;
+            if !default || hex(flags)? & RTF_GATEWAY == 0 {
+                return None;
+            }
+            // The kernel prints the address as the number its four bytes
+            // make on this machine.
+            let address = Ipv4Addr::from(hex(gateway)?.to_ne_bytes());
+            Some((metric.parse().ok()?, address, interface.to_owned()))
+        })
+        .collect();
+    gateways.sort_by_key(|(metric, ..)| *metric);
+    gateways
+        .into_iter()
+        .map(|(_, address, interface)| (address, interface))
+        .collect()
+}
+
+/// The MAC address `/proc/net/arp` has for `address` on `interface`.
+fn neighbour_mac(neighbours: &str, address: Ipv4Addr, interface: &str) -> Option<String> {
+    const ATF_COM: u32 = 0x2;
+    neighbours.lines().skip(1).find_map(|line| {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        let [ip, _, flags, mac, _, device] = fields[..] else {
+            return None;
+        };
+        let complete = u32::from_str_radix(flags.trim_start_matches("0x"), 16).ok()? & ATF_COM != 0;
+        (complete && ip.parse() == Ok(address) && device == interface)
+            .then(|| normalize_mac(mac).ok())
+            .flatten()
+            .filter(|mac| mac != "00:00:00:00:00:00")
+    })
 }
 
 #[cfg(test)]
@@ -468,53 +669,169 @@ mod tests {
         assert_eq!(active_ssid(""), None);
     }
 
+    fn scratch(name: &str) -> PathBuf {
+        let directory =
+            std::env::temp_dir().join(format!("netdetect-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        directory
+    }
+
     #[cfg(unix)]
     #[tokio::test]
-    async fn the_ssid_is_a_hint_unless_trusted() {
+    async fn a_subraum_wifi_name_means_present_without_any_probe_answer() {
         use std::os::unix::fs::PermissionsExt;
 
-        let directory = std::env::temp_dir().join(format!("netdetect-{}", std::process::id()));
-        std::fs::create_dir_all(&directory).unwrap();
+        let directory = scratch("ssid");
         let nmcli = directory.join("nmcli");
-        std::fs::write(&nmcli, "#!/bin/sh\necho no:guest\necho yes:subraum\n").unwrap();
+        std::fs::write(
+            &nmcli,
+            "#!/bin/sh\necho no:guest\necho yes:subraum-legacy\n",
+        )
+        .unwrap();
         std::fs::set_permissions(&nmcli, std::fs::Permissions::from_mode(0o755)).unwrap();
 
         let options = Options {
-            ssids: vec!["subraum".into()],
+            ssids: DEFAULT_SSIDS.map(String::from).to_vec(),
             nmcli: nmcli.clone(),
             ..Options::probing(vec![closed_port().await])
         };
         let report = detect(&options).await;
-        assert_eq!(report.state, NetworkState::Outside);
+        assert_eq!((report.state, report.present), (NetworkState::Inside, true));
         let hint = SsidHint {
-            ssid: "subraum".into(),
+            ssid: "subraum-legacy".into(),
             matches: true,
         };
         assert_eq!(report.ssid, Some(hint));
-
-        let trusted = Options {
-            trust_ssid: true,
-            ..options.clone()
-        };
-        assert_eq!(detect(&trusted).await.state, NetworkState::Inside);
+        assert!(report.summary().starts_with("subraum WiFi, no target"));
 
         let other = Options {
             ssids: vec!["elsewhere".into()],
-            trust_ssid: true,
             ..options.clone()
         };
         let report = detect(&other).await;
-        assert_eq!(report.state, NetworkState::Outside);
+        assert_eq!(
+            (report.state, report.present),
+            (NetworkState::Outside, false)
+        );
         assert!(!report.ssid.unwrap().matches);
 
         let missing = Options {
             nmcli: directory.join("no-such-nmcli"),
-            trust_ssid: true,
             ..options
         };
         let report = detect(&missing).await;
         assert_eq!((report.state, report.ssid), (NetworkState::Outside, None));
 
+        std::fs::remove_dir_all(&directory).unwrap();
+    }
+
+    /// `/proc/net/route` and `/proc/net/arp` as on a laptop in the subraum
+    /// with a VPN, Docker and a second, less preferred default route.
+    const ROUTES: &str = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT\n\
+        wlp2s0\t00000000\t0100A8C0\t0003\t0\t0\t600\t00000000\t0\t0\t0\n\
+        enp1s0\t00000000\t01401FAC\t0003\t0\t0\t100\t00000000\t0\t0\t0\n\
+        docker0\t000011AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0\n\
+        enp1s0\t00401FAC\t00000000\t0001\t0\t0\t100\t00FEFFFF\t0\t0\t0\n";
+    const NEIGHBOURS: &str = "IP address       HW type     Flags       HW address            Mask     Device\n\
+        172.31.64.140    0x1         0x2         66:bb:46:2c:9a:bc     *        enp1s0\n\
+        172.31.64.1      0x1         0x0         00:00:00:00:00:00     *        wlp2s0\n\
+        172.31.64.1      0x1         0x2         00:0D:B9:3C:B8:91     *        enp1s0\n\
+        192.168.0.1      0x1         0x2         aa:bb:cc:dd:ee:ff     *        wlp2s0\n";
+
+    #[test]
+    fn the_default_router_and_its_mac_are_read_from_the_kernel_tables() {
+        if cfg!(target_endian = "big") {
+            return; // The fixture holds addresses as a little-endian kernel prints them.
+        }
+        let gateways = default_gateways(ROUTES);
+        let subraum = Ipv4Addr::new(172, 31, 64, 1);
+        let home = Ipv4Addr::new(192, 168, 0, 1);
+        assert_eq!(
+            gateways,
+            [(subraum, "enp1s0".to_owned()), (home, "wlp2s0".to_owned())]
+        );
+        assert_eq!(
+            neighbour_mac(NEIGHBOURS, subraum, "enp1s0").as_deref(),
+            Some(DEFAULT_GATEWAY_MAC)
+        );
+        // An unresolved entry and another interface's entry are no answer.
+        assert_eq!(neighbour_mac(NEIGHBOURS, subraum, "wlp2s0"), None);
+        assert_eq!(neighbour_mac(NEIGHBOURS, home, "enp1s0"), None);
+        assert_eq!(default_gateways("garbage\nmore garbage\n"), []);
+    }
+
+    #[test]
+    fn mac_addresses_are_normalized_or_refused() {
+        assert_eq!(
+            normalize_mac(" 00-0D-b9-3C-B8-91 ").as_deref(),
+            Ok(DEFAULT_GATEWAY_MAC)
+        );
+        for invalid in ["", "00:0d:b9:3c:b8", "00:0d:b9:3c:b8:9g", "000db93cb891"] {
+            assert!(normalize_mac(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_subraum_router_means_present_without_any_probe_answer() {
+        if cfg!(target_endian = "big") {
+            return;
+        }
+        let directory = scratch("gateway");
+        std::fs::write(directory.join("route"), ROUTES).unwrap();
+        std::fs::write(directory.join("arp"), NEIGHBOURS).unwrap();
+        let options = Options {
+            gateway_macs: vec![DEFAULT_GATEWAY_MAC.into()],
+            net_dir: directory.clone(),
+            ..Options::probing(vec![closed_port().await])
+        };
+        let report = detect(&options).await;
+        assert_eq!((report.state, report.present), (NetworkState::Inside, true));
+        let json = report.json();
+        assert_eq!(json["gateway"], "172.31.64.1");
+        assert_eq!(json["gateway_mac"], DEFAULT_GATEWAY_MAC);
+        assert_eq!(
+            (&json["gateway_matches"], &json["present"]),
+            (&true.into(), &true.into())
+        );
+
+        // Another router: its address and MAC are reported, nothing matches.
+        let elsewhere = Options {
+            gateway_macs: vec!["02:00:00:00:00:01".into()],
+            ..options.clone()
+        };
+        let report = detect(&elsewhere).await;
+        assert_eq!(
+            (report.state, report.present),
+            (NetworkState::Outside, false)
+        );
+        let hint = report.gateway.unwrap();
+        assert_eq!(hint.mac.as_deref(), Some(DEFAULT_GATEWAY_MAC));
+        assert!(!hint.matches);
+
+        // A probe that answers without the router is reachable, not present:
+        // what a VPN into the subraum looks like.
+        let (_listener, open) = listener().await;
+        let vpn = Options {
+            targets: vec![open],
+            ..elsewhere
+        };
+        let report = detect(&vpn).await;
+        assert_eq!(
+            (report.state, report.present),
+            (NetworkState::Inside, false)
+        );
+        assert!(
+            report.summary().contains("not attached"),
+            "{}",
+            report.summary()
+        );
+
+        // No tables (not Linux): no hint, and no failure.
+        let missing = Options {
+            net_dir: directory.join("missing"),
+            ..options
+        };
+        assert_eq!(detect(&missing).await.gateway, None);
         std::fs::remove_dir_all(&directory).unwrap();
     }
 }

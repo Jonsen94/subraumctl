@@ -99,18 +99,15 @@ fn draw_network(frame: &mut Frame, area: Rect, app: &App) {
         };
         lines.push(Line::from(vec![
             Span::styled(report.state.name(), Style::default().fg(color)),
-            Span::raw(format!(" — {}", report.summary())),
+            Span::raw(format!(" — {}", report.probe_summary())),
         ]));
-        let wifi = report.ssid.as_ref().map(|hint| {
-            let verdict = if hint.matches {
-                "expected"
-            } else {
-                "not expected"
-            };
-            format!("WiFi {} ({verdict})  ", hint.ssid)
-        });
+        // Being there is more than reaching it: a VPN reaches it too.
+        let attached = match report.attachment() {
+            Some(attachment) => format!("here: {attachment}  "),
+            None => "not here: other router and WiFi  ".to_owned(),
+        };
         lines.push(Line::from(vec![
-            Span::raw(wifi.unwrap_or_default()),
+            Span::raw(attached),
             Span::styled(
                 if network.busy {
                     "checking…"

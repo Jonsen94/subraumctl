@@ -114,7 +114,7 @@ the MQTT connection (`--broker`, `--client-id`, `--username`, `--password`,
 `--keep-alive`, `--connect-timeout`, `--no-clean-session`, `--wait`),
 `--user` (your name in the subraum, see [presence](presence.md)), the
 [network detection](network.md) (`--network-probe`, `--network-timeout`,
-`--network-ssid`, `--network-trust-ssid`, `--no-network-detect`),
+`--network-ssid`, `--network-gateway-mac`, `--no-network-detect`),
 `--config-file` and `--no-config` of the [configuration file](config.md), and
 `--dry-run`, `--json`, `--quiet`, `--verbose`.
 
