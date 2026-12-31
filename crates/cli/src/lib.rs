@@ -2535,7 +2535,7 @@ mod tests {
             "audio",
             "status",
             "--audio-host",
-            "elab=knusper",
+            "elab=knusper:4713",
             "--audio-host",
             "make=,master=10.0.0.1:4713",
             "--pactl",
@@ -2545,7 +2545,7 @@ mod tests {
         let options = Options::from(&cli.resolved_global());
         assert_eq!(
             options.hosts.get(Place::Room(AudioRoom::Elab)),
-            Some("knusper")
+            Some("knusper:4713")
         );
         assert_eq!(options.hosts.get(Place::Room(AudioRoom::Make)), None);
         assert_eq!(

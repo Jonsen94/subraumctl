@@ -29,7 +29,7 @@ mute or a module on a room host through `pactl`.
 | hack | `gretel` | PulseAudio 12.2 | `audio.hack`, `notify.hack` |
 | make | `hensel` | PulseAudio 12.2 | `audio.make`, `notify.make` |
 | cook | `hexe` | PulseAudio 12.2 | `audio.cook`, `notify.cook` |
-| elab | not known | | |
+| elab | `knusper` | not verified | `audio.elab`, `notify.elab` (assumed) |
 
 The master sends its two sinks as RTP to multicast addresses. Every room host
 has one `module-rtp-recv` per stream that plays what it receives into
@@ -37,8 +37,13 @@ has one `module-rtp-recv` per stream that plays what it receives into
 room's sound card. The servers accept anonymous TCP connections from the
 space's network, which is what `pactl -s tcp:<host>` uses.
 
-elab has no default host, so it is shown as `no host` until one is given with
-`--audio-host elab=<host>`.
+> [!NOTE]
+> The sound server of `knusper` was not looked at. Its sinks are assumed to
+> follow the pattern of the other rooms, `audio.elab` and `notify.elab`. If
+> they are named differently, elab shows `no sink`.
+
+A room whose host was removed with an empty `--audio-host <room>=` is shown as
+`no host`.
 
 ## Reading the state
 
@@ -48,7 +53,7 @@ ROOM    HOST        MUSIC      SOUNDBOARD ATTACHED
 hack    gretel      65%        73%        yes
 make    hensel      host unreachable: Connection failure: Connection refused
 cook    hexe        40% muted  73%        no
-elab    —           no host
+elab    knusper     50%        73%        yes
 master  audiomaster 100%       100%       —
 $ subraumctl audio status hack --json
 {"rooms":[{"attached":true,"host":"gretel","music":{"muted":false,"receiver":true,"sink":"audio.hack","volume":65},"room":"hack","soundboard":{"muted":false,"receiver":true,"sink":"notify.hack","volume":73},"status":"ok"}]}
@@ -207,7 +212,7 @@ The tunnel belongs to the sound server of this computer and stays loaded after
 
 | Option | Environment | Default | Meaning |
 |---|---|---|---|
-| `--audio-host <ROOM>=<HOST>` | `SUBRAUMCTL_AUDIO_HOST` (comma separated) | `hack=gretel`, `make=hensel`, `cook=hexe`, `master=audiomaster`, none for `elab` | sound server of a room or the master; repeatable; `<HOST>` may be `host:port`; an empty host (`make=`) removes it |
+| `--audio-host <ROOM>=<HOST>` | `SUBRAUMCTL_AUDIO_HOST` (comma separated) | `hack=gretel`, `make=hensel`, `cook=hexe`, `elab=knusper`, `master=audiomaster` | sound server of a room or the master; repeatable; `<HOST>` may be `host:port`; an empty host (`make=`) removes it |
 | `--pactl <PATH>` | `SUBRAUMCTL_PACTL` | `pactl` | the program to run |
 | `--audio-timeout <SECONDS>` | `SUBRAUMCTL_AUDIO_TIMEOUT` | `3` | longest a single `pactl` call may take (1–60) |
 

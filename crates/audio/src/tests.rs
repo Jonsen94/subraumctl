@@ -96,9 +96,11 @@ impl Fake {
         Self { dir }
     }
 
+    /// The default hosts, except that elab has none.
     fn options(&self) -> Options {
         Options {
             pactl: self.dir.join("pactl"),
+            hosts: Hosts::with_overrides(&["elab=".parse().unwrap()]),
             ..Options::default()
         }
     }

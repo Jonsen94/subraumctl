@@ -36,12 +36,12 @@ fn tunnel(target: Target) -> Tunnel {
     }
 }
 
-/// An app on the Audio tab with the worker's end of the channel.
+/// An app on the Audio tab with the worker's end of the channel. elab has
+/// no host here.
 fn app(connect: bool) -> (App, UnboundedReceiver<Request>) {
-    let mut app = testing::app(TuiOptions {
-        connect,
-        ..testing::options(TuiView::Audio)
-    });
+    let mut options = testing::options(TuiView::Audio);
+    options.audio.hosts = subraumctl_audio::Hosts::with_overrides(&["elab=".parse().unwrap()]);
+    let mut app = testing::app(TuiOptions { connect, ..options });
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     app.audio_pulse.tx = Some(tx);
     (app, rx)
@@ -262,7 +262,7 @@ fn connecting_is_confirmed_in_safe_mode_and_disconnecting_is_not() {
         Ok(Request::Disconnect(Some(Target::music(HACK))))
     );
 
-    // elab has no host to connect to.
+    // Without a host there is nothing to connect to.
     press(&mut app, KeyCode::Right);
     press(&mut app, KeyCode::Right);
     press(&mut app, KeyCode::Right);
