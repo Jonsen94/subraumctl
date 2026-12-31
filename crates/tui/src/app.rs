@@ -569,6 +569,9 @@ pub struct App {
     pub pizzamat: super::pizzamat::State,
     pub heizung_tx: UnboundedSender<subraumctl_heizung::Request>,
     pub heizung: super::heizung::State,
+    /// The name of `options.user` for the workers that hold their options
+    /// themselves (heating, soundboard): they read it before each request.
+    pub user_name: tokio::sync::watch::Sender<String>,
     pub climate_tx: UnboundedSender<crate::influx::Mode>,
     pub climate: super::climate::State,
     pub power_tx: UnboundedSender<crate::influx::Mode>,
@@ -649,6 +652,7 @@ impl App {
             graphs: super::graphs::Graphs::new(options.graph_minutes, options.graph_layout),
             #[cfg(feature = "config")]
             settings: super::settings::State::new(options.config.settings.clone()),
+            user_name: tokio::sync::watch::Sender::new(options.user.clone()),
             options,
             mqtt_tx,
             http_tx,
